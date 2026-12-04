@@ -200,3 +200,4 @@ pytest-of-*/
 *.pfx
 /deploy/android/izi_rc_release.keystore
 /CLAUDE.local.md
+/EOD_Report_Ansh.txt
