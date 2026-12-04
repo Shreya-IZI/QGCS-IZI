@@ -39,6 +39,11 @@ class CompanyPayloadInterface : public QObject
     Q_PROPERTY(QString thermalPalette READ thermalPalette WRITE setThermalPalette NOTIFY thermalPaletteChanged)
     Q_PROPERTY(bool thermalStreamAvailable READ thermalStreamAvailable NOTIFY thermalStatusChanged)
 
+    // Camera View & Link Properties ("EO", "IR", "DUAL", "PIP", "PIP_IR")
+    Q_PROPERTY(QString cameraView READ cameraView NOTIFY cameraViewChanged)
+    Q_PROPERTY(bool cameraConnected READ cameraConnected NOTIFY cameraConnectedChanged)
+    Q_PROPERTY(QString cameraRecordSource READ cameraRecordSource NOTIFY cameraRecordSourceChanged)
+
     // Laser Rangefinder (LRF) Properties
     // (Notice: Read-only distance/validity telemetry. Laser firing commands are strictly omitted per safety rules)
     Q_PROPERTY(float lrfDistance READ lrfDistance NOTIFY lrfDistanceChanged)
@@ -105,6 +110,13 @@ public:
     virtual bool thermalStreamAvailable() const = 0;
     Q_INVOKABLE virtual void setThermalPalette(const QString &palette) = 0;
 
+    // --- Camera View & Link Interface (defaults suit payloads without view control) ---
+    virtual QString cameraView() const { return _cameraView; }
+    Q_INVOKABLE virtual void setCameraView(const QString &view);
+    virtual bool cameraConnected() const { return true; }
+    virtual QString cameraRecordSource() const { return _cameraRecordSource; }
+    Q_INVOKABLE virtual void setCameraRecordSource(const QString &source);
+
     // --- LRF Interface (Telemetry only; no laser fire command) ---
     virtual float lrfDistance() const = 0;
     virtual QString lrfDistanceStr() const;
@@ -134,6 +146,9 @@ signals:
     void activeSensorChanged();
     void thermalStatusChanged();
     void thermalPaletteChanged();
+    void cameraViewChanged();
+    void cameraConnectedChanged();
+    void cameraRecordSourceChanged();
     void lrfDistanceChanged();
     void streamStatusChanged();
     void fovChanged();
@@ -141,4 +156,7 @@ signals:
 
 protected:
     static CompanyPayloadInterface *_instance;
+
+    QString _cameraView = QStringLiteral("EO");
+    QString _cameraRecordSource = QStringLiteral("BOTH");
 };

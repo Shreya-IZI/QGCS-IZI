@@ -204,6 +204,11 @@ else()
         ${CMAKE_CURRENT_SOURCE_DIR}/src/CompanyDataOutput.h
         ${CMAKE_CURRENT_SOURCE_DIR}/src/SimulatedPayloadAdapter.cc
         ${CMAKE_CURRENT_SOURCE_DIR}/src/SimulatedPayloadAdapter.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/GremsyVioLink.cc
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/GremsyVioLink.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/GremsyVioPayloadAdapter.cc
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/GremsyVioPayloadAdapter.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/VideoFrameMirror.h
         PARENT_SCOPE
     )
     set(CUSTOM_DEFINITIONS

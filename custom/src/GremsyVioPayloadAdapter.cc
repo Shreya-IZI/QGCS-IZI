@@ -1,0 +1,598 @@
+#include "GremsyVioPayloadAdapter.h"
+
+#include <QtCore/QDateTime>
+#include <QtCore/QSettings>
+#include <QtCore/QtMath>
+#include <QtPositioning/QGeoCoordinate>
+
+#include <cmath>
+
+#include "CompanyCsvLogger.h"
+#include "Fact.h"
+#include "GremsyVioLink.h"
+#include "MultiVehicleManager.h"
+#include "SettingsManager.h"
+#include "Vehicle.h"
+#include "VideoSettings.h"
+
+namespace {
+
+constexpr const char *VioSettingsGroup = "Company_GremsyVio";
+constexpr const char *KeyEnabled = "enabled";
+constexpr const char *KeyHost = "host";
+constexpr const char *KeyPort = "port";
+constexpr const char *KeyLocalPort = "localPort";
+constexpr const char *KeyView = "view";
+constexpr const char *KeyPalette = "palette";
+constexpr const char *KeyRecordSource = "recordSource";
+
+// Placeholder until the field IP is confirmed; matches the existing "Gremsy VIO G1" preset in SettingsView.
+constexpr const char *DefaultHost = "192.168.144.240";
+
+// Gremsy VIO camera parameters (Gremsy PayloadSdk v3, libs/payload-define/vio_sdk.h)
+constexpr const char *ParamViewSource = "C_SOURCE";
+constexpr const char *ParamIrPalette = "C_T_PALETTE";
+constexpr const char *ParamRecordSource = "C_V_REC";
+
+// Payload parameter index streamed by the VIO management component (PayloadSdk payloadParams[])
+constexpr int PayloadParamLrfRange = 2;
+
+constexpr int LrfStaleMs = 2000;
+
+} // namespace
+
+GremsyVioPayloadAdapter::GremsyVioPayloadAdapter(QObject *parent)
+    : CompanyPayloadInterface(parent)
+    , _link(new GremsyVioLink(this))
+{
+    _clock.start();
+
+    QSettings settings;
+    settings.beginGroup(QString::fromLatin1(VioSettingsGroup));
+    _host = settings.value(QString::fromLatin1(KeyHost), QString::fromLatin1(DefaultHost)).toString();
+    _port = settings.value(QString::fromLatin1(KeyPort), 14566).toInt();
+    _localPort = settings.value(QString::fromLatin1(KeyLocalPort), 14565).toInt();
+    _cameraView = settings.value(QString::fromLatin1(KeyView), QStringLiteral("EO")).toString();
+    _thermalPalette = settings.value(QString::fromLatin1(KeyPalette), QStringLiteral("WHITE_HOT")).toString();
+    _cameraRecordSource = settings.value(QString::fromLatin1(KeyRecordSource), QStringLiteral("BOTH")).toString();
+    settings.endGroup();
+
+    if (_viewToSource(_cameraView) < 0) {
+        _cameraView = QStringLiteral("EO");
+    }
+    if (_paletteToId(_thermalPalette) < 0) {
+        _thermalPalette = QStringLiteral("WHITE_HOT");
+    }
+    if (_recordSourceToId(_cameraRecordSource) < 0) {
+        _cameraRecordSource = QStringLiteral("BOTH");
+    }
+
+    (void) connect(_link, &GremsyVioLink::connectedChanged, this, &GremsyVioPayloadAdapter::_onConnectedChanged);
+    (void) connect(_link, &GremsyVioLink::messageReceived, this, &GremsyVioPayloadAdapter::_onMessageReceived);
+    (void) connect(_link, &GremsyVioLink::paramResult, this, &GremsyVioPayloadAdapter::_onParamResult);
+    (void) connect(_link, &GremsyVioLink::commandResult, this, &GremsyVioPayloadAdapter::_onCommandResult);
+
+    _statusTimer.setInterval(1000);
+    (void) connect(&_statusTimer, &QTimer::timeout, this, &GremsyVioPayloadAdapter::_onStatusTimer);
+
+    qCDebug(CompanyPayloadLog) << "GremsyVioPayloadAdapter created. host:" << _host << "port:" << _port;
+}
+
+GremsyVioPayloadAdapter::~GremsyVioPayloadAdapter()
+{
+    _statusTimer.stop();
+}
+
+void GremsyVioPayloadAdapter::start()
+{
+    if (_started) {
+        return;
+    }
+    _started = true;
+    _applyVideoUrl();
+    _openLink();
+    _statusTimer.start();
+}
+
+bool GremsyVioPayloadAdapter::enabledInSettings()
+{
+    QSettings settings;
+    settings.beginGroup(QString::fromLatin1(VioSettingsGroup));
+    return settings.value(QString::fromLatin1(KeyEnabled), true).toBool();
+}
+
+void GremsyVioPayloadAdapter::setEnabledInSettings(bool enabled)
+{
+    QSettings settings;
+    settings.beginGroup(QString::fromLatin1(VioSettingsGroup));
+    settings.setValue(QString::fromLatin1(KeyEnabled), enabled);
+}
+
+QString GremsyVioPayloadAdapter::savedHost()
+{
+    QSettings settings;
+    settings.beginGroup(QString::fromLatin1(VioSettingsGroup));
+    return settings.value(QString::fromLatin1(KeyHost), QString::fromLatin1(DefaultHost)).toString();
+}
+
+QString GremsyVioPayloadAdapter::videoUrlForHost(const QString &host)
+{
+    return QStringLiteral("rtsp://%1:8554/payload").arg(host);
+}
+
+void GremsyVioPayloadAdapter::setVioHost(const QString &host)
+{
+    const QString trimmed = host.trimmed();
+    if (trimmed.isEmpty() || (trimmed == _host)) {
+        return;
+    }
+    _host = trimmed;
+    _saveSettings();
+    emit linkSettingsChanged();
+    if (_started) {
+        _applyVideoUrl();
+        _openLink();
+    }
+}
+
+void GremsyVioPayloadAdapter::setVioPort(int port)
+{
+    if ((port < 1) || (port > 65535) || (port == _port)) {
+        return;
+    }
+    _port = port;
+    _saveSettings();
+    emit linkSettingsChanged();
+    if (_started) {
+        _openLink();
+    }
+}
+
+void GremsyVioPayloadAdapter::setVioLocalPort(int port)
+{
+    if ((port < 0) || (port > 65535) || (port == _localPort)) {
+        return;
+    }
+    _localPort = port;
+    _saveSettings();
+    emit linkSettingsChanged();
+    if (_started) {
+        _openLink();
+    }
+}
+
+QString GremsyVioPayloadAdapter::gimbalStatus() const
+{
+    if (!cameraConnected()) {
+        return QStringLiteral("VIO LINK LOST");
+    }
+    return _hasAttitude ? QStringLiteral("VIO GIMBAL") : QStringLiteral("VIO CONNECTED");
+}
+
+void GremsyVioPayloadAdapter::setYaw(float yawDeg)
+{
+    Q_UNUSED(yawDeg);
+    qCDebug(CompanyPayloadLog) << "Gimbal motion is controlled through the autopilot gimbal manager";
+}
+
+void GremsyVioPayloadAdapter::setRoll(float rollDeg)
+{
+    Q_UNUSED(rollDeg);
+}
+
+void GremsyVioPayloadAdapter::center()
+{
+    qCDebug(CompanyPayloadLog) << "Gimbal motion is controlled through the autopilot gimbal manager";
+}
+
+QString GremsyVioPayloadAdapter::activeSensor() const
+{
+    return ((_cameraView == QStringLiteral("IR")) || (_cameraView == QStringLiteral("PIP_IR"))) ? QStringLiteral("IR")
+                                                                                              : QStringLiteral("EO");
+}
+
+void GremsyVioPayloadAdapter::setZoom(float zoomFactor)
+{
+    Q_UNUSED(zoomFactor);
+    qCDebug(CompanyPayloadLog) << "VIO zoom control not implemented yet";
+}
+
+void GremsyVioPayloadAdapter::setFocus(float focusValue)
+{
+    Q_UNUSED(focusValue);
+}
+
+void GremsyVioPayloadAdapter::triggerSnapshot()
+{
+    if (!cameraConnected()) {
+        _setError(tr("Camera not connected - photo saved on PC only"));
+        return;
+    }
+
+    // Saved on the VIO SD card; the PC copy is the screen grab taken by CameraView
+    _link->sendCameraCommand(MAV_CMD_IMAGE_START_CAPTURE, 0, 0, 1, 0);
+    _isCapturingPhoto = true;
+    emit photoCaptureChanged();
+
+    CompanyCsvLogger *csv = CompanyCsvLogger::instance();
+    if (!csv) {
+        return;
+    }
+
+    double lat = 0.0;
+    double lon = 0.0;
+    double amsl = 0.0;
+    double rel = 0.0;
+    double vPitch = 0.0;
+    double vRoll = 0.0;
+    double vYaw = 0.0;
+    MultiVehicleManager *mvm = MultiVehicleManager::instance();
+    Vehicle *vehicle = mvm ? mvm->activeVehicle() : nullptr;
+    if (vehicle) {
+        const QGeoCoordinate coord = vehicle->coordinate();
+        if (coord.isValid()) {
+            lat = coord.latitude();
+            lon = coord.longitude();
+        }
+        if (vehicle->altitudeAMSL()) amsl = vehicle->altitudeAMSL()->rawValue().toDouble();
+        if (vehicle->altitudeRelative()) rel = vehicle->altitudeRelative()->rawValue().toDouble();
+        if (vehicle->pitch()) vPitch = vehicle->pitch()->rawValue().toDouble();
+        if (vehicle->roll()) vRoll = vehicle->roll()->rawValue().toDouble();
+        if (vehicle->heading()) vYaw = vehicle->heading()->rawValue().toDouble();
+    }
+
+    const QString name = QStringLiteral("VIO_SD_IMG_%1").arg(QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd_hhmmss_zzz")));
+    const double gPitch = _hasAttitude ? _pitch : std::nan("");
+    const double gRoll = _hasAttitude ? _roll : std::nan("");
+    const double gYaw = _hasAttitude ? _yaw : std::nan("");
+    const double hfov = (_hfov > 0.1f) ? _hfov : std::nan("");
+    csv->logSnapshotEvent(name, lat, lon, amsl, rel, vPitch, vRoll, vYaw, gPitch, gRoll, gYaw, hfov);
+}
+
+void GremsyVioPayloadAdapter::startRecording()
+{
+    if (!cameraConnected()) {
+        _setError(tr("Camera not connected - recording on PC only"));
+        return;
+    }
+    _link->setCameraParam(QString::fromLatin1(ParamRecordSource), static_cast<uint32_t>(_recordSourceToId(_cameraRecordSource)));
+    // param2 = CAMERA_CAPTURE_STATUS rate (Hz) while recording
+    _link->sendCameraCommand(MAV_CMD_VIDEO_START_CAPTURE, 0, 1);
+}
+
+void GremsyVioPayloadAdapter::stopRecording()
+{
+    if (!cameraConnected()) {
+        _setRecording(false);
+        return;
+    }
+    _link->sendCameraCommand(MAV_CMD_VIDEO_STOP_CAPTURE, 0);
+}
+
+void GremsyVioPayloadAdapter::setThermalPalette(const QString &palette)
+{
+    const int paletteId = _paletteToId(palette);
+    if (paletteId < 0) {
+        qCWarning(CompanyPayloadLog) << "Unknown IR palette" << palette;
+        return;
+    }
+    if (_thermalPalette != palette) {
+        _thermalPalette = palette;
+        _saveSettings();
+        emit thermalPaletteChanged();
+    }
+    if (cameraConnected()) {
+        _link->setCameraParam(QString::fromLatin1(ParamIrPalette), static_cast<uint32_t>(paletteId));
+    }
+}
+
+void GremsyVioPayloadAdapter::setCameraView(const QString &view)
+{
+    const int source = _viewToSource(view);
+    if (source < 0) {
+        qCWarning(CompanyPayloadLog) << "Unknown camera view" << view;
+        return;
+    }
+    if (_cameraView != view) {
+        CompanyPayloadInterface::setCameraView(view);
+        _saveSettings();
+        emit activeSensorChanged();
+    }
+    if (cameraConnected()) {
+        _link->setCameraParam(QString::fromLatin1(ParamViewSource), static_cast<uint32_t>(source));
+    }
+}
+
+bool GremsyVioPayloadAdapter::cameraConnected() const
+{
+    return _link && _link->connected();
+}
+
+void GremsyVioPayloadAdapter::setCameraRecordSource(const QString &source)
+{
+    if (_recordSourceToId(source) < 0) {
+        qCWarning(CompanyPayloadLog) << "Unknown record source" << source;
+        return;
+    }
+    if (_cameraRecordSource != source) {
+        CompanyPayloadInterface::setCameraRecordSource(source);
+        _saveSettings();
+    }
+}
+
+bool GremsyVioPayloadAdapter::lrfValid() const
+{
+    return (_lrfUpdatedMs >= 0) && ((_clock.elapsed() - _lrfUpdatedMs) < LrfStaleMs) && (_lrfDistance > 0.01f);
+}
+
+void GremsyVioPayloadAdapter::_onConnectedChanged(bool connected)
+{
+    qCDebug(CompanyPayloadLog) << "VIO link" << (connected ? "connected" : "lost");
+    if (connected) {
+        _setError(QString());
+        _applyCameraState();
+    } else {
+        _hasAttitude = false;
+        emit statusChanged();
+    }
+    emit cameraConnectedChanged();
+    emit thermalStatusChanged();
+    emit streamStatusChanged();
+}
+
+void GremsyVioPayloadAdapter::_applyCameraState()
+{
+    // Re-apply the operator's selection: the camera may have rebooted or been changed from another tool
+    _link->setCameraParam(QString::fromLatin1(ParamViewSource), static_cast<uint32_t>(_viewToSource(_cameraView)));
+    _link->setCameraParam(QString::fromLatin1(ParamIrPalette), static_cast<uint32_t>(_paletteToId(_thermalPalette)));
+
+    // Ask the payload to stream LRF range at 10 Hz (PayloadSdk setParamRate: interval in microseconds)
+    _link->sendPayloadCommand(MAV_CMD_SET_MESSAGE_INTERVAL, PayloadParamLrfRange, 100 * 1000, 0, 0, 0, 0, 1, false);
+    _link->sendCameraCommand(MAV_CMD_REQUEST_MESSAGE, MAVLINK_MSG_ID_CAMERA_CAPTURE_STATUS, 0, 0, 0, 0, 0, 0, false);
+}
+
+void GremsyVioPayloadAdapter::_onStatusTimer()
+{
+    if (_lrfUpdatedMs >= 0) {
+        // Lets bindings re-evaluate lrfValid() once readings go stale
+        emit lrfDistanceChanged();
+    }
+    if (!cameraConnected()) {
+        return;
+    }
+
+    const float cameraId = (activeSensor() == QStringLiteral("IR")) ? 1.0f : 0.0f;
+    _link->sendCameraCommand(MAV_CMD_REQUEST_MESSAGE, MAVLINK_MSG_ID_CAMERA_FOV_STATUS, cameraId, 0, 0, 0, 0, 0, false);
+    if (_isRecording) {
+        _link->sendCameraCommand(MAV_CMD_REQUEST_MESSAGE, MAVLINK_MSG_ID_CAMERA_CAPTURE_STATUS, 0, 0, 0, 0, 0, 0, false);
+    }
+}
+
+void GremsyVioPayloadAdapter::_onMessageReceived(const mavlink_message_t &message)
+{
+    switch (message.msgid) {
+    case MAVLINK_MSG_ID_MOUNT_ORIENTATION: {
+        mavlink_mount_orientation_t orientation{};
+        mavlink_msg_mount_orientation_decode(&message, &orientation);
+        _handleGimbalAttitude(orientation.pitch, orientation.roll, orientation.yaw);
+        break;
+    }
+    case MAVLINK_MSG_ID_GIMBAL_DEVICE_ATTITUDE_STATUS: {
+        mavlink_gimbal_device_attitude_status_t status{};
+        mavlink_msg_gimbal_device_attitude_status_decode(&message, &status);
+        const float w = status.q[0];
+        const float x = status.q[1];
+        const float y = status.q[2];
+        const float z = status.q[3];
+        const float rollRad = std::atan2(2.0f * (w * x + y * z), 1.0f - 2.0f * (x * x + y * y));
+        const float pitchRad = std::asin(std::clamp(2.0f * (w * y - z * x), -1.0f, 1.0f));
+        const float yawRad = std::atan2(2.0f * (w * z + x * y), 1.0f - 2.0f * (y * y + z * z));
+        _handleGimbalAttitude(qRadiansToDegrees(pitchRad), qRadiansToDegrees(rollRad), qRadiansToDegrees(yawRad));
+        break;
+    }
+    case MAVLINK_MSG_ID_DISTANCE_SENSOR: {
+        mavlink_distance_sensor_t distance{};
+        mavlink_msg_distance_sensor_decode(&message, &distance);
+        _handleLrfMeters(static_cast<float>(distance.current_distance) / 100.0f);
+        break;
+    }
+    case MAVLINK_MSG_ID_PARAM_VALUE: {
+        if (message.compid != GremsyVioLink::PayloadComponentId) {
+            break;
+        }
+        mavlink_param_value_t value{};
+        mavlink_msg_param_value_decode(&message, &value);
+        if (value.param_index == PayloadParamLrfRange) {
+            _handleLrfMeters(value.param_value);
+        }
+        break;
+    }
+    case MAVLINK_MSG_ID_DEBUG: {
+        if (message.compid != GremsyVioLink::PayloadComponentId) {
+            break;
+        }
+        mavlink_debug_t value{};
+        mavlink_msg_debug_decode(&message, &value);
+        if (value.ind == PayloadParamLrfRange) {
+            _handleLrfMeters(value.value);
+        }
+        break;
+    }
+    case MAVLINK_MSG_ID_CAMERA_FOV_STATUS: {
+        mavlink_camera_fov_status_t fovStatus{};
+        mavlink_msg_camera_fov_status_decode(&message, &fovStatus);
+        if (std::isfinite(fovStatus.hfov) && (fovStatus.hfov > 0.1f) && (std::abs(fovStatus.hfov - _hfov) > 0.01f)) {
+            _hfov = fovStatus.hfov;
+            emit fovChanged();
+        }
+        break;
+    }
+    case MAVLINK_MSG_ID_CAMERA_CAPTURE_STATUS: {
+        mavlink_camera_capture_status_t capture{};
+        mavlink_msg_camera_capture_status_decode(&message, &capture);
+        _setRecording(capture.video_status == 1);
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+void GremsyVioPayloadAdapter::_onParamResult(const QString &paramId, bool accepted)
+{
+    if (!accepted) {
+        _setError(tr("Camera did not accept %1").arg(paramId));
+    }
+}
+
+void GremsyVioPayloadAdapter::_onCommandResult(uint16_t command, bool accepted)
+{
+    switch (command) {
+    case MAV_CMD_VIDEO_START_CAPTURE:
+        if (accepted) {
+            _setRecording(true);
+        } else {
+            _setError(tr("Camera did not start recording - PC recording continues"));
+        }
+        break;
+    case MAV_CMD_VIDEO_STOP_CAPTURE:
+        if (accepted) {
+            _setRecording(false);
+        } else {
+            _setError(tr("Camera did not stop recording"));
+        }
+        break;
+    case MAV_CMD_IMAGE_START_CAPTURE:
+        _isCapturingPhoto = false;
+        emit photoCaptureChanged();
+        if (!accepted) {
+            _setError(tr("Camera did not take the photo - PC copy saved"));
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+void GremsyVioPayloadAdapter::_openLink()
+{
+    _link->open(_host, static_cast<quint16>(_port), static_cast<quint16>(_localPort));
+}
+
+void GremsyVioPayloadAdapter::_applyVideoUrl()
+{
+    SettingsManager *settingsManager = SettingsManager::instance();
+    VideoSettings *videoSettings = settingsManager ? settingsManager->videoSettings() : nullptr;
+    if (!videoSettings) {
+        return;
+    }
+
+    if (videoSettings->videoSource()->rawValue().toString() != VideoSettings::videoSourceRTSP) {
+        videoSettings->videoSource()->setRawValue(VideoSettings::videoSourceRTSP);
+    }
+    const QString url = videoUrl();
+    if (videoSettings->rtspUrl()->rawValue().toString() != url) {
+        // VideoManager restarts the stream itself when rtspUrl changes
+        videoSettings->rtspUrl()->setRawValue(url);
+    }
+}
+
+void GremsyVioPayloadAdapter::_saveSettings() const
+{
+    QSettings settings;
+    settings.beginGroup(QString::fromLatin1(VioSettingsGroup));
+    settings.setValue(QString::fromLatin1(KeyHost), _host);
+    settings.setValue(QString::fromLatin1(KeyPort), _port);
+    settings.setValue(QString::fromLatin1(KeyLocalPort), _localPort);
+    settings.setValue(QString::fromLatin1(KeyView), _cameraView);
+    settings.setValue(QString::fromLatin1(KeyPalette), _thermalPalette);
+    settings.setValue(QString::fromLatin1(KeyRecordSource), _cameraRecordSource);
+}
+
+void GremsyVioPayloadAdapter::_setError(const QString &error)
+{
+    if (_lastError != error) {
+        _lastError = error;
+        if (!error.isEmpty()) {
+            qCWarning(CompanyPayloadLog) << error;
+        }
+        emit lastErrorChanged();
+    }
+}
+
+void GremsyVioPayloadAdapter::_setRecording(bool recording)
+{
+    if (_isRecording == recording) {
+        return;
+    }
+    _isRecording = recording;
+    emit recordingChanged();
+
+    CompanyCsvLogger *csv = CompanyCsvLogger::instance();
+    if (recording) {
+        _recordStartMs = QDateTime::currentMSecsSinceEpoch();
+        _recordName = QStringLiteral("VIO_SD_REC_%1").arg(QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd_hhmmss")));
+        if (csv) {
+            csv->logRecordStartEvent(_recordName);
+        }
+    } else if (csv && !_recordName.isEmpty()) {
+        const int durationSec = static_cast<int>((QDateTime::currentMSecsSinceEpoch() - _recordStartMs) / 1000);
+        csv->logRecordStopEvent(_recordName, durationSec);
+        _recordName.clear();
+    }
+}
+
+void GremsyVioPayloadAdapter::_handleGimbalAttitude(float pitchDeg, float rollDeg, float yawDeg)
+{
+    if (!std::isfinite(pitchDeg) || !std::isfinite(rollDeg) || !std::isfinite(yawDeg)) {
+        return;
+    }
+    _pitch = pitchDeg;
+    _roll = rollDeg;
+    _yaw = yawDeg;
+    if (!_hasAttitude) {
+        _hasAttitude = true;
+        emit statusChanged();
+    }
+    emit attitudeChanged();
+}
+
+void GremsyVioPayloadAdapter::_handleLrfMeters(float meters)
+{
+    if (!std::isfinite(meters) || (meters < 0.0f)) {
+        return;
+    }
+    _lrfDistance = meters;
+    _lrfUpdatedMs = _clock.elapsed();
+    emit lrfDistanceChanged();
+}
+
+int GremsyVioPayloadAdapter::_viewToSource(const QString &view)
+{
+    // C_SOURCE: 0 EO/IR (EO main + IR inset), 1 EO, 2 IR, 3 IR/EO (IR main + EO inset), 6 side-by-side
+    if (view == QStringLiteral("EO")) return 1;
+    if (view == QStringLiteral("IR")) return 2;
+    if (view == QStringLiteral("DUAL")) return 6;
+    if (view == QStringLiteral("PIP")) return 0;
+    if (view == QStringLiteral("PIP_IR")) return 3;
+    return -1;
+}
+
+int GremsyVioPayloadAdapter::_paletteToId(const QString &palette)
+{
+    // C_T_PALETTE values for the G1 (the F1 uses different names for the same indices)
+    if (palette == QStringLiteral("WHITE_HOT")) return 0;
+    if (palette == QStringLiteral("BLACK_HOT")) return 9;
+    if (palette == QStringLiteral("THERMAL")) return 2; // IronRed (placeholder until the colour palette is confirmed)
+    return -1;
+}
+
+int GremsyVioPayloadAdapter::_recordSourceToId(const QString &source)
+{
+    // C_V_REC: 0 both, 1 EO, 2 IR, 5 with OSD
+    if (source == QStringLiteral("BOTH")) return 0;
+    if (source == QStringLiteral("EO")) return 1;
+    if (source == QStringLiteral("IR")) return 2;
+    if (source == QStringLiteral("OSD")) return 5;
+    return -1;
+}

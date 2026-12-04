@@ -27,6 +27,7 @@ Rectangle {
     readonly property bool _isArmed:            CompanyTelemetry.armed
     readonly property bool _isAirborne:         CompanyTelemetry.isAirborne
     readonly property bool _isGrounded:         CompanyTelemetry.isGrounded
+    readonly property bool _vioUi:              typeof iziVioCameraUi !== "undefined" && iziVioCameraUi === true
     readonly property bool _communicationValid: CompanyTelemetry.communicationValid
 
     width: isExpanded ? CompanyTheme.sidebarWidthExpanded : CompanyTheme.sidebarWidthCompact
@@ -181,7 +182,7 @@ Rectangle {
                         { id: "IR_CAM",      title: qsTr("IR Camera"),         icon: "video" },
                         { id: "THERMAL_CAM", title: qsTr("Thermal Camera"),    icon: "video" },
                         { id: "SYSTEM",      title: qsTr("System"),            icon: "settings" }
-                    ]
+                    ].filter(item => !(root._vioUi && item.id === "THERMAL_CAM"))
 
                     delegate: Rectangle {
                         id: opItem

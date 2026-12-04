@@ -57,6 +57,22 @@ void CompanyPayloadInterface::stepZoom(int direction)
     setZoom(zoom() + step);
 }
 
+void CompanyPayloadInterface::setCameraView(const QString &view)
+{
+    if (_cameraView != view) {
+        _cameraView = view;
+        emit cameraViewChanged();
+    }
+}
+
+void CompanyPayloadInterface::setCameraRecordSource(const QString &source)
+{
+    if (_cameraRecordSource != source) {
+        _cameraRecordSource = source;
+        emit cameraRecordSourceChanged();
+    }
+}
+
 void CompanyPayloadInterface::toggleRecording()
 {
     if (isRecording()) {

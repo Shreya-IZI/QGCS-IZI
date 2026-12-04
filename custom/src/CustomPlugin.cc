@@ -5,11 +5,13 @@
 #include "CompanyNetworkSettings.h"
 #include "CompanyPayloadInterface.h"
 #include "CustomOptions.h"
+#include "GremsyVioPayloadAdapter.h"
 #include "QGCLoggingCategory.h"
 #include "QGCMapEngineManager.h"
 #include "QGCPalette.h"
 #include "SettingsManager.h"
 #include "SimulatedPayloadAdapter.h"
+#include "VideoFrameMirror.h"
 #include "VideoSettings.h"
 
 #include <QtCore/QApplicationStatic>
@@ -32,10 +34,16 @@ QGCCorePlugin *CustomPlugin::instance()
 CustomPlugin::CustomPlugin(QObject *parent)
     : QGCCorePlugin(parent)
     , _options(new CustomOptions(this, this))
-    , _payloadAdapter(new SimulatedPayloadAdapter(this))
+    , _pipVideoMirror(new VideoFrameMirror(this))
 {
+    if (GremsyVioPayloadAdapter::enabledInSettings()) {
+        _vioAdapter = new GremsyVioPayloadAdapter(this);
+        _payloadAdapter = _vioAdapter;
+    } else {
+        _payloadAdapter = new SimulatedPayloadAdapter(this);
+    }
     CompanyPayloadInterface::setInstance(_payloadAdapter);
-    qCDebug(CustomPluginLog) << "Company CustomPlugin instantiated with SimulatedPayloadAdapter";
+    qCDebug(CustomPluginLog) << "Company CustomPlugin instantiated with" << _payloadAdapter->payloadModel();
 }
 
 CustomPlugin::~CustomPlugin()
@@ -114,6 +122,10 @@ void CustomPlugin::createRootWindow(QQmlApplicationEngine *qmlEngine)
     qmlEngine->rootContext()->setContextProperty(QStringLiteral("companyNetworkSettings"), CompanyNetworkSettings::instance());
     qmlEngine->rootContext()->setContextProperty(QStringLiteral("companyDataOutput"), CompanyDataOutput::instance());
     qmlEngine->rootContext()->setContextProperty(QStringLiteral("companyPayload"), CompanyPayloadInterface::instance());
+    // Chandipur-only context properties; the shared QML falls back to the legacy UI when they are undefined (Tethered)
+    qmlEngine->rootContext()->setContextProperty(QStringLiteral("iziVioCameraUi"), _vioAdapter != nullptr);
+    qmlEngine->rootContext()->setContextProperty(QStringLiteral("gremsyVio"), _vioAdapter);
+    qmlEngine->rootContext()->setContextProperty(QStringLiteral("iziPipVideoMirror"), _pipVideoMirror);
 
     // Ensure video stream source is initialized and configured if currently disabled
     VideoSettings *videoSettings = SettingsManager::instance()->videoSettings();
@@ -129,6 +141,11 @@ void CustomPlugin::createRootWindow(QQmlApplicationEngine *qmlEngine)
         if (streamEnabledFact && !streamEnabledFact->rawValue().toBool()) {
             streamEnabledFact->setRawValue(true);
         }
+    }
+
+    if (_vioAdapter) {
+        // Points rtspUrl at the VIO stream (replacing old G30 URLs) and opens the payload MAVLink link
+        _vioAdapter->start();
     }
 
     QGuiApplication::setApplicationDisplayName(QStringLiteral("IZI GCS"));

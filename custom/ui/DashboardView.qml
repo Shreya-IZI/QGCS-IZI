@@ -323,6 +323,15 @@ Item {
     }
 
     onCurrentSubViewChanged: {
+        if (primaryCameraView._vioUi) {
+            // VIO: the camera switches the view; the CameraView layout stays single full-screen
+            if (root.currentSubView === "EO_CAM" || root.currentSubView === "RGB_CAM") {
+                primaryCameraView.selectVioView("EO")
+            } else if (root.currentSubView === "IR_CAM" || root.currentSubView === "THERMAL_CAM") {
+                primaryCameraView.selectVioView("IR")
+            }
+            return
+        }
         if (root.currentSubView === "EO_CAM" || root.currentSubView === "RGB_CAM") {
             primaryCameraView.currentMode = "EO_CAMERA"
         } else if (root.currentSubView === "IR_CAM") {
@@ -434,6 +443,8 @@ Item {
         anchors.margins: CompanyTheme.spacingMd
         z: 20
         visible: root.currentSubView === "MAP"
+        sourceVideoSink: primaryCameraView.rgbVideoSink
+        mirrorActive: root.currentSubView === "MAP" && root.visible
         onSwapRequested: (targetSubView) => {
             root.currentSubView = (targetSubView && targetSubView !== "") ? targetSubView : "EO_CAM"
         }
