@@ -441,6 +441,8 @@ Item {
         anchors.top: parent.top
         anchors.right: parent.right
         anchors.margins: CompanyTheme.spacingMd
+        // Clears TacticalMapView's top-right map-type selector (28 px tall)
+        anchors.topMargin: CompanyTheme.spacingMd + 28 + CompanyTheme.spacingSm
         z: 20
         visible: root.currentSubView === "MAP"
         sourceVideoSink: primaryCameraView.rgbVideoSink
