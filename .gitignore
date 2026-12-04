@@ -199,3 +199,4 @@ pytest-of-*/
 *.p12
 *.pfx
 /deploy/android/izi_rc_release.keystore
+/CLAUDE.local.md
