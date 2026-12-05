@@ -44,12 +44,20 @@ find_program(QGC_NSIS_INSTALLER_CMD makensis
 # Build NSIS Command Arguments
 # ----------------------------------------------------------------------------
 
+if(NOT DEFINED QGC_WINDOWS_APP_NAME OR QGC_WINDOWS_APP_NAME STREQUAL "")
+    set(QGC_WINDOWS_APP_NAME "${CMAKE_PROJECT_NAME}")
+endif()
+
+if(NOT DEFINED QGC_WINDOWS_EXE_NAME OR QGC_WINDOWS_EXE_NAME STREQUAL "")
+    set(QGC_WINDOWS_EXE_NAME "${CMAKE_PROJECT_NAME}")
+endif()
+
 set(_nsis_args
     /NOCD
     /INPUTCHARSET UTF8
     /V4
-    "/DAPPNAME=${CMAKE_PROJECT_NAME}"
-    "/DEXENAME=${CMAKE_PROJECT_NAME}"
+    "/DAPPNAME=${QGC_WINDOWS_APP_NAME}"
+    "/DEXENAME=${QGC_WINDOWS_EXE_NAME}"
     "/DORGNAME=${QGC_ORG_NAME}"
     "/DDESTDIR=${QGC_PAYLOAD_DIR}"
 )

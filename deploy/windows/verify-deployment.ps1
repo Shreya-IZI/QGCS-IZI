@@ -82,11 +82,18 @@ if ($installProcess.ExitCode -ne 0) {
     exit 1
 }
 
-$exePath = Join-Path $InstallDir "bin\QGroundControl.exe"
-$uninstallerPath = Join-Path $InstallDir "QGroundControl-Uninstall.exe"
+$exePath = Join-Path $InstallDir "bin\IZI_GCS.exe"
+$uninstallerPath = Join-Path $InstallDir "IZI_GCS-Uninstall.exe"
+if (-not (Test-Path $exePath)) {
+    $fallbackExe = Join-Path $InstallDir "bin\QGroundControl.exe"
+    if (Test-Path $fallbackExe) {
+        $exePath = $fallbackExe
+        $uninstallerPath = Join-Path $InstallDir "QGroundControl-Uninstall.exe"
+    }
+}
 
 if (-not (Test-Path $exePath)) {
-    Write-Error "CRITICAL: QGroundControl.exe not found at $exePath after installation!"
+    Write-Error "CRITICAL: IZI_GCS.exe not found at $exePath after installation!"
     Get-ChildItem -Path $InstallDir -Recurse | Select-Object FullName
     exit 1
 }
@@ -101,10 +108,10 @@ Write-Host "      Application exited normally with code $($appProcess.ExitCode)"
 
 # Verify EXE STILL EXISTS after exit
 if (-not (Test-Path $exePath)) {
-    Write-Error "CRITICAL FAILURE: QGroundControl.exe was removed/deleted after application exit!"
+    Write-Error "CRITICAL FAILURE: Executable was removed/deleted after application exit!"
     exit 1
 }
-Write-Host "      PASS: QGroundControl.exe still exists after application exit (No self-deletion)." -ForegroundColor Green
+Write-Host "      PASS: Executable still exists after application exit (No self-deletion)." -ForegroundColor Green
 
 # 6. Uninstaller & Registry Persistence Verification
 Write-Host "`n[5/7] Verifying Uninstaller & Persistence Metadata..." -ForegroundColor Yellow
@@ -121,7 +128,7 @@ $uninstallProcess = Start-Process -FilePath $uninstallerPath -ArgumentList "/S",
 Start-Sleep -Seconds 2
 
 if (Test-Path $exePath) {
-    Write-Error "CRITICAL: QGroundControl.exe still exists after uninstall!"
+    Write-Error "CRITICAL: Executable still exists after uninstall!"
     exit 1
 }
 Write-Host "      PASS: Application files successfully removed." -ForegroundColor Green
