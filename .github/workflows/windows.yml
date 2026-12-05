@@ -203,8 +203,8 @@ jobs:
           Start-Process -FilePath $installerExe.FullName -ArgumentList "/S", "/D=$installDir" -Wait -NoNewWindow
           $binary = Join-Path $installDir "bin\IZI_GCS.exe"
           if (-not (Test-Path $binary)) {
+            Get-ChildItem -Path $installDir -Recurse -ErrorAction SilentlyContinue | Select-Object FullName
             Write-Error "IZI_GCS.exe not found at $binary after install"
-            Get-ChildItem -Path $installDir -Recurse | Select-Object FullName
             exit 1
           }
           $expectGstreamer = "${{ matrix.gstreamer }}" -eq "true"
