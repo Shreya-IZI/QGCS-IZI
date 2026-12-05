@@ -517,11 +517,13 @@ ApplicationWindow {
         if (!appSettings.onboardingComplete) {
             onboardingLoader.active = true
         }
-        initDefaultAutoConnectSettings()
+        initDefaultLinks()
     }
 
-    function initDefaultAutoConnectSettings() {
-        // Ensure core auto-connect settings are active for USB/UDP/SiK Radio
+    function initDefaultLinks() {
+        if (!QGroundControl.linkManager || !QGroundControl.linkManager.linkConfigurations) return
+
+        // 1. Ensure core auto-connect settings are active
         if (QGroundControl.settingsManager && QGroundControl.settingsManager.autoConnectSettings) {
             var ac = QGroundControl.settingsManager.autoConnectSettings
             if (ac.autoConnectUDP && !ac.autoConnectUDP.rawValue) {
@@ -534,6 +536,46 @@ ApplicationWindow {
                 ac.autoConnectSiKRadio.rawValue = true
             }
         }
+        if (QGroundControl.settingsManager && QGroundControl.settingsManager.appSettings) {
+            var app = QGroundControl.settingsManager.appSettings
+            if (app.androidUsePosixSerial && !app.androidUsePosixSerial.rawValue) {
+                app.androidUsePosixSerial.rawValue = true
+            }
+        }
+
+        // 2. Ensure a standard MAVLink UDP (14550) link exists and connects cleanly
+        var configs = QGroundControl.linkManager.linkConfigurations
+        var has14550 = false
+
+        for (var i = 0; i < configs.count; i++) {
+            var cfg = configs.get(i)
+            if (cfg && cfg.linkType === LinkConfiguration.TypeUdp && cfg.localPort === 14550) {
+                has14550 = true
+                if (!cfg.linkActive) {
+                    QGroundControl.linkManager.createConnectedLink(cfg)
+                }
+                break
+            }
+        }
+
+        if (!has14550) {
+            var defaultUdp = QGroundControl.linkManager.createConfiguration(LinkConfiguration.TypeUdp, "Standard MAVLink (UDP 14550)")
+            if (defaultUdp) {
+                defaultUdp.localPort = 14550
+                defaultUdp.autoConnect = true
+                defaultUdp.dynamic = false
+                QGroundControl.linkManager.endCreateConfiguration(defaultUdp)
+                QGroundControl.linkManager.createConnectedLink(defaultUdp)
+            }
+        }
+    }
+
+    Timer {
+        id: linkRetryTimer
+        interval: 1500
+        running: true
+        repeat: false
+        onTriggered: initDefaultLinks()
     }
 
     Connections {

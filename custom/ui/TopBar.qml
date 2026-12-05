@@ -649,6 +649,59 @@ Rectangle {
                         font.pointSize: CompanyTheme.fontTiny
                     }
 
+                    // Flight Mode Selector (Backend: Vehicle::flightModes / Vehicle::flightMode)
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+                        visible: root._hasVehicle && CompanyTelemetry.activeVehicle && CompanyTelemetry.activeVehicle.flightModes.length > 0
+
+                        Text {
+                            text: qsTr("FLIGHT MODE")
+                            color: CompanyTheme.textMuted
+                            font.pointSize: 8
+                            font.bold: true
+                        }
+
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 4
+
+                            Repeater {
+                                model: (root._hasVehicle && CompanyTelemetry.activeVehicle) ? CompanyTelemetry.activeVehicle.flightModes : []
+                                delegate: Rectangle {
+                                    required property string modelData
+                                    readonly property bool isCurrent: modelData === CompanyTelemetry.flightMode
+                                    implicitWidth: modeChipText.implicitWidth + 12
+                                    implicitHeight: 24
+                                    radius: CompanyTheme.radiusSm
+                                    color: isCurrent ? CompanyTheme.primary : CompanyTheme.bgCard
+                                    border.color: isCurrent ? CompanyTheme.primary : CompanyTheme.borderCard
+                                    border.width: 1
+
+                                    Text {
+                                        id: modeChipText
+                                        anchors.centerIn: parent
+                                        text: modelData
+                                        color: isCurrent ? CompanyTheme.textLight : CompanyTheme.textPrimary
+                                        font.pointSize: 8
+                                        font.bold: isCurrent
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            if (CompanyTelemetry.activeVehicle) {
+                                                CompanyTelemetry.activeVehicle.flightMode = modelData
+                                            }
+                                            topBarConnPopup.close()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 6
@@ -680,139 +733,6 @@ Rectangle {
                             onClicked: {
                                 topBarConnPopup.close()
                                 root.openCommLinksRequested()
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Interactive Flight Mode Selector Pill (Visible when vehicle is connected)
-        Rectangle {
-            id: flightModePill
-            visible: root._hasVehicle && CompanyTelemetry.activeVehicle
-            Layout.preferredHeight: 28
-            implicitWidth: flightModePillRow.implicitWidth + 18
-            radius: CompanyTheme.radiusSm
-            color: flightModeMouse.containsMouse ? CompanyTheme.bgCardHover : CompanyTheme.bgCardSecondary
-            border.color: flightModePopup.opened ? CompanyTheme.primary : CompanyTheme.borderCard
-            border.width: 1
-
-            RowLayout {
-                id: flightModePillRow
-                anchors.centerIn: parent
-                spacing: 6
-
-                IconVector {
-                    name: "flight"
-                    size: 13
-                    color: CompanyTheme.primary
-                }
-
-                Text {
-                    text: root._flightMode !== "" ? root._flightMode.toUpperCase() : qsTr("MODE")
-                    color: CompanyTheme.textPrimary
-                    font.pointSize: 9
-                    font.family: CompanyTheme.fontMono
-                    font.bold: true
-                }
-
-                Text {
-                    text: "▾"
-                    color: CompanyTheme.textMuted
-                    font.pointSize: 9
-                }
-            }
-
-            MouseArea {
-                id: flightModeMouse
-                anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
-                hoverEnabled: true
-                enabled: CompanyTelemetry.activeVehicle && CompanyTelemetry.activeVehicle.flightModeSetAvailable
-                onClicked: {
-                    if (flightModePopup.opened) {
-                        flightModePopup.close()
-                    } else {
-                        flightModePopup.open()
-                    }
-                }
-            }
-
-            Popup {
-                id: flightModePopup
-                y: parent.height + 4
-                width: 210
-                padding: 8
-                modal: true
-                focus: true
-                closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-
-                background: Rectangle {
-                    color: CompanyTheme.bgSidebar
-                    radius: CompanyTheme.radiusMd
-                    border.color: CompanyTheme.borderCard
-                    border.width: 1
-                }
-
-                contentItem: ColumnLayout {
-                    spacing: 4
-
-                    Text {
-                        text: qsTr("SELECT FLIGHT MODE")
-                        color: CompanyTheme.textMuted
-                        font.pointSize: 8
-                        font.bold: true
-                        font.letterSpacing: 0.6
-                        Layout.leftMargin: 4
-                        Layout.bottomMargin: 2
-                    }
-
-                    Repeater {
-                        model: (CompanyTelemetry.activeVehicle && CompanyTelemetry.activeVehicle.flightModes) ? CompanyTelemetry.activeVehicle.flightModes : []
-
-                        Rectangle {
-                            id: modeOptRect
-                            required property string modelData
-                            readonly property bool isCurrent: root._flightMode === modelData
-
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 30
-                            radius: CompanyTheme.radiusSm
-                            color: isCurrent ? Qt.rgba(CompanyTheme.primary.r, CompanyTheme.primary.g, CompanyTheme.primary.b, 0.2) : (modeOptMouse.containsMouse ? CompanyTheme.bgCardHover : "transparent")
-                            border.color: isCurrent ? CompanyTheme.primary : "transparent"
-                            border.width: 1
-
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.leftMargin: 8
-                                anchors.rightMargin: 8
-                                Text {
-                                    text: modeOptRect.modelData
-                                    color: modeOptRect.isCurrent ? CompanyTheme.primary : CompanyTheme.textPrimary
-                                    font.pointSize: 9
-                                    font.bold: modeOptRect.isCurrent
-                                    Layout.fillWidth: true
-                                }
-                                Text {
-                                    visible: modeOptRect.isCurrent
-                                    text: "●"
-                                    color: CompanyTheme.primary
-                                    font.pointSize: 8
-                                }
-                            }
-
-                            MouseArea {
-                                id: modeOptMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: {
-                                    if (CompanyTelemetry.activeVehicle) {
-                                        CompanyTelemetry.activeVehicle.flightMode = modeOptRect.modelData
-                                    }
-                                    flightModePopup.close()
-                                }
                             }
                         }
                     }
@@ -1358,7 +1278,7 @@ Rectangle {
                 ToolTip.delay: 300
                 ToolTip.text: {
                     if (!joystickChip._hasJoystick) {
-                        return qsTr("No Joystick / Gamepad Detected\nConnect a USB controller or RC transmitter in HID mode.")
+                        return qsTr("No Joystick / Gamepad Detected\nConnect a USB joystick or gamepad.")
                     }
                     var lines = [
                         qsTr("Controller: %1").arg(joystickChip._activeJoystick.name),
@@ -1940,7 +1860,7 @@ Rectangle {
                     RowLayout {
                         Layout.fillWidth: true
                         Text {
-                            text: joystickChip._hasJoystick ? qsTr("Axes: %1 • Buttons: %2").arg(joystickChip._activeJoystick.axisCount).arg(joystickChip._activeJoystick.buttonCount) : qsTr("Check USB cable or HID controller mode")
+                            text: joystickChip._hasJoystick ? qsTr("Axes: %1 • Buttons: %2").arg(joystickChip._activeJoystick.axisCount).arg(joystickChip._activeJoystick.buttonCount) : qsTr("Check USB controller connection")
                             color: CompanyTheme.textSecondary
                             font.pointSize: 8
                             Layout.fillWidth: true
@@ -1960,17 +1880,20 @@ Rectangle {
             Button {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 34
-                enabled: joystickChip._hasJoystick && root._hasVehicle
+                enabled: joystickChip._hasJoystick
                 contentItem: RowLayout {
                     spacing: 6
                     anchors.centerIn: parent
                     IconVector {
                         name: joystickChip._isEnabled ? "lock" : "arm"
                         size: 13
-                        color: !root._hasVehicle ? CompanyTheme.textMuted : (joystickChip._isEnabled ? CompanyTheme.danger : CompanyTheme.textLight)
+                        color: joystickChip._isEnabled ? CompanyTheme.danger : CompanyTheme.textLight
                     }
                     Text {
-                        text: !root._hasVehicle ? qsTr("CONNECT VEHICLE TO ENABLE JOYSTICK") : (joystickChip._isEnabled ? qsTr("DISABLE JOYSTICK CONTROL") : qsTr("ENABLE JOYSTICK FOR FLIGHT CONTROL"))
+                        text: {
+                            if (!root._hasVehicle) return qsTr("CONNECT VEHICLE TO ENABLE JOYSTICK")
+                            return joystickChip._isEnabled ? qsTr("DISABLE JOYSTICK CONTROL") : qsTr("ENABLE JOYSTICK FOR FLIGHT CONTROL")
+                        }
                         color: !root._hasVehicle ? CompanyTheme.textMuted : (joystickChip._isEnabled ? CompanyTheme.danger : CompanyTheme.textLight)
                         font.pointSize: 8
                         font.bold: true
@@ -1983,11 +1906,16 @@ Rectangle {
                         if (joystickChip._isEnabled) return parent.hovered ? CompanyTheme.dangerDim : CompanyTheme.bgCardSecondary
                         return parent.hovered ? CompanyTheme.primaryHover : CompanyTheme.primary
                     }
-                    border.color: (!root._hasVehicle) ? CompanyTheme.borderSubtle : (joystickChip._isEnabled ? CompanyTheme.danger : CompanyTheme.primary)
+                    border.color: !root._hasVehicle ? CompanyTheme.borderCard : (joystickChip._isEnabled ? CompanyTheme.danger : CompanyTheme.primary)
                     border.width: 1
                 }
                 onClicked: {
-                    if (typeof joystickManager !== "undefined" && joystickManager && root._hasVehicle) {
+                    if (!root._hasVehicle) {
+                        joystickQuickPopup.close()
+                        root.openJoystickSettingsRequested()
+                        return
+                    }
+                    if (typeof joystickManager !== "undefined" && joystickManager) {
                         if (!joystickChip._isCalibrated && !joystickChip._isEnabled) {
                             if (joystickChip._activeJoystick && joystickChip._activeJoystick.settings && joystickChip._activeJoystick.settings.calibrated) {
                                 joystickChip._activeJoystick.settings.calibrated.rawValue = true

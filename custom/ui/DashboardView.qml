@@ -550,15 +550,108 @@ Item {
 
             Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 14; color: CompanyTheme.borderCard }
 
-            // Column 5: MODE
-            RowLayout {
-                spacing: 5
-                Text { text: "MODE"; color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny; font.bold: true }
-                Text {
-                    text: root._hasVehicle && root._flightMode !== "" ? root._flightMode.toUpperCase() : "STANDBY"
-                    color: CompanyTheme.primary
-                    font.pointSize: CompanyTheme.fontSmall
-                    font.bold: true
+            // Column 5: MODE (Interactive Flight Mode Selector)
+            Rectangle {
+                id: dashModePill
+                implicitWidth: dashModeRow.implicitWidth + 14
+                implicitHeight: 24
+                radius: CompanyTheme.radiusSm
+                color: dashModeMouse.containsMouse && root._hasVehicle ? CompanyTheme.bgCardElevated : CompanyTheme.bgCardSecondary
+                border.color: root._hasVehicle ? CompanyTheme.primary : CompanyTheme.borderCard
+                border.width: 1
+
+                RowLayout {
+                    id: dashModeRow
+                    anchors.centerIn: parent
+                    spacing: 5
+                    Text { text: "MODE"; color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny; font.bold: true }
+                    Text {
+                        text: root._hasVehicle && root._flightMode !== "" ? root._flightMode.toUpperCase() : "STANDBY"
+                        color: CompanyTheme.primary
+                        font.pointSize: CompanyTheme.fontSmall
+                        font.bold: true
+                    }
+                    Text {
+                        visible: root._hasVehicle
+                        text: "▾"
+                        color: CompanyTheme.primary
+                        font.pointSize: CompanyTheme.fontTiny
+                    }
+                }
+
+                MouseArea {
+                    id: dashModeMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: root._hasVehicle ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    onClicked: {
+                        if (root._hasVehicle && CompanyTelemetry.activeVehicle && CompanyTelemetry.activeVehicle.flightModes.length > 0) {
+                            dashFlightModePopup.open()
+                        }
+                    }
+                }
+
+                Popup {
+                    id: dashFlightModePopup
+                    y: parent.height + 4
+                    width: 210
+                    padding: 8
+                    modal: true
+                    focus: true
+                    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+                    background: Rectangle {
+                        color: CompanyTheme.bgSidebar
+                        radius: CompanyTheme.radiusMd
+                        border.color: CompanyTheme.borderCard
+                        border.width: 1
+                    }
+
+                    contentItem: ColumnLayout {
+                        spacing: 4
+
+                        Text {
+                            text: qsTr("SELECT FLIGHT MODE")
+                            color: CompanyTheme.textMuted
+                            font.pointSize: CompanyTheme.fontTiny
+                            font.bold: true
+                        }
+
+                        Repeater {
+                            model: (root._hasVehicle && CompanyTelemetry.activeVehicle) ? CompanyTelemetry.activeVehicle.flightModes : []
+                            delegate: Rectangle {
+                                required property string modelData
+                                readonly property bool isCurrent: modelData === root._flightMode
+                                Layout.fillWidth: true
+                                implicitHeight: 28
+                                radius: CompanyTheme.radiusSm
+                                color: isCurrent ? CompanyTheme.primary : (modeItemMouse.containsMouse ? CompanyTheme.bgCardElevated : CompanyTheme.bgCardSecondary)
+
+                                Text {
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: 10
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: modelData
+                                    color: isCurrent ? CompanyTheme.textLight : CompanyTheme.textPrimary
+                                    font.pointSize: CompanyTheme.fontSmall
+                                    font.bold: isCurrent
+                                }
+
+                                MouseArea {
+                                    id: modeItemMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        if (CompanyTelemetry.activeVehicle) {
+                                            CompanyTelemetry.activeVehicle.flightMode = modelData
+                                        }
+                                        dashFlightModePopup.close()
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

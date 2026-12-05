@@ -1036,7 +1036,7 @@ Item {
                     implicitHeight: commLinksCardCol.implicitHeight + CompanyTheme.spacingLg * 2
 
                     property string statusMessage: ""
-                    property bool showAddCustomForm: true
+                    property bool showAddCustomForm: false
 
                     ColumnLayout {
                         id: commLinksCardCol
@@ -1064,7 +1064,7 @@ Item {
                         }
 
                         Text {
-                            text: qsTr("Live telemetry routing for USB/Serial radios, UDP network streams, and direct TCP sockets.")
+                            text: qsTr("Live telemetry routing for UDP network streams, direct TCP sockets, USB/SiK radios, and serial ports.")
                             color: CompanyTheme.textMuted
                             font.pointSize: CompanyTheme.fontSmall
                             Layout.fillWidth: true
@@ -1105,7 +1105,7 @@ Item {
                                         var existing = null
                                         for (var i = 0; i < configs.count; i++) {
                                             var c = configs.get(i)
-                                            if (c && c.linkType === 1 && c.localPort === 14550) {
+                                            if (c && c.linkType === LinkConfiguration.TypeUdp && c.localPort === 14550) {
                                                 existing = c
                                                 break
                                             }
@@ -1114,7 +1114,7 @@ Item {
                                             QGroundControl.linkManager.createConnectedLink(existing)
                                             commLinksCard.statusMessage = qsTr("Connected existing Standard UDP link (14550)")
                                         } else {
-                                            var cfg = QGroundControl.linkManager.createConfiguration(1, "Standard MAVLink (UDP 14550)")
+                                            var cfg = QGroundControl.linkManager.createConfiguration(LinkConfiguration.TypeUdp, "Standard MAVLink (UDP 14550)")
                                             if (cfg) {
                                                 cfg.localPort = 14550
                                                 cfg.autoConnect = true
@@ -1128,6 +1128,36 @@ Item {
                                 }
 
                                 CompanyButton {
+                                    text: qsTr("+ Telemetry UDP (14551)")
+                                    isOutline: true
+                                    onClicked: {
+                                        var configs = QGroundControl.linkManager.linkConfigurations
+                                        var existing = null
+                                        for (var i = 0; i < configs.count; i++) {
+                                            var c = configs.get(i)
+                                            if (c && c.linkType === LinkConfiguration.TypeUdp && c.localPort === 14551) {
+                                                existing = c
+                                                break
+                                            }
+                                        }
+                                        if (existing) {
+                                            QGroundControl.linkManager.createConnectedLink(existing)
+                                            commLinksCard.statusMessage = qsTr("Connected existing Telemetry UDP link (14551)")
+                                        } else {
+                                            var cfg = QGroundControl.linkManager.createConfiguration(LinkConfiguration.TypeUdp, "Telemetry (UDP 14551)")
+                                            if (cfg) {
+                                                cfg.localPort = 14551
+                                                cfg.autoConnect = true
+                                                cfg.dynamic = false
+                                                QGroundControl.linkManager.endCreateConfiguration(cfg)
+                                                QGroundControl.linkManager.createConnectedLink(cfg)
+                                                commLinksCard.statusMessage = qsTr("Created & connected Telemetry UDP link on port 14551")
+                                            }
+                                        }
+                                    }
+                                }
+
+                                CompanyButton {
                                     text: qsTr("+ Local TCP (127.0.0.1:5760)")
                                     isOutline: true
                                     onClicked: {
@@ -1135,16 +1165,16 @@ Item {
                                         var existing = null
                                         for (var i = 0; i < configs.count; i++) {
                                             var c = configs.get(i)
-                                            if (c && c.linkType === 2 && c.port === 5760) {
+                                            if (c && c.linkType === LinkConfiguration.TypeTcp && c.host === "127.0.0.1" && c.port === 5760) {
                                                 existing = c
                                                 break
                                             }
                                         }
                                         if (existing) {
                                             QGroundControl.linkManager.createConnectedLink(existing)
-                                            commLinksCard.statusMessage = qsTr("Connected existing Local TCP link (5760)")
+                                            commLinksCard.statusMessage = qsTr("Connected existing Local TCP link (127.0.0.1:5760)")
                                         } else {
-                                            var cfg = QGroundControl.linkManager.createConfiguration(2, "Local TCP (5760)")
+                                            var cfg = QGroundControl.linkManager.createConfiguration(LinkConfiguration.TypeTcp, "Local TCP (5760)")
                                             if (cfg) {
                                                 cfg.host = "127.0.0.1"
                                                 cfg.port = 5760
@@ -1159,6 +1189,37 @@ Item {
                                 }
 
                                 CompanyButton {
+                                    text: qsTr("+ Companion TCP (192.168.168.11:5760)")
+                                    isOutline: true
+                                    onClicked: {
+                                        var configs = QGroundControl.linkManager.linkConfigurations
+                                        var existing = null
+                                        for (var i = 0; i < configs.count; i++) {
+                                            var c = configs.get(i)
+                                            if (c && c.linkType === LinkConfiguration.TypeTcp && c.host === "192.168.168.11" && (c.port === 5760 || c.port === 5762)) {
+                                                existing = c
+                                                break
+                                            }
+                                        }
+                                        if (existing) {
+                                            QGroundControl.linkManager.createConnectedLink(existing)
+                                            commLinksCard.statusMessage = qsTr("Connected existing TCP link (%1:%2)").arg(existing.host).arg(existing.port)
+                                        } else {
+                                            var cfg = QGroundControl.linkManager.createConfiguration(LinkConfiguration.TypeTcp, "Companion TCP (5760)")
+                                            if (cfg) {
+                                                cfg.host = "192.168.168.11"
+                                                cfg.port = 5760
+                                                cfg.autoConnect = true
+                                                cfg.dynamic = false
+                                                QGroundControl.linkManager.endCreateConfiguration(cfg)
+                                                QGroundControl.linkManager.createConnectedLink(cfg)
+                                                commLinksCard.statusMessage = qsTr("Created & connected TCP link to 192.168.168.11:5760")
+                                            }
+                                        }
+                                    }
+                                }
+
+                                CompanyButton {
                                     text: qsTr("+ Gremsy G1 (UDP 14565)")
                                     isOutline: true
                                     onClicked: {
@@ -1166,7 +1227,7 @@ Item {
                                         var existing = null
                                         for (var i = 0; i < configs.count; i++) {
                                             var c = configs.get(i)
-                                            if (c && c.linkType === 1 && c.localPort === 14565) {
+                                            if (c && c.linkType === LinkConfiguration.TypeUdp && c.localPort === 14565) {
                                                 existing = c
                                                 break
                                             }
@@ -1175,7 +1236,7 @@ Item {
                                             QGroundControl.linkManager.createConnectedLink(existing)
                                             commLinksCard.statusMessage = qsTr("Connected existing Gremsy G1 telemetry link (UDP 14565)")
                                         } else {
-                                            var cfg = QGroundControl.linkManager.createConfiguration(1, "Gremsy VIO G1 (UDP 14565)")
+                                            var cfg = QGroundControl.linkManager.createConfiguration(LinkConfiguration.TypeUdp, "Gremsy VIO G1 (UDP 14565)")
                                             if (cfg) {
                                                 cfg.localPort = 14565
                                                 cfg.autoConnect = true
@@ -1258,8 +1319,8 @@ Item {
 
                                 Rectangle {
                                     id: linkCardItem
-                                    required property var modelData
-                                    readonly property var linkObj: modelData
+                                    required property var object
+                                    readonly property var linkObj: object
 
                                     Layout.fillWidth: true
                                     implicitHeight: linkRowLayout.implicitHeight + 16
@@ -1309,9 +1370,9 @@ Item {
                                                         anchors.centerIn: parent
                                                         text: {
                                                             if (!linkCardItem.linkObj) return "LINK"
-                                                            if (linkCardItem.linkObj.linkType === 1) return "UDP"
-                                                            if (linkCardItem.linkObj.linkType === 2) return "TCP"
-                                                            if (linkCardItem.linkObj.linkType === 0) return "SERIAL"
+                                                            if (linkCardItem.linkObj.linkType === LinkConfiguration.TypeUdp) return "UDP"
+                                                            if (linkCardItem.linkObj.linkType === LinkConfiguration.TypeTcp) return "TCP"
+                                                            if (ScreenTools.isSerialAvailable && linkCardItem.linkObj.linkType === LinkConfiguration.TypeSerial) return "SERIAL"
                                                             return "LINK"
                                                         }
                                                         color: CompanyTheme.primary
@@ -1356,11 +1417,11 @@ Item {
                                                 font.family: CompanyTheme.fontMono
                                                 text: {
                                                     if (!linkCardItem.linkObj) return ""
-                                                    if (linkCardItem.linkObj.linkType === 1) {
+                                                    if (linkCardItem.linkObj.linkType === LinkConfiguration.TypeUdp) {
                                                         return qsTr("Listening Port: %1").arg(linkCardItem.linkObj.localPort)
-                                                    } else if (linkCardItem.linkObj.linkType === 2) {
+                                                    } else if (linkCardItem.linkObj.linkType === LinkConfiguration.TypeTcp) {
                                                         return qsTr("Host: %1:%2").arg(linkCardItem.linkObj.host).arg(linkCardItem.linkObj.port)
-                                                    } else if (linkCardItem.linkObj.linkType === 0) {
+                                                    } else if (ScreenTools.isSerialAvailable && linkCardItem.linkObj.linkType === LinkConfiguration.TypeSerial) {
                                                         return qsTr("Port: %1 | Baud: %2").arg(linkCardItem.linkObj.portDisplayName || linkCardItem.linkObj.portName || "Serial").arg(linkCardItem.linkObj.baud)
                                                     }
                                                     return qsTr("Active: %1").arg(linkCardItem.linkObj.linkActive ? "Yes" : "No")
@@ -1429,10 +1490,10 @@ Item {
                                     Layout.fillWidth: true
                                     spacing: 12
 
-                                    // 1. Link Type Toggle (SERIAL vs UDP vs TCP)
+                                    // 1. Link Type Toggle (UDP vs TCP)
                                     ColumnLayout {
                                         spacing: 4
-                                        width: 230
+                                        width: 150
 
                                         Text {
                                             text: qsTr("Connection Protocol")
@@ -1443,44 +1504,28 @@ Item {
 
                                         RowLayout {
                                             spacing: 4
-                                            property int selectedType: 0 // 0=Serial, 1=UDP, 2=TCP
+                                            property int selectedType: LinkConfiguration.TypeUdp
                                             id: typeSelectorGroup
 
                                             CompanyButton {
-                                                text: "SERIAL"
-                                                isPrimary: typeSelectorGroup.selectedType === 0
-                                                isOutline: typeSelectorGroup.selectedType !== 0
-                                                onClicked: {
-                                                    typeSelectorGroup.selectedType = 0
-                                                    if (newLinkNameInput.text === "Custom UDP" || newLinkNameInput.text === "Custom TCP" || newLinkNameInput.text === "") {
-                                                        newLinkNameInput.text = "Serial Telemetry"
-                                                    }
-                                                }
-                                            }
-
-                                            CompanyButton {
                                                 text: "UDP"
-                                                isPrimary: typeSelectorGroup.selectedType === 1
-                                                isOutline: typeSelectorGroup.selectedType !== 1
+                                                isPrimary: typeSelectorGroup.selectedType === LinkConfiguration.TypeUdp
+                                                isOutline: typeSelectorGroup.selectedType !== LinkConfiguration.TypeUdp
                                                 onClicked: {
-                                                    typeSelectorGroup.selectedType = 1
-                                                    if (newLinkNameInput.text === "Serial Telemetry" || newLinkNameInput.text === "Custom TCP" || newLinkNameInput.text === "") {
-                                                        newLinkNameInput.text = "Custom UDP"
-                                                    }
+                                                    typeSelectorGroup.selectedType = LinkConfiguration.TypeUdp
+                                                    if (newLinkNameInput.text === "Custom TCP" || newLinkNameInput.text === "") newLinkNameInput.text = "Custom UDP"
                                                     if (newLinkPortInput.text === "5760") newLinkPortInput.text = "14550"
                                                 }
                                             }
 
                                             CompanyButton {
                                                 text: "TCP"
-                                                isPrimary: typeSelectorGroup.selectedType === 2
-                                                isOutline: typeSelectorGroup.selectedType !== 2
+                                                isPrimary: typeSelectorGroup.selectedType === LinkConfiguration.TypeTcp
+                                                isOutline: typeSelectorGroup.selectedType !== LinkConfiguration.TypeTcp
                                                 onClicked: {
-                                                    typeSelectorGroup.selectedType = 2
-                                                    if (newLinkNameInput.text === "Serial Telemetry" || newLinkNameInput.text === "Custom UDP" || newLinkNameInput.text === "") {
-                                                        newLinkNameInput.text = "Custom TCP"
-                                                    }
-                                                    if (newLinkPortInput.text === "14550" || newLinkPortInput.text === "14551") newLinkPortInput.text = "5760"
+                                                    typeSelectorGroup.selectedType = LinkConfiguration.TypeTcp
+                                                    if (newLinkNameInput.text === "Custom UDP" || newLinkNameInput.text === "") newLinkNameInput.text = "Custom TCP"
+                                                    if (newLinkPortInput.text === "14551" || newLinkPortInput.text === "14550") newLinkPortInput.text = "5760"
                                                 }
                                             }
                                         }
@@ -1489,7 +1534,7 @@ Item {
                                     // 2. Link Name
                                     ColumnLayout {
                                         spacing: 4
-                                        width: Math.max(170, (commLinksCardCol.width - 40) * 0.24)
+                                        width: Math.max(180, (commLinksCardCol.width - 40) * 0.28)
 
                                         Text {
                                             text: qsTr("Link Display Name")
@@ -1513,61 +1558,19 @@ Item {
                                                 verticalAlignment: TextInput.AlignVCenter
                                                 color: CompanyTheme.textPrimary
                                                 font.pointSize: CompanyTheme.fontSmall
-                                                text: "Serial Telemetry"
+                                                text: "Custom UDP"
                                             }
                                         }
                                     }
 
-                                    // 3A. Serial Port & Baud (SERIAL Only)
+                                    // 3. Target Host (TCP Only)
                                     ColumnLayout {
                                         spacing: 4
-                                        width: Math.max(220, (commLinksCardCol.width - 40) * 0.30)
-                                        visible: typeSelectorGroup.selectedType === 0
+                                        width: Math.max(160, (commLinksCardCol.width - 40) * 0.28)
+                                        visible: typeSelectorGroup.selectedType === LinkConfiguration.TypeTcp
 
                                         Text {
-                                            text: qsTr("COM / Serial Port")
-                                            color: CompanyTheme.primary
-                                            font.pointSize: CompanyTheme.fontTiny
-                                            font.bold: true
-                                        }
-
-                                        ComboBox {
-                                            id: serialPortCombo
-                                            Layout.fillWidth: true
-                                            implicitHeight: 36
-                                            model: (QGroundControl.linkManager && QGroundControl.linkManager.serialPortStrings) ? QGroundControl.linkManager.serialPortStrings : []
-                                        }
-                                    }
-
-                                    ColumnLayout {
-                                        spacing: 4
-                                        width: 130
-                                        visible: typeSelectorGroup.selectedType === 0
-
-                                        Text {
-                                            text: qsTr("Baud Rate")
-                                            color: CompanyTheme.primary
-                                            font.pointSize: CompanyTheme.fontTiny
-                                            font.bold: true
-                                        }
-
-                                        ComboBox {
-                                            id: serialBaudCombo
-                                            Layout.fillWidth: true
-                                            implicitHeight: 36
-                                            model: ["57600", "115200", "921600", "38400", "19200", "9600"]
-                                            currentIndex: 1 // Default 115200
-                                        }
-                                    }
-
-                                    // 3B. Target Host (TCP Server IP or Optional UDP Target IP)
-                                    ColumnLayout {
-                                        spacing: 4
-                                        width: Math.max(180, (commLinksCardCol.width - 40) * 0.25)
-                                        visible: typeSelectorGroup.selectedType === 1 || typeSelectorGroup.selectedType === 2
-
-                                        Text {
-                                            text: typeSelectorGroup.selectedType === 2 ? qsTr("TCP Server Host IP") : qsTr("UDP Target IP (Optional)")
+                                            text: qsTr("Target Host IP / Domain")
                                             color: CompanyTheme.primary
                                             font.pointSize: CompanyTheme.fontTiny
                                             font.bold: true
@@ -1589,19 +1592,18 @@ Item {
                                                 color: CompanyTheme.textPrimary
                                                 font.pointSize: CompanyTheme.fontSmall
                                                 font.family: CompanyTheme.fontMono
-                                                text: typeSelectorGroup.selectedType === 2 ? "127.0.0.1" : ""
+                                                text: "192.168.168.11"
                                             }
                                         }
                                     }
 
-                                    // 4. Port Input (UDP Listen Port or TCP Server Port)
+                                    // 4. Port Input (UDP Listen Port or TCP Target Port)
                                     ColumnLayout {
                                         spacing: 4
-                                        width: 140
-                                        visible: typeSelectorGroup.selectedType === 1 || typeSelectorGroup.selectedType === 2
+                                        width: 130
 
                                         Text {
-                                            text: typeSelectorGroup.selectedType === 1 ? qsTr("UDP Local Listen Port") : qsTr("TCP Server Port")
+                                            text: typeSelectorGroup.selectedType === LinkConfiguration.TypeUdp ? qsTr("UDP Listen Port") : qsTr("TCP Server Port")
                                             color: CompanyTheme.primary
                                             font.pointSize: CompanyTheme.fontTiny
                                             font.bold: true
@@ -1624,7 +1626,7 @@ Item {
                                                 font.pointSize: CompanyTheme.fontSmall
                                                 font.family: CompanyTheme.fontMono
                                                 font.bold: true
-                                                text: typeSelectorGroup.selectedType === 1 ? "14550" : "5760"
+                                                text: typeSelectorGroup.selectedType === LinkConfiguration.TypeUdp ? "14550" : "5760"
                                             }
                                         }
                                     }
@@ -1640,47 +1642,43 @@ Item {
                                         onClicked: {
                                             var name = newLinkNameInput.text.trim()
                                             var type = typeSelectorGroup.selectedType
-
-                                            if (type === 0) {
-                                                var ports = QGroundControl.linkManager.serialPorts
-                                                if (!ports || ports.length === 0 || serialPortCombo.currentIndex < 0) {
-                                                    commLinksCard.statusMessage = qsTr("No serial COM port detected. Plug in USB/Radio and try again.")
-                                                    return
-                                                }
-                                                var portName = ports[serialPortCombo.currentIndex]
-                                                var baud = parseInt(serialBaudCombo.currentText)
-                                                if (name === "") name = "Serial " + portName
-                                                var serialCfg = QGroundControl.linkManager.createConfiguration(0, name)
-                                                if (serialCfg) {
-                                                    serialCfg.portName = portName
-                                                    serialCfg.baud = baud
-                                                    serialCfg.autoConnect = true
-                                                    serialCfg.dynamic = false
-                                                    QGroundControl.linkManager.endCreateConfiguration(serialCfg)
-                                                    QGroundControl.linkManager.createConnectedLink(serialCfg)
-                                                    commLinksCard.statusMessage = qsTr("Created and connected %1 (%2 @ %3)").arg(name).arg(portName).arg(baud)
-                                                }
-                                                return
-                                            }
-
                                             var port = parseInt(newLinkPortInput.text)
-                                            if (name === "") name = type === 1 ? "Custom UDP " + port : "Custom TCP " + port
+                                            var host = newLinkHostInput.text.trim()
+                                            if (name === "") name = (type === LinkConfiguration.TypeUdp) ? "Custom UDP " + port : "Custom TCP " + port
                                             if (isNaN(port) || port < 1 || port > 65535) {
                                                 commLinksCard.statusMessage = qsTr("Invalid port number: %1").arg(newLinkPortInput.text)
                                                 return
                                             }
+                                            if (type === LinkConfiguration.TypeTcp && host === "") {
+                                                commLinksCard.statusMessage = qsTr("Target Host IP / Domain is required for TCP")
+                                                return
+                                            }
+
+                                            // Reuse existing link if same protocol + endpoint already exists
+                                            var configs = QGroundControl.linkManager.linkConfigurations
+                                            for (var i = 0; i < configs.count; i++) {
+                                                var existing = configs.get(i)
+                                                if (!existing || existing.linkType !== type) continue
+                                                if (type === LinkConfiguration.TypeUdp && existing.localPort === port) {
+                                                    QGroundControl.linkManager.createConnectedLink(existing)
+                                                    commLinksCard.statusMessage = qsTr("Connected existing UDP link on port %1").arg(port)
+                                                    commLinksCard.showAddCustomForm = false
+                                                    return
+                                                }
+                                                if (type === LinkConfiguration.TypeTcp && existing.host === host && existing.port === port) {
+                                                    QGroundControl.linkManager.createConnectedLink(existing)
+                                                    commLinksCard.statusMessage = qsTr("Connected existing TCP link (%1:%2)").arg(host).arg(port)
+                                                    commLinksCard.showAddCustomForm = false
+                                                    return
+                                                }
+                                            }
 
                                             var cfg = QGroundControl.linkManager.createConfiguration(type, name)
                                             if (cfg) {
-                                                var hostIp = newLinkHostInput.text.trim()
-                                                if (type === 1) {
+                                                if (type === LinkConfiguration.TypeUdp) {
                                                     cfg.localPort = port
-                                                    if (hostIp !== "") {
-                                                        cfg.addHost(hostIp, port)
-                                                    }
-                                                } else if (type === 2) {
-                                                    if (hostIp === "") hostIp = "127.0.0.1"
-                                                    cfg.host = hostIp
+                                                } else if (type === LinkConfiguration.TypeTcp) {
+                                                    cfg.host = host
                                                     cfg.port = port
                                                 }
                                                 cfg.autoConnect = true
@@ -1688,6 +1686,7 @@ Item {
                                                 QGroundControl.linkManager.endCreateConfiguration(cfg)
                                                 QGroundControl.linkManager.createConnectedLink(cfg)
                                                 commLinksCard.statusMessage = qsTr("Created and connected %1").arg(name)
+                                                commLinksCard.showAddCustomForm = false
                                             }
                                         }
                                     }
@@ -1748,7 +1747,7 @@ Item {
                                     ColumnLayout {
                                         Layout.fillWidth: true; spacing: 2
                                         Text { text: qsTr("Android POSIX Serial (/dev/tty*)"); color: CompanyTheme.textPrimary; font.pointSize: CompanyTheme.fontSmall; font.bold: true }
-                                        Text { text: qsTr("Required for handheld or embedded internal UART buses"); color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny }
+                                        Text { text: qsTr("Required for handheld internal UART buses (Herelink / Android)"); color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny }
                                     }
                                     CompanyButton {
                                         text: (root._appSettings && root._appSettings.androidUsePosixSerial && root._appSettings.androidUsePosixSerial.rawValue) ? qsTr("POSIX: ON") : qsTr("POSIX: OFF")
@@ -1837,7 +1836,7 @@ Item {
                                         if (commLinksCard.statusMessage !== "") {
                                             return commLinksCard.statusMessage
                                         }
-                                        return qsTr("Connection Guide: Select SERIAL for USB/Telemetry Radio COM ports, UDP to listen on a local port (default 14550), or TCP to connect to a remote host IP and port (default 5760).")
+                                        return qsTr("Connection Guide: Select a quick preset above or click '+ ADD CUSTOM LINK' for UDP (e.g. 14550 / 14551) or TCP (e.g. 192.168.168.11:5760). USB/SiK radios connect automatically when Auto-Connect is ON.")
                                     }
                                 }
                             }
@@ -2020,7 +2019,7 @@ Item {
                             }
                         }
 
-                        // Quick Presets Row for Field Testing
+                        // Quick Presets Row for Field Testing (UDP / Ethernet / RTSP)
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 8
@@ -2042,7 +2041,7 @@ Item {
                                 Text {
                                     id: skyUdpText
                                     anchors.centerIn: parent
-                                    text: qsTr("Standard UDP (5600)")
+                                    text: qsTr("UDP Stream (Port 5600)")
                                     color: CompanyTheme.primary
                                     font.pointSize: CompanyTheme.fontTiny
                                 }
@@ -4429,15 +4428,9 @@ Item {
                 property var liveRawValues: []
                 property var pressedButtonsMap: ({})
                 property bool isConfigPolling: false
-                property string joyStatusMessage: ""
-
-                function syncPolling() {
-                    if (root.visible && root.activeSubTab === "JOYSTICK" && _activeJoystick) {
-                        startPolling()
-                    } else {
-                        stopPolling()
-                    }
-                }
+                property bool pendingEnableOnVehicle: false
+                property int selectedTransmitterMode: (_hasJoystick && _activeJoystick.settings && _activeJoystick.settings.transmitterMode) ? _activeJoystick.settings.transmitterMode.rawValue : 2
+                property string modeSaveStatus: ""
 
                 function startPolling() {
                     if (_activeJoystick && !isConfigPolling) {
@@ -4452,27 +4445,60 @@ Item {
                     if (_activeJoystick && isConfigPolling) {
                         try {
                             _activeJoystick.stopConfiguration()
+                            isConfigPolling = false
                         } catch(e) {}
                     }
-                    isConfigPolling = false
                 }
 
-                onVisibleChanged: syncPolling()
-                on_ActiveJoystickChanged: {
-                    isConfigPolling = false
-                    syncPolling()
+                Component.onCompleted: {
+                    if (root.visible && root.activeSubTab === "JOYSTICK") startPolling()
                 }
 
-                Component.onCompleted: syncPolling()
-                Component.onDestruction: stopPolling()
+                Component.onDestruction: {
+                    stopPolling()
+                }
 
                 Connections {
                     target: root
                     function onActiveSubTabChanged() {
-                        joystickSubTabCol.syncPolling()
+                        if (root.visible && root.activeSubTab === "JOYSTICK") {
+                            joystickSubTabCol.startPolling()
+                        } else {
+                            joystickSubTabCol.stopPolling()
+                        }
                     }
                     function onVisibleChanged() {
-                        joystickSubTabCol.syncPolling()
+                        if (root.visible && root.activeSubTab === "JOYSTICK") {
+                            joystickSubTabCol.startPolling()
+                        } else {
+                            joystickSubTabCol.stopPolling()
+                        }
+                    }
+                }
+
+                Connections {
+                    target: joystickSubTabCol
+                    function on_ActiveJoystickChanged() {
+                        joystickSubTabCol.isConfigPolling = false
+                        if (joystickSubTabCol._activeJoystick && joystickSubTabCol._activeJoystick.settings && joystickSubTabCol._activeJoystick.settings.transmitterMode) {
+                            joystickSubTabCol.selectedTransmitterMode = joystickSubTabCol._activeJoystick.settings.transmitterMode.rawValue
+                        }
+                        if (root.visible && root.activeSubTab === "JOYSTICK") {
+                            joystickSubTabCol.startPolling()
+                        }
+                    }
+                }
+
+                Connections {
+                    target: CompanyTelemetry
+                    function onHasVehicleChanged() {
+                        if (CompanyTelemetry.hasVehicle && joystickSubTabCol.pendingEnableOnVehicle && typeof joystickManager !== "undefined" && joystickManager) {
+                            if (!joystickSubTabCol._isCalibrated && joystickSubTabCol._activeJoystick && joystickSubTabCol._activeJoystick.settings && joystickSubTabCol._activeJoystick.settings.calibrated) {
+                                joystickSubTabCol._activeJoystick.settings.calibrated.rawValue = true
+                            }
+                            joystickManager.activeJoystickEnabledForActiveVehicle = true
+                            joystickSubTabCol.pendingEnableOnVehicle = false
+                        }
                     }
                 }
 
@@ -4736,7 +4762,7 @@ Item {
 
                                 IconVector { name: "alert-triangle"; size: 16; color: CompanyTheme.warning }
                                 Text {
-                                    text: qsTr("No physical HID controller detected. Connect a USB gamepad or RC transmitter in HID Mode.")
+                                    text: qsTr("No physical HID controller detected. Connect a USB gamepad or joystick.")
                                     color: CompanyTheme.textPrimary
                                     font.pointSize: CompanyTheme.fontSmall
                                     Layout.fillWidth: true
@@ -4799,19 +4825,31 @@ Item {
                                     font.bold: true
                                 }
                                 Text {
-                                    text: qsTr("Streams MAVLink MANUAL_CONTROL packets to the Cube Orange autopilot in real time")
-                                    color: CompanyTheme.textSecondary
+                                    text: {
+                                        if (!root._hasVehicle) {
+                                            return joystickSubTabCol.pendingEnableOnVehicle
+                                                ? qsTr("No vehicle connected yet — joystick is armed and will auto-enable when a vehicle connects")
+                                                : qsTr("Connect a vehicle (or click to arm auto-enable on next vehicle connection)")
+                                        }
+                                        return qsTr("Streams MAVLink MANUAL_CONTROL packets to the autopilot in real time")
+                                    }
+                                    color: (!root._hasVehicle && joystickSubTabCol.pendingEnableOnVehicle) ? CompanyTheme.warning : CompanyTheme.textSecondary
                                     font.pointSize: CompanyTheme.fontSmall
                                 }
                             }
 
                             CompanyButton {
-                                text: !root._hasVehicle ? qsTr("CONNECT VEHICLE TO ENABLE") : (joystickSubTabCol._isEnabled ? qsTr("JOYSTICK: ENABLED (ACTIVE)") : qsTr("JOYSTICK: DISABLED (OFF)"))
-                                isOutline: !joystickSubTabCol._isEnabled
+                                text: {
+                                    if (joystickSubTabCol._isEnabled) return qsTr("JOYSTICK: ENABLED (ACTIVE)")
+                                    if (!root._hasVehicle && joystickSubTabCol.pendingEnableOnVehicle) return qsTr("JOYSTICK: ARMED (ON CONNECT)")
+                                    return qsTr("JOYSTICK: DISABLED (OFF)")
+                                }
+                                isOutline: !joystickSubTabCol._isEnabled && !joystickSubTabCol.pendingEnableOnVehicle
                                 enabled: joystickSubTabCol._hasJoystick
                                 onClicked: {
+                                    if (!joystickSubTabCol._hasJoystick) return
                                     if (!root._hasVehicle) {
-                                        joystickSubTabCol.joyStatusMessage = qsTr("Connect a vehicle first to enable/disable MAVLink joystick control. Live stick & button preview below works anytime.")
+                                        joystickSubTabCol.pendingEnableOnVehicle = !joystickSubTabCol.pendingEnableOnVehicle
                                         return
                                     }
                                     if (typeof joystickManager !== "undefined" && joystickManager) {
@@ -4821,24 +4859,9 @@ Item {
                                             }
                                         }
                                         joystickManager.activeJoystickEnabledForActiveVehicle = !joystickManager.activeJoystickEnabledForActiveVehicle
-                                        joystickSubTabCol.joyStatusMessage = joystickManager.activeJoystickEnabledForActiveVehicle
-                                            ? qsTr("Joystick MAVLink flight control ENABLED.")
-                                            : qsTr("Joystick MAVLink flight control DISABLED.")
                                     }
                                 }
                             }
-                        }
-
-                        // Status / Feedback Banner
-                        Text {
-                            visible: joystickSubTabCol.joyStatusMessage !== "" || (!root._hasVehicle && joystickSubTabCol._hasJoystick)
-                            text: joystickSubTabCol.joyStatusMessage !== ""
-                                  ? joystickSubTabCol.joyStatusMessage
-                                  : qsTr("Note: No vehicle connected — connect a vehicle first to enable MAVLink stick output. Live axis & button preview below works without a vehicle.")
-                            color: root._hasVehicle ? CompanyTheme.primary : CompanyTheme.warning
-                            font.pointSize: CompanyTheme.fontTiny
-                            wrapMode: Text.WordWrap
-                            Layout.fillWidth: true
                         }
 
                         Rectangle {
@@ -5089,7 +5112,7 @@ Item {
                 }
 
                 // ------------------------------------------------------------
-                // 5. BUTTON & FLIGHT MODE ASSIGNMENTS (SAVE MODES)
+                // 5. TRANSMITTER MODE & SAVED SETTINGS
                 // ------------------------------------------------------------
                 Rectangle {
                     Layout.fillWidth: true
@@ -5097,12 +5120,10 @@ Item {
                     color: CompanyTheme.bgCard
                     border.color: CompanyTheme.borderCard
                     border.width: 1
-                    implicitHeight: btnModeCardCol.implicitHeight + CompanyTheme.spacingLg * 2
-
-                    property string saveStatus: ""
+                    implicitHeight: joyModeCardCol.implicitHeight + CompanyTheme.spacingLg * 2
 
                     ColumnLayout {
-                        id: btnModeCardCol
+                        id: joyModeCardCol
                         anchors.fill: parent
                         anchors.margins: CompanyTheme.spacingLg
                         spacing: CompanyTheme.spacingMd
@@ -5111,21 +5132,20 @@ Item {
                             Layout.fillWidth: true
                             spacing: CompanyTheme.spacingSm
 
-                            IconVector { name: "flight"; size: 18; color: CompanyTheme.primary }
+                            IconVector { name: "settings"; size: 18; color: CompanyTheme.primary }
                             Text {
-                                text: qsTr("BUTTON & FLIGHT MODE ASSIGNMENTS")
+                                text: qsTr("TRANSMITTER MODE & SAVED SETTINGS")
                                 color: CompanyTheme.textPrimary
                                 font.pointSize: CompanyTheme.fontH2
                                 font.bold: true
                                 Layout.fillWidth: true
                             }
-                            CompanyButton {
-                                text: qsTr("SAVE MODES")
-                                isPrimary: true
-                                enabled: joystickSubTabCol._hasJoystick
-                                onClicked: {
-                                    btnModeCardCol.parent.saveStatus = qsTr("Button & flight mode assignments saved.")
-                                }
+                            Text {
+                                visible: joystickSubTabCol.modeSaveStatus !== ""
+                                text: joystickSubTabCol.modeSaveStatus
+                                color: CompanyTheme.success
+                                font.pointSize: CompanyTheme.fontSmall
+                                font.bold: true
                             }
                         }
 
@@ -5135,61 +5155,42 @@ Item {
                             color: CompanyTheme.borderSubtle
                         }
 
-                        Text {
-                            visible: !joystickSubTabCol._hasJoystick
-                            text: qsTr("Connect a joystick/gamepad to assign flight modes and actions to buttons.")
-                            color: CompanyTheme.textMuted
-                            font.pointSize: CompanyTheme.fontSmall
-                        }
-
-                        GridLayout {
+                        // Stick Mode 1..4 Selector
+                        RowLayout {
                             Layout.fillWidth: true
-                            columns: root._isNarrow ? 1 : 2
-                            columnSpacing: CompanyTheme.spacingMd
-                            rowSpacing: 8
-                            visible: joystickSubTabCol._hasJoystick
+                            spacing: CompanyTheme.spacingMd
 
-                            Repeater {
-                                model: joystickSubTabCol._activeJoystick ? Math.min(12, joystickSubTabCol._activeJoystick.buttonCount) : 0
-                                delegate: RowLayout {
-                                    id: btnAssignRow
-                                    required property int index
-                                    readonly property bool isPressed: !!joystickSubTabCol.pressedButtonsMap[btnAssignRow.index]
-                                    Layout.fillWidth: true
-                                    spacing: 8
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Text {
+                                    text: qsTr("Transmitter Stick Mode")
+                                    color: CompanyTheme.textPrimary
+                                    font.pointSize: CompanyTheme.fontBody
+                                    font.bold: true
+                                }
+                                Text {
+                                    text: qsTr("Select Mode 1-4 stick layout (Mode 2: Left Throttle/Yaw, Right Pitch/Roll)")
+                                    color: CompanyTheme.textSecondary
+                                    font.pointSize: CompanyTheme.fontSmall
+                                }
+                            }
 
-                                    Rectangle {
-                                        width: 38
-                                        height: 28
-                                        radius: CompanyTheme.radiusSm
-                                        color: btnAssignRow.isPressed ? CompanyTheme.primary : CompanyTheme.bgCardSecondary
-                                        border.color: btnAssignRow.isPressed ? CompanyTheme.primary : CompanyTheme.borderCard
-                                        border.width: 1
-                                        Text {
-                                            anchors.centerIn: parent
-                                            text: "B" + (btnAssignRow.index + 1)
-                                            color: btnAssignRow.isPressed ? CompanyTheme.textLight : CompanyTheme.textPrimary
-                                            font.pointSize: 8
-                                            font.bold: true
-                                        }
-                                    }
-
-                                    ComboBox {
-                                        id: actionCombo
-                                        Layout.fillWidth: true
-                                        implicitHeight: 30
-                                        model: joystickSubTabCol._activeJoystick ? joystickSubTabCol._activeJoystick.assignableActionTitles : []
-                                        currentIndex: {
-                                            if (!joystickSubTabCol._activeJoystick || !joystickSubTabCol._activeJoystick.buttonActions || !joystickSubTabCol._activeJoystick.assignableActionTitles) return 0
-                                            var cur = joystickSubTabCol._activeJoystick.buttonActions[btnAssignRow.index]
-                                            var idx = joystickSubTabCol._activeJoystick.assignableActionTitles.indexOf(cur)
-                                            return idx >= 0 ? idx : 0
-                                        }
-                                        onActivated: (idx) => {
-                                            if (joystickSubTabCol._activeJoystick && joystickSubTabCol._activeJoystick.assignableActionTitles && idx >= 0) {
-                                                var actionTitle = joystickSubTabCol._activeJoystick.assignableActionTitles[idx]
-                                                joystickSubTabCol._activeJoystick.setButtonAction(btnAssignRow.index, actionTitle)
-                                                btnModeCardCol.parent.saveStatus = qsTr("Saved B%1 -> %2").arg(btnAssignRow.index + 1).arg(actionTitle)
+                            RowLayout {
+                                spacing: 6
+                                Repeater {
+                                    model: [1, 2, 3, 4]
+                                    delegate: CompanyButton {
+                                        required property int modelData
+                                        text: qsTr("MODE %1").arg(modelData)
+                                        isPrimary: joystickSubTabCol.selectedTransmitterMode === modelData
+                                        isOutline: joystickSubTabCol.selectedTransmitterMode !== modelData
+                                        enabled: joystickSubTabCol._hasJoystick
+                                        onClicked: {
+                                            joystickSubTabCol.selectedTransmitterMode = modelData
+                                            if (joystickSubTabCol._activeJoystick && joystickSubTabCol._activeJoystick.settings && joystickSubTabCol._activeJoystick.settings.transmitterMode) {
+                                                joystickSubTabCol._activeJoystick.settings.transmitterMode.rawValue = modelData
+                                                joystickSubTabCol.modeSaveStatus = qsTr("Saved Mode %1").arg(modelData)
                                             }
                                         }
                                     }
@@ -5197,79 +5198,55 @@ Item {
                             }
                         }
 
-                        Text {
-                            visible: btnModeCardCol.parent.saveStatus !== ""
-                            text: btnModeCardCol.parent.saveStatus
-                            color: CompanyTheme.success
-                            font.pointSize: CompanyTheme.fontTiny
-                            font.bold: true
-                        }
-                    }
-                }
-
-                // ------------------------------------------------------------
-                // 6. USB / HID JOYSTICK & TRANSMITTER SETUP GUIDE
-                // ------------------------------------------------------------
-                Rectangle {
-                    Layout.fillWidth: true
-                    radius: CompanyTheme.radiusMd
-                    color: CompanyTheme.bgCard
-                    border.color: CompanyTheme.borderCard
-                    border.width: 1
-                    implicitHeight: skyGuideCol.implicitHeight + CompanyTheme.spacingLg * 2
-
-                    ColumnLayout {
-                        id: skyGuideCol
-                        anchors.fill: parent
-                        anchors.margins: CompanyTheme.spacingLg
-                        spacing: CompanyTheme.spacingMd
-
-                        RowLayout {
+                        // Throttle Center Zero & Deadband Toggles
+                        GridLayout {
                             Layout.fillWidth: true
-                            spacing: CompanyTheme.spacingSm
+                            columns: 2
+                            columnSpacing: CompanyTheme.spacingLg
+                            rowSpacing: CompanyTheme.spacingSm
 
-                            IconVector { name: "settings"; size: 18; color: CompanyTheme.info }
-                            Text {
-                                text: qsTr("USB / HID JOYSTICK SETUP GUIDE")
-                                color: CompanyTheme.textPrimary
-                                font.pointSize: CompanyTheme.fontH2
-                                font.bold: true
+                            RowLayout {
                                 Layout.fillWidth: true
-                            }
-                        }
-
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 1
-                            color: CompanyTheme.borderSubtle
-                        }
-
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 8
-
-                            RowLayout {
-                                spacing: 8
-                                Rectangle { width: 20; height: 20; radius: 10; color: CompanyTheme.primaryDim; Text { anchors.centerIn: parent; text: "1"; color: CompanyTheme.primary; font.bold: true; font.pointSize: 8 } }
-                                Text { text: qsTr("Connect your USB gamepad or RC transmitter in <b>HID / Gamepad</b> mode to the ground station."); color: CompanyTheme.textPrimary; font.pointSize: CompanyTheme.fontSmall; Layout.fillWidth: true }
-                            }
-
-                            RowLayout {
-                                spacing: 8
-                                Rectangle { width: 20; height: 20; radius: 10; color: CompanyTheme.primaryDim; Text { anchors.centerIn: parent; text: "2"; color: CompanyTheme.primary; font.bold: true; font.pointSize: 8 } }
-                                Text { text: qsTr("Move the sticks and verify the Roll, Pitch, Yaw, and Throttle meters above deflect smoothly."); color: CompanyTheme.textPrimary; font.pointSize: CompanyTheme.fontSmall; Layout.fillWidth: true }
+                                spacing: CompanyTheme.spacingMd
+                                ColumnLayout {
+                                    Layout.fillWidth: true; spacing: 2
+                                    Text { text: qsTr("Center Stick Zero Throttle"); color: CompanyTheme.textPrimary; font.pointSize: CompanyTheme.fontSmall; font.bold: true }
+                                    Text { text: qsTr("For spring-centered gamepads (e.g. Logitech F310 / Xbox)"); color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny }
+                                }
+                                CompanyButton {
+                                    readonly property bool _val: joystickSubTabCol._hasJoystick && joystickSubTabCol._activeJoystick.settings && joystickSubTabCol._activeJoystick.settings.throttleModeCenterZero ? joystickSubTabCol._activeJoystick.settings.throttleModeCenterZero.rawValue : false
+                                    text: _val ? qsTr("CENTER ZERO: ON") : qsTr("CENTER ZERO: OFF")
+                                    isOutline: !_val
+                                    enabled: joystickSubTabCol._hasJoystick
+                                    onClicked: {
+                                        if (joystickSubTabCol._activeJoystick && joystickSubTabCol._activeJoystick.settings && joystickSubTabCol._activeJoystick.settings.throttleModeCenterZero) {
+                                            joystickSubTabCol._activeJoystick.settings.throttleModeCenterZero.rawValue = !_val
+                                            joystickSubTabCol.modeSaveStatus = qsTr("Throttle mode saved")
+                                        }
+                                    }
+                                }
                             }
 
                             RowLayout {
-                                spacing: 8
-                                Rectangle { width: 20; height: 20; radius: 10; color: CompanyTheme.primaryDim; Text { anchors.centerIn: parent; text: "3"; color: CompanyTheme.primary; font.bold: true; font.pointSize: 8 } }
-                                Text { text: qsTr("Assign flight modes or actions to physical buttons above and click <b>SAVE MODES</b>."); color: CompanyTheme.textPrimary; font.pointSize: CompanyTheme.fontSmall; Layout.fillWidth: true }
-                            }
-
-                            RowLayout {
-                                spacing: 8
-                                Rectangle { width: 20; height: 20; radius: 10; color: CompanyTheme.primaryDim; Text { anchors.centerIn: parent; text: "4"; color: CompanyTheme.primary; font.bold: true; font.pointSize: 8 } }
-                                Text { text: qsTr("Once a vehicle is connected, click <b>ENABLE JOYSTICK FOR FLIGHT CONTROL</b> to stream MAVLink controls."); color: CompanyTheme.textPrimary; font.pointSize: CompanyTheme.fontSmall; Layout.fillWidth: true }
+                                Layout.fillWidth: true
+                                spacing: CompanyTheme.spacingMd
+                                ColumnLayout {
+                                    Layout.fillWidth: true; spacing: 2
+                                    Text { text: qsTr("Stick Deadband"); color: CompanyTheme.textPrimary; font.pointSize: CompanyTheme.fontSmall; font.bold: true }
+                                    Text { text: qsTr("Filters center stick jitter and drift"); color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny }
+                                }
+                                CompanyButton {
+                                    readonly property bool _val: joystickSubTabCol._hasJoystick && joystickSubTabCol._activeJoystick.settings && joystickSubTabCol._activeJoystick.settings.useDeadband ? joystickSubTabCol._activeJoystick.settings.useDeadband.rawValue : false
+                                    text: _val ? qsTr("DEADBAND: ON") : qsTr("DEADBAND: OFF")
+                                    isOutline: !_val
+                                    enabled: joystickSubTabCol._hasJoystick
+                                    onClicked: {
+                                        if (joystickSubTabCol._activeJoystick && joystickSubTabCol._activeJoystick.settings && joystickSubTabCol._activeJoystick.settings.useDeadband) {
+                                            joystickSubTabCol._activeJoystick.settings.useDeadband.rawValue = !_val
+                                            joystickSubTabCol.modeSaveStatus = qsTr("Deadband setting saved")
+                                        }
+                                    }
+                                }
                             }
                         }
 
@@ -5277,10 +5254,24 @@ Item {
                             Layout.fillWidth: true
                             spacing: CompanyTheme.spacingMd
 
+                            CompanyButton {
+                                text: qsTr("SAVE JOYSTICK MODES")
+                                isPrimary: true
+                                enabled: joystickSubTabCol._hasJoystick
+                                onClicked: {
+                                    if (joystickSubTabCol._activeJoystick && joystickSubTabCol._activeJoystick.settings) {
+                                        if (joystickSubTabCol._activeJoystick.settings.transmitterMode) {
+                                            joystickSubTabCol._activeJoystick.settings.transmitterMode.rawValue = joystickSubTabCol.selectedTransmitterMode
+                                        }
+                                        joystickSubTabCol.modeSaveStatus = qsTr("All joystick modes & settings saved")
+                                    }
+                                }
+                            }
+
                             Item { Layout.fillWidth: true }
 
                             CompanyButton {
-                                text: qsTr("LAUNCH VEHICLE SETUP JOYSTICK CALIBRATION ➔")
+                                text: qsTr("LAUNCH FULL JOYSTICK CALIBRATION ➔")
                                 isOutline: false
                                 onClicked: {
                                     if (typeof contentArea !== "undefined" && contentArea.switchTab) {

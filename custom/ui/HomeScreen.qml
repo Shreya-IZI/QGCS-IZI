@@ -248,7 +248,7 @@ Rectangle {
                                 if (configs) {
                                     for (var i = 0; i < configs.count; i++) {
                                         var c = configs.get(i)
-                                        if (c && !c.linkActive && (c.autoConnect || c.linkType === 1)) {
+                                        if (c && !c.linkActive && (c.autoConnect || c.linkType === LinkConfiguration.TypeUdp)) {
                                             QGroundControl.linkManager.createConnectedLink(c)
                                         }
                                     }
@@ -1335,7 +1335,7 @@ Rectangle {
                             if (configs) {
                                 for (var i = 0; i < configs.count; i++) {
                                     var c = configs.get(i)
-                                    if (c && !c.linkActive && (c.autoConnect || c.linkType === 1)) {
+                                    if (c && !c.linkActive && (c.autoConnect || c.linkType === LinkConfiguration.TypeUdp)) {
                                         QGroundControl.linkManager.createConnectedLink(c)
                                     }
                                 }
