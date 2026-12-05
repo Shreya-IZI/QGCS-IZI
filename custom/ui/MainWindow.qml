@@ -25,6 +25,9 @@ ApplicationWindow {
 
     readonly property bool _isNarrow: width < 1024 || ScreenTools.isMobile
 
+    // Primary Landing Navigation State (Home Screen vs Active Workspace)
+    property bool isHomeView: true
+
     // ------------------------------------------------------------------------
     // Persistent App Settings (QtCore.Settings)
     // ------------------------------------------------------------------------
@@ -172,6 +175,10 @@ ApplicationWindow {
         anchors.left: parent.left
         anchors.right: parent.right
         z: 10
+        visible: !mainWindow.isHomeView
+        onHomeRequested: () => {
+            mainWindow.isHomeView = true
+        }
         onTabRequested: (tabIndex) => {
             contentArea.switchTab(tabIndex)
         }
@@ -195,6 +202,10 @@ ApplicationWindow {
             contentArea.switchTab(5)
             settingsView.activeSubTab = "JOYSTICK"
         }
+        onOpenCommLinksRequested: () => {
+            contentArea.switchTab(5)
+            settingsView.activeSubTab = "NETWORK"
+        }
     }
 
     // ------------------------------------------------------------------------
@@ -202,10 +213,11 @@ ApplicationWindow {
     // ------------------------------------------------------------------------
     Item {
         id: workspaceRoot
-        anchors.top: topBar.bottom
+        anchors.top: mainWindow.isHomeView ? parent.top : topBar.bottom
         anchors.bottom: parent.bottom
         anchors.left: parent.left
         anchors.right: parent.right
+        visible: !mainWindow.isHomeView
 
         // Drawer controller state
         QtObject {
@@ -226,6 +238,7 @@ ApplicationWindow {
             anchors.right: parent.right
 
             function switchTab(index) {
+                mainWindow.isHomeView = false
                 sidebar.currentTab = index
                 viewStack.currentIndex = index
                 if (index <= 1) {
@@ -436,6 +449,33 @@ ApplicationWindow {
     }
 
     // ------------------------------------------------------------------------
+    // IZI GCS Dedicated Home Screen (Approved Brand Redesign)
+    // ------------------------------------------------------------------------
+    HomeScreen {
+        id: homeScreen
+        anchors.fill: parent
+        visible: mainWindow.isHomeView
+        z: 30
+        currentTabIndex: sidebar.currentTab
+        onNavigateToWorkspace: (tabIndex, subView) => {
+            contentArea.switchTab(tabIndex)
+            if (subView && subView !== "") {
+                dashboardView.currentSubView = subView
+            }
+        }
+        onOpenSettingsRequested: () => {
+            contentArea.switchTab(5)
+        }
+        onOpenCommLinksRequested: () => {
+            contentArea.switchTab(5)
+            settingsView.activeSubTab = "NETWORK"
+        }
+        onOpenPreFlightChecklistRequested: () => {
+            preFlightModal.isOpen = true
+        }
+    }
+
+    // ------------------------------------------------------------------------
     // Flight Safety & Failsafes Dashboard Modal
     // ------------------------------------------------------------------------
     SafetyFailsafesModal {
@@ -477,6 +517,65 @@ ApplicationWindow {
         if (!appSettings.onboardingComplete) {
             onboardingLoader.active = true
         }
+        initDefaultLinks()
+    }
+
+    function initDefaultLinks() {
+        if (!QGroundControl.linkManager || !QGroundControl.linkManager.linkConfigurations) return
+
+        // 1. Ensure core auto-connect settings are active
+        if (QGroundControl.settingsManager && QGroundControl.settingsManager.autoConnectSettings) {
+            var ac = QGroundControl.settingsManager.autoConnectSettings
+            if (ac.autoConnectUDP && !ac.autoConnectUDP.rawValue) {
+                ac.autoConnectUDP.rawValue = true
+            }
+            if (ac.autoConnectPixhawk && !ac.autoConnectPixhawk.rawValue) {
+                ac.autoConnectPixhawk.rawValue = true
+            }
+            if (ac.autoConnectSiKRadio && !ac.autoConnectSiKRadio.rawValue) {
+                ac.autoConnectSiKRadio.rawValue = true
+            }
+        }
+        if (QGroundControl.settingsManager && QGroundControl.settingsManager.appSettings) {
+            var app = QGroundControl.settingsManager.appSettings
+            if (app.androidUsePosixSerial && !app.androidUsePosixSerial.rawValue) {
+                app.androidUsePosixSerial.rawValue = true
+            }
+        }
+
+        // 2. Ensure a standard MAVLink UDP (14550) link exists and connects cleanly
+        var configs = QGroundControl.linkManager.linkConfigurations
+        var has14550 = false
+
+        for (var i = 0; i < configs.count; i++) {
+            var cfg = configs.get(i)
+            if (cfg && cfg.linkType === LinkConfiguration.TypeUdp && cfg.localPort === 14550) {
+                has14550 = true
+                if (!cfg.linkActive) {
+                    QGroundControl.linkManager.createConnectedLink(cfg)
+                }
+                break
+            }
+        }
+
+        if (!has14550) {
+            var defaultUdp = QGroundControl.linkManager.createConfiguration(LinkConfiguration.TypeUdp, "Standard MAVLink (UDP 14550)")
+            if (defaultUdp) {
+                defaultUdp.localPort = 14550
+                defaultUdp.autoConnect = true
+                defaultUdp.dynamic = false
+                QGroundControl.linkManager.endCreateConfiguration(defaultUdp)
+                QGroundControl.linkManager.createConnectedLink(defaultUdp)
+            }
+        }
+    }
+
+    Timer {
+        id: linkRetryTimer
+        interval: 1500
+        running: true
+        repeat: false
+        onTriggered: initDefaultLinks()
     }
 
     Connections {

@@ -26,6 +26,8 @@ Rectangle {
     signal safetyModalRequested()
     signal preFlightModalRequested()
     signal openJoystickSettingsRequested()
+    signal openCommLinksRequested()
+    signal homeRequested()
 
     // Bottom border separator line
     Rectangle {
@@ -88,6 +90,37 @@ Rectangle {
                 cursorShape: Qt.PointingHandCursor
                 onClicked: root.toggleDrawerRequested()
             }
+        }
+
+        // Home Navigation Button (Return to IZI GCS Home Screen)
+        Rectangle {
+            id: homeNavBtn
+            Layout.preferredWidth: 32
+            Layout.preferredHeight: 32
+            radius: CompanyTheme.radiusSm
+            color: homeNavMouse.containsMouse ? CompanyTheme.primaryDim : CompanyTheme.bgCard
+            border.color: homeNavMouse.containsMouse ? CompanyTheme.primary : CompanyTheme.borderCard
+            border.width: 1
+
+            Text {
+                anchors.centerIn: parent
+                text: "‹"
+                color: homeNavMouse.containsMouse ? CompanyTheme.primary : CompanyTheme.textPrimary
+                font.pointSize: 18
+                font.bold: true
+            }
+
+            MouseArea {
+                id: homeNavMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.homeRequested()
+            }
+
+            ToolTip.visible: homeNavMouse.containsMouse
+            ToolTip.delay: 300
+            ToolTip.text: qsTr("Return to IZI Home Screen")
         }
 
         // --------------------------------------------------------------------
@@ -518,10 +551,14 @@ Rectangle {
         // --------------------------------------------------------------------
         // 2. Center: Enterprise Flight Control with Status Breadcrumb
         // --------------------------------------------------------------------
-        RowLayout {
-            spacing: CompanyTheme.spacingSm
+        Item {
+            id: centerStatusContainer
+            implicitWidth: centerStatusCol.implicitWidth
+            implicitHeight: centerStatusCol.implicitHeight
 
             ColumnLayout {
+                id: centerStatusCol
+                anchors.fill: parent
                 spacing: 2
 
                 Text {
@@ -563,6 +600,141 @@ Rectangle {
                         font.pointSize: 11
                         font.family: CompanyTheme.fontMono
                         font.bold: true
+                    }
+                }
+            }
+
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                hoverEnabled: true
+                onClicked: {
+                    if (root._hasVehicle) {
+                        topBarConnPopup.open()
+                    } else {
+                        root.openCommLinksRequested()
+                    }
+                }
+            }
+
+            Popup {
+                id: topBarConnPopup
+                y: parent.height + 4
+                width: 220
+                padding: 10
+                modal: true
+                focus: true
+                closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+                background: Rectangle {
+                    color: CompanyTheme.bgSidebar
+                    radius: CompanyTheme.radiusMd
+                    border.color: CompanyTheme.borderCard
+                    border.width: 1
+                }
+
+                contentItem: ColumnLayout {
+                    spacing: 8
+
+                    Text {
+                        text: qsTr("ACTIVE UAS CONNECTION")
+                        color: CompanyTheme.textPrimary
+                        font.pointSize: CompanyTheme.fontSmall
+                        font.bold: true
+                    }
+
+                    Text {
+                        text: qsTr("Vehicle #%1 linked via MAVLink.").arg(CompanyTelemetry.vehicleId)
+                        color: CompanyTheme.textSecondary
+                        font.pointSize: CompanyTheme.fontTiny
+                    }
+
+                    // Flight Mode Selector (Backend: Vehicle::flightModes / Vehicle::flightMode)
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+                        visible: root._hasVehicle && CompanyTelemetry.activeVehicle && CompanyTelemetry.activeVehicle.flightModes.length > 0
+
+                        Text {
+                            text: qsTr("FLIGHT MODE")
+                            color: CompanyTheme.textMuted
+                            font.pointSize: 8
+                            font.bold: true
+                        }
+
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 4
+
+                            Repeater {
+                                model: (root._hasVehicle && CompanyTelemetry.activeVehicle) ? CompanyTelemetry.activeVehicle.flightModes : []
+                                delegate: Rectangle {
+                                    required property string modelData
+                                    readonly property bool isCurrent: modelData === CompanyTelemetry.flightMode
+                                    implicitWidth: modeChipText.implicitWidth + 12
+                                    implicitHeight: 24
+                                    radius: CompanyTheme.radiusSm
+                                    color: isCurrent ? CompanyTheme.primary : CompanyTheme.bgCard
+                                    border.color: isCurrent ? CompanyTheme.primary : CompanyTheme.borderCard
+                                    border.width: 1
+
+                                    Text {
+                                        id: modeChipText
+                                        anchors.centerIn: parent
+                                        text: modelData
+                                        color: isCurrent ? CompanyTheme.textLight : CompanyTheme.textPrimary
+                                        font.pointSize: 8
+                                        font.bold: isCurrent
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            if (CompanyTelemetry.activeVehicle) {
+                                                CompanyTelemetry.activeVehicle.flightMode = modelData
+                                            }
+                                            topBarConnPopup.close()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        CompanyButton {
+                            text: qsTr("DISCONNECT")
+                            isDanger: true
+                            Layout.fillWidth: true
+                            onClicked: {
+                                topBarConnPopup.close()
+                                if (QGroundControl.linkManager) {
+                                    var configs = QGroundControl.linkManager.linkConfigurations
+                                    if (configs) {
+                                        for (var i = 0; i < configs.count; i++) {
+                                            var c = configs.get(i)
+                                            if (c && c.linkActive) {
+                                                QGroundControl.linkManager.disconnectLinkConfiguration(c)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        CompanyButton {
+                            text: qsTr("MANAGE")
+                            isOutline: true
+                            Layout.fillWidth: true
+                            onClicked: {
+                                topBarConnPopup.close()
+                                root.openCommLinksRequested()
+                            }
+                        }
                     }
                 }
             }
@@ -612,18 +784,31 @@ Rectangle {
             ToolTip.text: qsTr("CRITICAL SAFETY: Click to trigger Emergency Motor Kill for UAS #%1 (Requires confirmation)").arg(CompanyTelemetry.vehicleId)
         }
 
-        // Expanding spacer
-        Item {
+        // --------------------------------------------------------------------
+        // 3. Middle Scrollable Indicators & Tools (Flickable for Touch & Overflow)
+        // --------------------------------------------------------------------
+        Flickable {
+            id: topBarFlickable
             Layout.fillWidth: true
-        }
+            Layout.fillHeight: true
+            contentWidth: Math.max(width, indicatorsRow.implicitWidth)
+            contentHeight: height
+            clip: true
+            boundsBehavior: Flickable.DragOverBounds
+            flickableDirection: Flickable.HorizontalFlick
 
-        // --------------------------------------------------------------------
-        // 3. Operational Indicators: GPS, Battery (mAh), RSSI/Link, UTC
-        // --------------------------------------------------------------------
-        RowLayout {
-            spacing: root._isNarrow ? CompanyTheme.spacingXs : CompanyTheme.spacingSm
+            RowLayout {
+                id: indicatorsRow
+                width: Math.max(topBarFlickable.width, implicitWidth)
+                height: parent.height
+                spacing: root._isNarrow ? CompanyTheme.spacingXs : CompanyTheme.spacingSm
 
-            // 3A. GPS Satellite, RTK & Precision Chip
+                // Expanding spacer: aligns indicators to the right when screen is wide
+                Item {
+                    Layout.fillWidth: true
+                }
+
+                // 3A. GPS Satellite, RTK & Precision Chip
             Rectangle {
                 id: gpsChip
                 Layout.preferredHeight: 28
@@ -1093,7 +1278,7 @@ Rectangle {
                 ToolTip.delay: 300
                 ToolTip.text: {
                     if (!joystickChip._hasJoystick) {
-                        return qsTr("No Joystick / Gamepad Detected\nConnect a USB controller or configure Skydroid HID mode.")
+                        return qsTr("No Joystick / Gamepad Detected\nConnect a USB joystick or gamepad.")
                     }
                     var lines = [
                         qsTr("Controller: %1").arg(joystickChip._activeJoystick.name),
@@ -1433,12 +1618,16 @@ Rectangle {
                 ToolTip.delay: 300
                 ToolTip.text: CompanyTheme.isSunlightMode ? qsTr("Sunlight Mode: ACTIVE (High-Contrast Outdoor)\nClick for Tactical Night Mode") : qsTr("Sunlight Mode: OFF (Tactical Dark)\nClick for High-Contrast Outdoor Sunlight Mode")
             }
+        }
+    } // Flickable: topBarFlickable
 
-            // Window Management Controls (Minimize, Maximize/Restore, Close)
-            RowLayout {
-                visible: !ScreenTools.isMobile && (mainWindow.flags & Qt.FramelessWindowHint)
-                spacing: 0
-                Layout.fillHeight: true
+    // ------------------------------------------------------------------------
+    // 4. Pinned Right Window Management Controls (Always visible & accessible)
+    // ------------------------------------------------------------------------
+    RowLayout {
+        visible: true
+        spacing: 0
+        Layout.fillHeight: true
 
                 // Minimize Button
                 Rectangle {
@@ -1516,13 +1705,14 @@ Rectangle {
                                 mainWindow.attemptWindowClose()
                             } else if (typeof mainWindow !== "undefined") {
                                 mainWindow.close()
+                            } else {
+                                Qt.quit()
                             }
                         }
                     }
                 }
             }
         }
-    }
 
     // ========================================================================
     // Quick Joystick / RC Transmitter Control & Diagnostics Popup
@@ -1670,7 +1860,7 @@ Rectangle {
                     RowLayout {
                         Layout.fillWidth: true
                         Text {
-                            text: joystickChip._hasJoystick ? qsTr("Axes: %1 • Buttons: %2").arg(joystickChip._activeJoystick.axisCount).arg(joystickChip._activeJoystick.buttonCount) : qsTr("Check USB cable or Skydroid HID setting")
+                            text: joystickChip._hasJoystick ? qsTr("Axes: %1 • Buttons: %2").arg(joystickChip._activeJoystick.axisCount).arg(joystickChip._activeJoystick.buttonCount) : qsTr("Check USB controller connection")
                             color: CompanyTheme.textSecondary
                             font.pointSize: 8
                             Layout.fillWidth: true
@@ -1700,8 +1890,11 @@ Rectangle {
                         color: joystickChip._isEnabled ? CompanyTheme.danger : CompanyTheme.textLight
                     }
                     Text {
-                        text: joystickChip._isEnabled ? qsTr("DISABLE JOYSTICK CONTROL") : qsTr("ENABLE JOYSTICK FOR FLIGHT CONTROL")
-                        color: joystickChip._isEnabled ? CompanyTheme.danger : CompanyTheme.textLight
+                        text: {
+                            if (!root._hasVehicle) return qsTr("CONNECT VEHICLE TO ENABLE JOYSTICK")
+                            return joystickChip._isEnabled ? qsTr("DISABLE JOYSTICK CONTROL") : qsTr("ENABLE JOYSTICK FOR FLIGHT CONTROL")
+                        }
+                        color: !root._hasVehicle ? CompanyTheme.textMuted : (joystickChip._isEnabled ? CompanyTheme.danger : CompanyTheme.textLight)
                         font.pointSize: 8
                         font.bold: true
                     }
@@ -1709,14 +1902,19 @@ Rectangle {
                 background: Rectangle {
                     radius: CompanyTheme.radiusSm
                     color: {
-                        if (!joystickChip._hasJoystick) return CompanyTheme.bgCard
+                        if (!joystickChip._hasJoystick || !root._hasVehicle) return CompanyTheme.bgCard
                         if (joystickChip._isEnabled) return parent.hovered ? CompanyTheme.dangerDim : CompanyTheme.bgCardSecondary
                         return parent.hovered ? CompanyTheme.primaryHover : CompanyTheme.primary
                     }
-                    border.color: joystickChip._isEnabled ? CompanyTheme.danger : CompanyTheme.primary
+                    border.color: !root._hasVehicle ? CompanyTheme.borderCard : (joystickChip._isEnabled ? CompanyTheme.danger : CompanyTheme.primary)
                     border.width: 1
                 }
                 onClicked: {
+                    if (!root._hasVehicle) {
+                        joystickQuickPopup.close()
+                        root.openJoystickSettingsRequested()
+                        return
+                    }
                     if (typeof joystickManager !== "undefined" && joystickManager) {
                         if (!joystickChip._isCalibrated && !joystickChip._isEnabled) {
                             if (joystickChip._activeJoystick && joystickChip._activeJoystick.settings && joystickChip._activeJoystick.settings.calibrated) {

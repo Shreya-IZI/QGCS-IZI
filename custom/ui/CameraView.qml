@@ -2688,7 +2688,7 @@ Item {
 
                         Text {
                             anchors.centerIn: parent
-                            text: qsTr("Skydroid RTSP (192.168.144.108)")
+                            text: qsTr("Gremsy RTSP (192.168.144.240)")
                             color: CompanyTheme.primary
                             font.pointSize: CompanyTheme.fontTiny
                         }
@@ -2697,7 +2697,7 @@ Item {
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
                                 var vs = QGroundControl.settingsManager.videoSettings
-                                vs.rtspUrl.rawValue = "rtsp://192.168.144.108:554/stream=0"
+                                vs.rtspUrl.rawValue = "rtsp://192.168.144.240:554/stream=0"
                                 QGroundControl.videoManager.stopVideo()
                                 QGroundControl.videoManager.startVideo()
                             }
@@ -2737,7 +2737,7 @@ Item {
                 spacing: 4
                 visible: QGroundControl.settingsManager.videoSettings.videoSource.rawValue !== "RTSP Video Stream"
 
-                Text { text: qsTr("UDP Port (Skydroid G30 / Wireless Video)"); color: CompanyTheme.textSecondary; font.pointSize: CompanyTheme.fontTiny }
+                Text { text: qsTr("UDP Port (Wireless Video)"); color: CompanyTheme.textSecondary; font.pointSize: CompanyTheme.fontTiny }
                 Rectangle {
                     Layout.fillWidth: true
                     height: 30
@@ -2773,7 +2773,7 @@ Item {
 
                         Text {
                             anchors.centerIn: parent
-                            text: qsTr("Skydroid G30 (Port 5600)")
+                            text: qsTr("UDP Stream (Port 5600)")
                             color: CompanyTheme.primary
                             font.pointSize: CompanyTheme.fontTiny
                         }
