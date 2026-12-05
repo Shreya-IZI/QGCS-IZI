@@ -272,7 +272,7 @@ Rectangle {
                 }
 
                 // ============================================================
-                // 2. FLIGHT CONTROL (ARM/DISARM, HOLD, RTL, LAND)
+                // 2. FLIGHT CONTROL (FLIGHT MODE, ARM/DISARM, HOLD, RTL, LAND)
                 // ============================================================
                 Text {
                     visible: root.isExpanded
@@ -284,6 +284,40 @@ Rectangle {
                     font.pointSize: 8
                     font.bold: true
                     font.letterSpacing: 0.8
+                }
+
+                // Flight Mode Selector (Wired to Vehicle.flightModes / Vehicle.flightMode)
+                ComboBox {
+                    id: sidebarFlightModeCombo
+                    visible: root.isExpanded && root._hasVehicle && CompanyTelemetry.activeVehicle && CompanyTelemetry.activeVehicle.flightModeSetAvailable
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 30
+                    model: (CompanyTelemetry.activeVehicle && CompanyTelemetry.activeVehicle.flightModes) ? CompanyTelemetry.activeVehicle.flightModes : []
+                    currentIndex: {
+                        if (!CompanyTelemetry.activeVehicle || !CompanyTelemetry.activeVehicle.flightModes) return -1
+                        return CompanyTelemetry.activeVehicle.flightModes.indexOf(CompanyTelemetry.flightMode)
+                    }
+                    onActivated: (index) => {
+                        if (CompanyTelemetry.activeVehicle && CompanyTelemetry.activeVehicle.flightModes && index >= 0 && index < CompanyTelemetry.activeVehicle.flightModes.length) {
+                            CompanyTelemetry.activeVehicle.flightMode = CompanyTelemetry.activeVehicle.flightModes[index]
+                        }
+                    }
+                    background: Rectangle {
+                        radius: CompanyTheme.radiusSm
+                        color: CompanyTheme.bgCardSecondary
+                        border.color: sidebarFlightModeCombo.pressed ? CompanyTheme.primary : CompanyTheme.borderCard
+                        border.width: 1
+                    }
+                    contentItem: Text {
+                        leftPadding: 8
+                        rightPadding: 22
+                        text: CompanyTelemetry.flightMode !== "" ? CompanyTelemetry.flightMode.toUpperCase() : qsTr("SELECT MODE")
+                        color: CompanyTheme.primary
+                        font.pointSize: 8
+                        font.bold: true
+                        verticalAlignment: Text.AlignVCenter
+                        elide: Text.ElideRight
+                    }
                 }
 
                 // Control 1: ARM / DISARM
