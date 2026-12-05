@@ -144,7 +144,7 @@ void CustomPlugin::createRootWindow(QQmlApplicationEngine *qmlEngine)
     }
 
     if (_vioAdapter) {
-        // Points rtspUrl at the VIO stream (replacing old G30 URLs) and opens the payload MAVLink link
+        // Opens the payload MAVLink link; the camera IP follows the operator-entered RTSP URL
         _vioAdapter->start();
     }
 

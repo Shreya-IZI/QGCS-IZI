@@ -543,49 +543,54 @@ ApplicationWindow {
             }
         }
 
-        var configs = QGroundControl.linkManager.linkConfigurations
-        var has14551 = false
-        var has14451 = false
+        _removeBrokenPresetLinks()
+        _ensureUdpLink("Skydroid G30 (UDP 14551)", 14551)
+        _ensureUdpLink("Skydroid Alt (UDP 14451)", 14451)
+    }
 
+    // Preset UDP links are named "... (UDP <port>)". Older builds saved them on port 14550 (autoConnect was set
+    // after localPort), duplicating them on every start; drop those so only correctly-ported links remain.
+    function _removeBrokenPresetLinks() {
+        var configs = QGroundControl.linkManager.linkConfigurations
+        var seen = {}
+        for (var i = configs.count - 1; i >= 0; i--) {
+            var cfg = configs.get(i)
+            if (!cfg || cfg.linkType !== 1 || cfg.dynamic) {
+                continue
+            }
+            var match = /\(UDP (\d+)\)$/.exec(cfg.name)
+            if (!match) {
+                continue
+            }
+            var namedPort = parseInt(match[1])
+            var key = cfg.name + "|" + cfg.localPort
+            if (cfg.localPort !== namedPort || seen[key]) {
+                QGroundControl.linkManager.removeConfiguration(cfg)
+            } else {
+                seen[key] = true
+            }
+        }
+    }
+
+    function _ensureUdpLink(name, port) {
+        var configs = QGroundControl.linkManager.linkConfigurations
         for (var i = 0; i < configs.count; i++) {
             var cfg = configs.get(i)
-            if (cfg && cfg.linkType === 1) { // TypeUdp
-                if (cfg.localPort === 14551) {
-                    has14551 = true
-                    if (!cfg.linkActive) {
-                        QGroundControl.linkManager.createConnectedLink(cfg)
-                    }
-                } else if (cfg.localPort === 14451) {
-                    has14451 = true
-                    if (!cfg.linkActive) {
-                        QGroundControl.linkManager.createConnectedLink(cfg)
-                    }
+            if (cfg && cfg.linkType === 1 && cfg.localPort === port) {
+                if (!cfg.linkActive) {
+                    QGroundControl.linkManager.createConnectedLink(cfg)
                 }
+                return
             }
         }
-
-        // 2. Automatically register Skydroid G30 standard telemetry port (UDP 14551)
-        if (!has14551) {
-            var skydroid14551 = QGroundControl.linkManager.createConfiguration(1, "Skydroid G30 (UDP 14551)")
-            if (skydroid14551) {
-                skydroid14551.localPort = 14551
-                skydroid14551.autoConnect = true
-                skydroid14551.dynamic = false
-                QGroundControl.linkManager.endCreateConfiguration(skydroid14551)
-                QGroundControl.linkManager.createConnectedLink(skydroid14551)
-            }
-        }
-
-        // 3. Automatically register Skydroid Alt telemetry port (UDP 14451)
-        if (!has14451) {
-            var skydroid14451 = QGroundControl.linkManager.createConfiguration(1, "Skydroid Alt (UDP 14451)")
-            if (skydroid14451) {
-                skydroid14451.localPort = 14451
-                skydroid14451.autoConnect = true
-                skydroid14451.dynamic = false
-                QGroundControl.linkManager.endCreateConfiguration(skydroid14451)
-                QGroundControl.linkManager.createConnectedLink(skydroid14451)
-            }
+        var created = QGroundControl.linkManager.createConfiguration(1, name)
+        if (created) {
+            // autoConnect first: UDPConfiguration::setAutoConnect resets localPort to the auto-connect port
+            created.autoConnect = true
+            created.localPort = port
+            created.dynamic = false
+            QGroundControl.linkManager.endCreateConfiguration(created)
+            QGroundControl.linkManager.createConnectedLink(created)
         }
     }
 

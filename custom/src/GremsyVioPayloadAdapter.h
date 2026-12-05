@@ -7,6 +7,7 @@
 #include "MAVLinkLib.h"
 
 class GremsyVioLink;
+class VideoSettings;
 
 /// Real payload adapter for the Gremsy VIO G1 (EO + radiometric IR + LRF).
 /// Uses the camera-side approach of Gremsy's own tools: one RTSP stream (rtsp://<ip>:8554/payload) whose
@@ -16,6 +17,7 @@ class GremsyVioPayloadAdapter : public CompanyPayloadInterface
     Q_OBJECT
 
     Q_PROPERTY(QString vioHost READ vioHost WRITE setVioHost NOTIFY linkSettingsChanged)
+    Q_PROPERTY(QString vioHostOverride READ vioHostOverride NOTIFY linkSettingsChanged)
     Q_PROPERTY(int vioPort READ vioPort WRITE setVioPort NOTIFY linkSettingsChanged)
     Q_PROPERTY(int vioLocalPort READ vioLocalPort WRITE setVioLocalPort NOTIFY linkSettingsChanged)
     Q_PROPERTY(QString videoUrl READ videoUrl NOTIFY linkSettingsChanged)
@@ -25,19 +27,21 @@ public:
     explicit GremsyVioPayloadAdapter(QObject *parent = nullptr);
     ~GremsyVioPayloadAdapter() override;
 
-    /// Opens the payload link and points QGC's RTSP video at the VIO. Call once the app core is initialised.
+    /// Opens the payload link (camera IP follows the operator's RTSP URL unless overridden). Call once the app core
+    /// is initialised.
     void start();
 
     /// Persisted adapter choice read by the plugin before it creates the payload adapter.
     [[nodiscard]] static bool enabledInSettings();
     Q_INVOKABLE static void setEnabledInSettings(bool enabled);
-    [[nodiscard]] static QString savedHost();
     [[nodiscard]] static QString videoUrlForHost(const QString &host);
 
+    /// Effective camera IP: the override if set, otherwise the host of the RTSP URL
     QString vioHost() const { return _host; }
+    QString vioHostOverride() const { return _hostOverride; }
     int vioPort() const { return _port; }
     int vioLocalPort() const { return _localPort; }
-    QString videoUrl() const { return videoUrlForHost(_host); }
+    QString videoUrl() const;
     QString lastError() const { return _lastError; }
     void setVioHost(const QString &host);
     void setVioPort(int port);
@@ -101,11 +105,14 @@ private slots:
     void _onParamResult(const QString &paramId, bool accepted);
     void _onCommandResult(uint16_t command, bool accepted);
     void _onStatusTimer();
+    void _refreshHost();
 
 private:
     void _openLink();
     void _applyCameraState();
-    void _applyVideoUrl();
+    void _migrateVideoUrlOnce();
+    [[nodiscard]] QString _effectiveHost() const;
+    [[nodiscard]] static VideoSettings *_videoSettings();
     void _saveSettings() const;
     void _setError(const QString &error);
     void _setRecording(bool recording);
@@ -119,6 +126,7 @@ private:
     bool _started = false;
 
     QString _host;
+    QString _hostOverride;
     int _port = 14566;
     int _localPort = 14565;
     QString _lastError;

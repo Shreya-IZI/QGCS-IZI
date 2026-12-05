@@ -1050,6 +1050,29 @@ Item {
                     implicitHeight: commLinksCardCol.implicitHeight + CompanyTheme.spacingLg * 2
 
                     property string statusMessage: ""
+                    property var _pendingLink: null
+
+                    // Links open asynchronously, so the outcome is read shortly after the request
+                    function reportLinkResult(link) {
+                        commLinksCard._pendingLink = link
+                        commLinksCard.statusMessage = qsTr("Connecting %1...").arg(link.name)
+                        linkResultTimer.restart()
+                    }
+
+                    Timer {
+                        id: linkResultTimer
+                        interval: 1500
+                        onTriggered: {
+                            var link = commLinksCard._pendingLink
+                            if (!link) {
+                                return
+                            }
+                            commLinksCard.statusMessage = link.linkActive
+                                    ? qsTr("Connected %1").arg(link.name)
+                                    : qsTr("Could not open %1 (check port / IP)").arg(link.name)
+                            commLinksCard._pendingLink = null
+                        }
+                    }
                     property bool showAddCustomForm: false
 
                     ColumnLayout {
@@ -1130,8 +1153,9 @@ Item {
                                         } else {
                                             var cfg = QGroundControl.linkManager.createConfiguration(1, "Skydroid G30 (UDP 14551)")
                                             if (cfg) {
-                                                cfg.localPort = 14551
+                                                // autoConnect first: UDPConfiguration::setAutoConnect resets localPort to the auto-connect port
                                                 cfg.autoConnect = true
+                                                cfg.localPort = 14551
                                                 cfg.dynamic = false
                                                 QGroundControl.linkManager.endCreateConfiguration(cfg)
                                                 QGroundControl.linkManager.createConnectedLink(cfg)
@@ -1160,8 +1184,9 @@ Item {
                                         } else {
                                             var cfg = QGroundControl.linkManager.createConfiguration(1, "Skydroid Alt (UDP 14451)")
                                             if (cfg) {
-                                                cfg.localPort = 14451
+                                                // autoConnect first: UDPConfiguration::setAutoConnect resets localPort to the auto-connect port
                                                 cfg.autoConnect = true
+                                                cfg.localPort = 14451
                                                 cfg.dynamic = false
                                                 QGroundControl.linkManager.endCreateConfiguration(cfg)
                                                 QGroundControl.linkManager.createConnectedLink(cfg)
@@ -1190,8 +1215,9 @@ Item {
                                         } else {
                                             var cfg = QGroundControl.linkManager.createConfiguration(1, "Standard MAVLink (UDP 14550)")
                                             if (cfg) {
-                                                cfg.localPort = 14550
+                                                // autoConnect first: UDPConfiguration::setAutoConnect resets localPort to the auto-connect port
                                                 cfg.autoConnect = true
+                                                cfg.localPort = 14550
                                                 cfg.dynamic = false
                                                 QGroundControl.linkManager.endCreateConfiguration(cfg)
                                                 QGroundControl.linkManager.createConnectedLink(cfg)
@@ -1265,6 +1291,7 @@ Item {
 
                                 CompanyButton {
                                     text: qsTr("+ Gremsy G1 (UDP 14565)")
+                                    visible: !root._vioUi
                                     isOutline: true
                                     onClicked: {
                                         var configs = QGroundControl.linkManager.linkConfigurations
@@ -1282,8 +1309,9 @@ Item {
                                         } else {
                                             var cfg = QGroundControl.linkManager.createConfiguration(1, "Gremsy VIO G1 (UDP 14565)")
                                             if (cfg) {
-                                                cfg.localPort = 14565
+                                                // autoConnect first: UDPConfiguration::setAutoConnect resets localPort to the auto-connect port
                                                 cfg.autoConnect = true
+                                                cfg.localPort = 14565
                                                 cfg.dynamic = false
                                                 QGroundControl.linkManager.endCreateConfiguration(cfg)
                                                 QGroundControl.linkManager.createConnectedLink(cfg)
@@ -1363,8 +1391,8 @@ Item {
 
                                 Rectangle {
                                     id: linkCardItem
-                                    required property var modelData
-                                    readonly property var linkObj: modelData
+                                    required property var object
+                                    readonly property var linkObj: object
 
                                     Layout.fillWidth: true
                                     implicitHeight: linkRowLayout.implicitHeight + 16
@@ -1484,7 +1512,7 @@ Item {
                                                     commLinksCard.statusMessage = qsTr("Disconnected %1").arg(linkCardItem.linkObj.name)
                                                 } else {
                                                     QGroundControl.linkManager.createConnectedLink(linkCardItem.linkObj)
-                                                    commLinksCard.statusMessage = qsTr("Connecting %1...").arg(linkCardItem.linkObj.name)
+                                                    commLinksCard.reportLinkResult(linkCardItem.linkObj)
                                                 }
                                             }
                                         }
@@ -1497,8 +1525,11 @@ Item {
                                             onClicked: {
                                                 if (!linkCardItem.linkObj) return
                                                 var n = linkCardItem.linkObj.name
+                                                var countBefore = QGroundControl.linkManager.linkConfigurations.count
                                                 QGroundControl.linkManager.removeConfiguration(linkCardItem.linkObj)
-                                                commLinksCard.statusMessage = qsTr("Removed configuration: %1").arg(n)
+                                                commLinksCard.statusMessage = (QGroundControl.linkManager.linkConfigurations.count < countBefore)
+                                                        ? qsTr("Removed configuration: %1").arg(n)
+                                                        : qsTr("Could not remove %1").arg(n)
                                             }
                                         }
                                     }
@@ -2312,7 +2343,7 @@ Item {
 
                             Repeater {
                                 model: [
-                                    { key: "host",      label: qsTr("Camera IP") },
+                                    { key: "host",      label: qsTr("Camera IP override (blank = RTSP URL host)") },
                                     { key: "port",      label: qsTr("Camera MAVLink port (UDP)") },
                                     { key: "localPort", label: qsTr("GCS local port (UDP)") }
                                 ]
@@ -2339,7 +2370,7 @@ Item {
                                             selectByMouse: true
                                             text: {
                                                 if (!root._gremsyVio) return ""
-                                                if (vioField.modelData.key === "host") return root._gremsyVio.vioHost
+                                                if (vioField.modelData.key === "host") return root._gremsyVio.vioHostOverride
                                                 if (vioField.modelData.key === "port") return String(root._gremsyVio.vioPort)
                                                 return String(root._gremsyVio.vioLocalPort)
                                             }
@@ -2362,7 +2393,9 @@ Item {
                         Text {
                             visible: root._vioUi && root._gremsyVio !== null
                             Layout.fillWidth: true
-                            text: qsTr("Video: ") + (root._gremsyVio ? root._gremsyVio.videoUrl : "")
+                            text: root._gremsyVio
+                                  ? qsTr("Video: %1   |   Camera control: %2:%3").arg(root._gremsyVio.videoUrl).arg(root._gremsyVio.vioHost).arg(root._gremsyVio.vioPort)
+                                  : ""
                             color: CompanyTheme.textSecondary
                             font.pointSize: CompanyTheme.fontSmall
                             font.family: CompanyTheme.fontMono

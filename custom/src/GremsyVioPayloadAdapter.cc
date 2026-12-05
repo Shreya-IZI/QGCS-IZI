@@ -3,11 +3,13 @@
 #include <QtCore/QDateTime>
 #include <QtCore/QSettings>
 #include <QtCore/QtMath>
+#include <QtCore/QUrl>
 #include <QtPositioning/QGeoCoordinate>
 
 #include <cmath>
 
 #include "CompanyCsvLogger.h"
+#include "CompanyNetworkSettings.h"
 #include "Fact.h"
 #include "GremsyVioLink.h"
 #include "MultiVehicleManager.h"
@@ -19,15 +21,24 @@ namespace {
 
 constexpr const char *VioSettingsGroup = "Company_GremsyVio";
 constexpr const char *KeyEnabled = "enabled";
-constexpr const char *KeyHost = "host";
+// Optional camera-IP override; when empty the camera IP follows the host of the RTSP URL the operator entered
+constexpr const char *KeyHostOverride = "hostOverride";
+constexpr const char *KeyVideoUrlMigrated = "videoUrlMigrated";
 constexpr const char *KeyPort = "port";
 constexpr const char *KeyLocalPort = "localPort";
 constexpr const char *KeyView = "view";
 constexpr const char *KeyPalette = "palette";
 constexpr const char *KeyRecordSource = "recordSource";
 
-// Placeholder until the field IP is confirmed; matches the existing "Gremsy VIO G1" preset in SettingsView.
-constexpr const char *DefaultHost = "192.168.144.240";
+// Fallback only, used when neither an override nor an RTSP URL host is available
+constexpr const char *DefaultHost = "192.168.168.119";
+
+// Video URLs written automatically by older builds; replaced once so the operator's own URL is used
+constexpr const char *LegacyAutoVideoUrls[] = {
+    "rtsp://192.168.144.108:554/stream=0",
+    "rtsp://192.168.144.108:555/stream=2",
+    "rtsp://192.168.144.240:8554/payload",
+};
 
 // Gremsy VIO camera parameters (Gremsy PayloadSdk v3, libs/payload-define/vio_sdk.h)
 constexpr const char *ParamViewSource = "C_SOURCE";
@@ -49,7 +60,8 @@ GremsyVioPayloadAdapter::GremsyVioPayloadAdapter(QObject *parent)
 
     QSettings settings;
     settings.beginGroup(QString::fromLatin1(VioSettingsGroup));
-    _host = settings.value(QString::fromLatin1(KeyHost), QString::fromLatin1(DefaultHost)).toString();
+    _hostOverride = settings.value(QString::fromLatin1(KeyHostOverride)).toString().trimmed();
+    _host = _hostOverride.isEmpty() ? QString::fromLatin1(DefaultHost) : _hostOverride;
     _port = settings.value(QString::fromLatin1(KeyPort), 14566).toInt();
     _localPort = settings.value(QString::fromLatin1(KeyLocalPort), 14565).toInt();
     _cameraView = settings.value(QString::fromLatin1(KeyView), QStringLiteral("EO")).toString();
@@ -89,7 +101,15 @@ void GremsyVioPayloadAdapter::start()
         return;
     }
     _started = true;
-    _applyVideoUrl();
+    _migrateVideoUrlOnce();
+
+    VideoSettings *videoSettings = _videoSettings();
+    if (videoSettings) {
+        (void) connect(videoSettings->rtspUrl(), &Fact::rawValueChanged, this, &GremsyVioPayloadAdapter::_refreshHost);
+    }
+    _host = _effectiveHost();
+    emit linkSettingsChanged();
+
     _openLink();
     _statusTimer.start();
 }
@@ -108,31 +128,27 @@ void GremsyVioPayloadAdapter::setEnabledInSettings(bool enabled)
     settings.setValue(QString::fromLatin1(KeyEnabled), enabled);
 }
 
-QString GremsyVioPayloadAdapter::savedHost()
-{
-    QSettings settings;
-    settings.beginGroup(QString::fromLatin1(VioSettingsGroup));
-    return settings.value(QString::fromLatin1(KeyHost), QString::fromLatin1(DefaultHost)).toString();
-}
-
 QString GremsyVioPayloadAdapter::videoUrlForHost(const QString &host)
 {
     return QStringLiteral("rtsp://%1:8554/payload").arg(host);
 }
 
+QString GremsyVioPayloadAdapter::videoUrl() const
+{
+    VideoSettings *videoSettings = _videoSettings();
+    return videoSettings ? videoSettings->rtspUrl()->rawValue().toString() : QString();
+}
+
 void GremsyVioPayloadAdapter::setVioHost(const QString &host)
 {
+    // An empty value clears the override so the camera IP follows the RTSP URL again
     const QString trimmed = host.trimmed();
-    if (trimmed.isEmpty() || (trimmed == _host)) {
+    if (trimmed == _hostOverride) {
         return;
     }
-    _host = trimmed;
+    _hostOverride = trimmed;
     _saveSettings();
-    emit linkSettingsChanged();
-    if (_started) {
-        _applyVideoUrl();
-        _openLink();
-    }
+    _refreshHost();
 }
 
 void GremsyVioPayloadAdapter::setVioPort(int port)
@@ -479,29 +495,82 @@ void GremsyVioPayloadAdapter::_openLink()
     _link->open(_host, static_cast<quint16>(_port), static_cast<quint16>(_localPort));
 }
 
-void GremsyVioPayloadAdapter::_applyVideoUrl()
+VideoSettings *GremsyVioPayloadAdapter::_videoSettings()
 {
     SettingsManager *settingsManager = SettingsManager::instance();
-    VideoSettings *videoSettings = settingsManager ? settingsManager->videoSettings() : nullptr;
+    return settingsManager ? settingsManager->videoSettings() : nullptr;
+}
+
+QString GremsyVioPayloadAdapter::_effectiveHost() const
+{
+    if (!_hostOverride.isEmpty()) {
+        return _hostOverride;
+    }
+    const QString urlHost = QUrl(videoUrl().trimmed()).host();
+    return urlHost.isEmpty() ? QString::fromLatin1(DefaultHost) : urlHost;
+}
+
+void GremsyVioPayloadAdapter::_refreshHost()
+{
+    const QString host = _effectiveHost();
+    const bool hostChanged = (host != _host);
+    _host = host;
+    emit linkSettingsChanged();
+    if (_started && hostChanged) {
+        _openLink();
+    }
+}
+
+void GremsyVioPayloadAdapter::_migrateVideoUrlOnce()
+{
+    QSettings settings;
+    settings.beginGroup(QString::fromLatin1(VioSettingsGroup));
+    if (settings.value(QString::fromLatin1(KeyVideoUrlMigrated), false).toBool()) {
+        return;
+    }
+    settings.setValue(QString::fromLatin1(KeyVideoUrlMigrated), true);
+
+    VideoSettings *videoSettings = _videoSettings();
     if (!videoSettings) {
         return;
     }
 
-    if (videoSettings->videoSource()->rawValue().toString() != VideoSettings::videoSourceRTSP) {
-        videoSettings->videoSource()->setRawValue(VideoSettings::videoSourceRTSP);
+    const auto isLegacy = [](const QString &url) {
+        for (const char *legacy : LegacyAutoVideoUrls) {
+            if (url == QLatin1String(legacy)) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    const QString current = videoSettings->rtspUrl()->rawValue().toString().trimmed();
+    if (!current.isEmpty() && !isLegacy(current)) {
+        return;
     }
-    const QString url = videoUrl();
-    if (videoSettings->rtspUrl()->rawValue().toString() != url) {
-        // VideoManager restarts the stream itself when rtspUrl changes
-        videoSettings->rtspUrl()->setRawValue(url);
+
+    // Prefer the EO URL the operator already configured for this camera
+    QString replacement;
+    CompanyNetworkSettings *network = CompanyNetworkSettings::instance();
+    if (network) {
+        const QString eoUrl = network->eoVideoUrl().trimmed();
+        if (!eoUrl.isEmpty() && !isLegacy(eoUrl)) {
+            replacement = eoUrl;
+        }
     }
+    if (replacement.isEmpty()) {
+        replacement = videoUrlForHost(QString::fromLatin1(DefaultHost));
+    }
+
+    qCDebug(CompanyPayloadLog) << "Replacing auto-generated video URL" << current << "with" << replacement;
+    videoSettings->rtspUrl()->setRawValue(replacement);
 }
 
 void GremsyVioPayloadAdapter::_saveSettings() const
 {
     QSettings settings;
     settings.beginGroup(QString::fromLatin1(VioSettingsGroup));
-    settings.setValue(QString::fromLatin1(KeyHost), _host);
+    settings.setValue(QString::fromLatin1(KeyHostOverride), _hostOverride);
     settings.setValue(QString::fromLatin1(KeyPort), _port);
     settings.setValue(QString::fromLatin1(KeyLocalPort), _localPort);
     settings.setValue(QString::fromLatin1(KeyView), _cameraView);

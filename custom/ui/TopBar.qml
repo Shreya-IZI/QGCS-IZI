@@ -1426,6 +1426,21 @@ Rectangle {
             // Connection Action Button
             Button {
                 id: connectBtn
+                property string _feedback: ""
+
+                function _showFeedback(text) {
+                    connectBtn._feedback = text
+                    connectFeedbackTimer.restart()
+                }
+
+                Timer {
+                    id: connectFeedbackTimer
+                    interval: 5000
+                }
+
+                ToolTip.visible: connectFeedbackTimer.running
+                ToolTip.text: connectBtn._feedback
+
                 Layout.preferredHeight: 28
                 implicitHeight: 28
                 implicitWidth: connRow.implicitWidth + 24
@@ -1481,13 +1496,20 @@ Rectangle {
                                 }
                             }
                         }
+                        connectBtn._showFeedback(qsTr("Vehicle disconnected"))
                     } else if (QGroundControl.linkManager && QGroundControl.linkManager.linkConfigurations) {
+                        // A vehicle appears only once its MAVLink telemetry arrives on an open link
+                        var opened = 0
                         for (var j = 0; j < QGroundControl.linkManager.linkConfigurations.count; j++) {
                             var config = QGroundControl.linkManager.linkConfigurations.get(j)
                             if (config && !config.linkActive) {
                                 QGroundControl.linkManager.createConnectedLink(config)
+                                opened++
                             }
                         }
+                        connectBtn._showFeedback(opened > 0
+                            ? qsTr("Opened %1 link(s). Waiting for vehicle telemetry (auto-connect UDP 14550).").arg(opened)
+                            : qsTr("All links already open. Waiting for vehicle telemetry - check Ethernet cable, PC IP and radio target IP/port."))
                     }
                 }
             }
