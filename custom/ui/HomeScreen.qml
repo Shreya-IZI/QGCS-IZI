@@ -228,7 +228,7 @@ Rectangle {
                         }
 
                         IconVector {
-                            name: root._hasVehicle ? "chevron_down" : "link"
+                            name: "chevron_down"
                             size: 10
                             color: root._hasVehicle ? CompanyTheme.success : CompanyTheme.danger
                         }
@@ -239,35 +239,21 @@ Rectangle {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            if (root._hasVehicle) {
-                                connMenuPopup.open()
-                            } else {
-                                // 1-Touch direct connect: trigger active link retries and open network settings
-                                var configs = QGroundControl.linkManager ? QGroundControl.linkManager.linkConfigurations : null
-                                if (configs) {
-                                    for (var i = 0; i < configs.count; i++) {
-                                        var c = configs.get(i)
-                                        if (c && !c.linkActive && (c.autoConnect || c.linkType === LinkConfiguration.TypeUdp)) {
-                                            QGroundControl.linkManager.createConnectedLink(c)
-                                        }
-                                    }
-                                }
-                                root.openCommLinksRequested()
-                            }
-                        }
+                        onClicked: connMenuPopup.open()
                     }
 
-                    // Connected Vehicle Quick Management Popup
+                    // Direct Home-Screen TCP / UDP Quick Connect & Disconnect Popup
                     Popup {
                         id: connMenuPopup
-                        y: parent.height + 4
+                        y: parent.height + 6
                         x: Math.min(0, parent.width - width)
-                        width: 240
-                        padding: 10
+                        width: 300
+                        padding: 12
                         modal: true
                         focus: true
                         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+                        property string statusMsg: ""
 
                         background: Rectangle {
                             color: CompanyTheme.bgSidebar
@@ -277,33 +263,220 @@ Rectangle {
                         }
 
                         contentItem: ColumnLayout {
-                            spacing: 8
+                            spacing: 10
 
-                            Text {
-                                text: qsTr("VEHICLE LINK ACTIVE")
-                                color: CompanyTheme.textPrimary
-                                font.pointSize: CompanyTheme.fontSmall
-                                font.bold: true
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Text {
+                                    text: root._hasVehicle ? qsTr("VEHICLE LINK ACTIVE") : qsTr("DIRECT LINK CONNECTION")
+                                    color: CompanyTheme.textPrimary
+                                    font.pointSize: CompanyTheme.fontSmall
+                                    font.bold: true
+                                    Layout.fillWidth: true
+                                }
+                                Text {
+                                    text: root._hasVehicle ? qsTr("UAS #%1").arg(CompanyTelemetry.vehicleId) : qsTr("OFFLINE")
+                                    color: root._hasVehicle ? CompanyTheme.success : CompanyTheme.danger
+                                    font.pointSize: CompanyTheme.fontTiny
+                                    font.bold: true
+                                    font.family: CompanyTheme.fontMono
+                                }
+                            }
+
+                            // Protocol Dropdown (UDP / TCP)
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 4
+
+                                Text {
+                                    text: qsTr("Protocol")
+                                    color: CompanyTheme.textSecondary
+                                    font.pointSize: CompanyTheme.fontTiny
+                                    font.bold: true
+                                }
+
+                                ComboBox {
+                                    id: homeProtoCombo
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 32
+                                    model: ["UDP", "TCP"]
+                                    currentIndex: 0
+                                    onCurrentIndexChanged: {
+                                        if (currentIndex === 0) {
+                                            if (homePortInput.text === "5760") homePortInput.text = "14550"
+                                        } else {
+                                            if (homeIpInput.text.trim() === "") homeIpInput.text = "192.168.168.11"
+                                            if (homePortInput.text === "14550" || homePortInput.text === "14551") homePortInput.text = "5760"
+                                        }
+                                    }
+                                    background: Rectangle {
+                                        radius: CompanyTheme.radiusSm
+                                        color: CompanyTheme.bgInput
+                                        border.color: homeProtoCombo.pressed ? CompanyTheme.primary : CompanyTheme.borderCard
+                                        border.width: 1
+                                    }
+                                    contentItem: Text {
+                                        leftPadding: 10
+                                        rightPadding: 24
+                                        text: homeProtoCombo.displayText
+                                        color: CompanyTheme.textPrimary
+                                        font.pointSize: CompanyTheme.fontSmall
+                                        font.bold: true
+                                        verticalAlignment: Text.AlignVCenter
+                                    }
+                                }
+                            }
+
+                            // IP Address & Port Row
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 4
+
+                                    Text {
+                                        text: homeProtoCombo.currentIndex === 1 ? qsTr("IP Address") : qsTr("IP (Optional)")
+                                        color: CompanyTheme.textSecondary
+                                        font.pointSize: CompanyTheme.fontTiny
+                                        font.bold: true
+                                    }
+
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        implicitHeight: 32
+                                        radius: CompanyTheme.radiusSm
+                                        color: CompanyTheme.bgInput
+                                        border.color: homeIpInput.activeFocus ? CompanyTheme.primary : CompanyTheme.borderCard
+                                        border.width: 1
+
+                                        TextInput {
+                                            id: homeIpInput
+                                            anchors.fill: parent
+                                            anchors.margins: 8
+                                            verticalAlignment: TextInput.AlignVCenter
+                                            color: CompanyTheme.textPrimary
+                                            font.pointSize: CompanyTheme.fontSmall
+                                            font.family: CompanyTheme.fontMono
+                                            text: "192.168.168.11"
+                                            selectByMouse: true
+                                        }
+                                    }
+                                }
+
+                                ColumnLayout {
+                                    Layout.preferredWidth: 92
+                                    spacing: 4
+
+                                    Text {
+                                        text: homeProtoCombo.currentIndex === 1 ? qsTr("TCP Port") : qsTr("UDP Port")
+                                        color: CompanyTheme.textSecondary
+                                        font.pointSize: CompanyTheme.fontTiny
+                                        font.bold: true
+                                    }
+
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        implicitHeight: 32
+                                        radius: CompanyTheme.radiusSm
+                                        color: CompanyTheme.bgInput
+                                        border.color: homePortInput.activeFocus ? CompanyTheme.primary : CompanyTheme.borderCard
+                                        border.width: 1
+
+                                        TextInput {
+                                            id: homePortInput
+                                            anchors.fill: parent
+                                            anchors.margins: 8
+                                            verticalAlignment: TextInput.AlignVCenter
+                                            color: CompanyTheme.textPrimary
+                                            font.pointSize: CompanyTheme.fontSmall
+                                            font.family: CompanyTheme.fontMono
+                                            font.bold: true
+                                            text: "14550"
+                                            selectByMouse: true
+                                        }
+                                    }
+                                }
                             }
 
                             Text {
-                                text: qsTr("UAS #%1 connected via MAVLink telemetry.").arg(CompanyTelemetry.vehicleId)
-                                color: CompanyTheme.textSecondary
+                                visible: connMenuPopup.statusMsg !== ""
+                                text: connMenuPopup.statusMsg
+                                color: CompanyTheme.primary
                                 font.pointSize: CompanyTheme.fontTiny
                                 wrapMode: Text.WordWrap
                                 Layout.fillWidth: true
                             }
 
+                            // Connect & Disconnect Buttons
                             RowLayout {
                                 Layout.fillWidth: true
-                                spacing: 6
+                                spacing: 8
+
+                                CompanyButton {
+                                    text: qsTr("CONNECT")
+                                    isPrimary: true
+                                    Layout.fillWidth: true
+                                    onClicked: {
+                                        if (!QGroundControl.linkManager) return
+                                        var isTcp = (homeProtoCombo.currentIndex === 1)
+                                        var linkType = isTcp ? LinkConfiguration.TypeTcp : LinkConfiguration.TypeUdp
+                                        var host = homeIpInput.text.trim()
+                                        var port = parseInt(homePortInput.text.trim())
+
+                                        if (isNaN(port) || port < 1 || port > 65535) {
+                                            connMenuPopup.statusMsg = qsTr("Invalid port: %1").arg(homePortInput.text)
+                                            return
+                                        }
+                                        if (isTcp && host === "") {
+                                            connMenuPopup.statusMsg = qsTr("Enter target IP address for TCP")
+                                            return
+                                        }
+
+                                        var configs = QGroundControl.linkManager.linkConfigurations
+                                        if (configs) {
+                                            for (var i = 0; i < configs.count; i++) {
+                                                var existing = configs.get(i)
+                                                if (!existing || existing.linkType !== linkType) continue
+                                                if (!isTcp && existing.localPort === port) {
+                                                    QGroundControl.linkManager.createConnectedLink(existing)
+                                                    connMenuPopup.statusMsg = qsTr("Connecting UDP port %1...").arg(port)
+                                                    return
+                                                }
+                                                if (isTcp && existing.host === host && existing.port === port) {
+                                                    QGroundControl.linkManager.createConnectedLink(existing)
+                                                    connMenuPopup.statusMsg = qsTr("Connecting TCP %1:%2...").arg(host).arg(port)
+                                                    return
+                                                }
+                                            }
+                                        }
+
+                                        var linkName = isTcp ? ("TCP " + host + ":" + port) : ("UDP " + port)
+                                        var cfg = QGroundControl.linkManager.createConfiguration(linkType, linkName)
+                                        if (cfg) {
+                                            if (isTcp) {
+                                                cfg.host = host
+                                                cfg.port = port
+                                            } else {
+                                                cfg.localPort = port
+                                            }
+                                            cfg.autoConnect = true
+                                            cfg.dynamic = false
+                                            QGroundControl.linkManager.endCreateConfiguration(cfg)
+                                            QGroundControl.linkManager.createConnectedLink(cfg)
+                                            connMenuPopup.statusMsg = isTcp
+                                                ? qsTr("Connecting TCP %1:%2...").arg(host).arg(port)
+                                                : qsTr("Connecting UDP port %1...").arg(port)
+                                        }
+                                    }
+                                }
 
                                 CompanyButton {
                                     text: qsTr("DISCONNECT")
                                     isDanger: true
                                     Layout.fillWidth: true
                                     onClicked: {
-                                        connMenuPopup.close()
                                         if (QGroundControl.linkManager) {
                                             var configs = QGroundControl.linkManager.linkConfigurations
                                             if (configs) {
@@ -315,17 +488,18 @@ Rectangle {
                                                 }
                                             }
                                         }
+                                        connMenuPopup.statusMsg = qsTr("Disconnected")
                                     }
                                 }
+                            }
 
-                                CompanyButton {
-                                    text: qsTr("MANAGE")
-                                    isOutline: true
-                                    Layout.fillWidth: true
-                                    onClicked: {
-                                        connMenuPopup.close()
-                                        root.openCommLinksRequested()
-                                    }
+                            CompanyButton {
+                                text: qsTr("ALL NETWORK & LINKS SETTINGS")
+                                isOutline: true
+                                Layout.fillWidth: true
+                                onClicked: {
+                                    connMenuPopup.close()
+                                    root.openCommLinksRequested()
                                 }
                             }
                         }
