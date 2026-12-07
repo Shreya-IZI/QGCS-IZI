@@ -144,8 +144,8 @@ signals:
 private:
     void _syncWithQGCSettings();
 
-    // Thermal Video (Skydroid G30 Thermal Sensor Port 555)
-    QString _thermalVideoUrl     = QStringLiteral("rtsp://192.168.144.108:555/stream=2");
+    // Thermal Video (Secondary IR / Thermal Stream)
+    QString _thermalVideoUrl     = QStringLiteral("rtsp://192.168.144.240:554/stream=1");
     int     _thermalVideoPort    = 555;
     QString _thermalVideoType    = QStringLiteral("RTSP");
 

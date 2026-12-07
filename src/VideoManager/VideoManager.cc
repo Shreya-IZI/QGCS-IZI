@@ -461,13 +461,25 @@ double VideoManager::thermalHfov() const
 bool VideoManager::hasThermal() const
 {
     for (VideoReceiver *receiver : _videoReceivers) {
+        if (!receiver->isThermal()) {
+            continue;
+        }
         QGCVideoStreamInfo *pInfo = receiver->videoStreamInfo();
-        if (receiver->isThermal() && pInfo && pInfo->isThermal()) {
+        if ((pInfo && pInfo->isThermal()) || (!_thermalVideoUrl.isEmpty() && receiver->decoding())) {
             return true;
         }
     }
 
     return false;
+}
+
+void VideoManager::setThermalVideoUrl(const QString &url)
+{
+    if (_thermalVideoUrl != url) {
+        _thermalVideoUrl = url;
+        emit thermalVideoUrlChanged();
+        _videoSourceChanged();
+    }
 }
 
 bool VideoManager::hasVideo() const
@@ -686,6 +698,9 @@ bool VideoManager::_updateSettings(VideoReceiver *receiver)
     }
 
     if (receiver->isThermal()) {
+        if (!receiver->videoStreamInfo() && !_thermalVideoUrl.isEmpty()) {
+            settingsChanged |= _updateVideoUri(receiver, _thermalVideoUrl);
+        }
         return settingsChanged;
     }
 

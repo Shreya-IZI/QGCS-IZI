@@ -42,6 +42,7 @@ class VideoManager : public QObject
     Q_PROPERTY(double   thermalHfov             READ thermalHfov                                NOTIFY aspectRatioChanged)
     Q_PROPERTY(QSize    videoSize               READ videoSize                                  NOTIFY videoSizeChanged)
     Q_PROPERTY(QString  imageFile               READ imageFile                                  NOTIFY imageFileChanged)
+    Q_PROPERTY(QString  thermalVideoUrl         READ thermalVideoUrl        WRITE setThermalVideoUrl NOTIFY thermalVideoUrlChanged)
     Q_PROPERTY(QString  uvcVideoSourceID        READ uvcVideoSourceID                           NOTIFY uvcVideoSourceIDChanged)
 
     friend class VideoManagerInitTest;
@@ -77,8 +78,10 @@ public:
     double thermalHfov() const;
     QSize videoSize() const { return _videoSize; }
     QString imageFile() const { return _imageFile; }
+    QString thermalVideoUrl() const { return _thermalVideoUrl; }
     QString uvcVideoSourceID() const { return _uvcVideoSourceID; }
     void setfullScreen(bool on);
+    void setThermalVideoUrl(const QString &url);
 
 signals:
     void aspectRatioChanged();
@@ -88,6 +91,7 @@ signals:
     void hasVideoChanged();
     void imageFileChanged(const QString &filename);
     void isAutoStreamChanged();
+    void thermalVideoUrlChanged();
     void isStreamSourceChanged();
     void isUvcChanged();
     void recordingChanged(bool recording);
@@ -144,6 +148,7 @@ private:
     QAtomicInteger<bool> _streaming = false;
     QSize _videoSize;
     QString _imageFile;
+    QString _thermalVideoUrl;
     QString _uvcVideoSourceID;
 
 #ifdef QGC_UNITTEST_BUILD

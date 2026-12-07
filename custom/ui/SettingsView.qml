@@ -5250,12 +5250,194 @@ Item {
                             }
                         }
 
+                        // Throttle Smoothing & Circle Correction Toggles
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: 2
+                            columnSpacing: CompanyTheme.spacingLg
+                            rowSpacing: CompanyTheme.spacingSm
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: CompanyTheme.spacingMd
+                                ColumnLayout {
+                                    Layout.fillWidth: true; spacing: 2
+                                    Text { text: qsTr("Throttle Smoothing"); color: CompanyTheme.textPrimary; font.pointSize: CompanyTheme.fontSmall; font.bold: true }
+                                    Text { text: qsTr("Smooths spring-centered throttle input"); color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny }
+                                }
+                                CompanyButton {
+                                    readonly property bool _val: joystickSubTabCol._hasJoystick && joystickSubTabCol._activeJoystick.settings && joystickSubTabCol._activeJoystick.settings.throttleSmoothing ? joystickSubTabCol._activeJoystick.settings.throttleSmoothing.rawValue : false
+                                    text: _val ? qsTr("SMOOTH: ON") : qsTr("SMOOTH: OFF")
+                                    isOutline: !_val
+                                    enabled: joystickSubTabCol._hasJoystick
+                                    onClicked: {
+                                        if (joystickSubTabCol._activeJoystick && joystickSubTabCol._activeJoystick.settings && joystickSubTabCol._activeJoystick.settings.throttleSmoothing) {
+                                            joystickSubTabCol._activeJoystick.settings.throttleSmoothing.rawValue = !_val
+                                            joystickSubTabCol.modeSaveStatus = qsTr("Throttle smoothing saved")
+                                        }
+                                    }
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: CompanyTheme.spacingMd
+                                ColumnLayout {
+                                    Layout.fillWidth: true; spacing: 2
+                                    Text { text: qsTr("Circle Correction"); color: CompanyTheme.textPrimary; font.pointSize: CompanyTheme.fontSmall; font.bold: true }
+                                    Text { text: qsTr("Normalizes circular stick throw to square range"); color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny }
+                                }
+                                CompanyButton {
+                                    readonly property bool _val: joystickSubTabCol._hasJoystick && joystickSubTabCol._activeJoystick.settings && joystickSubTabCol._activeJoystick.settings.circleCorrection ? joystickSubTabCol._activeJoystick.settings.circleCorrection.rawValue : false
+                                    text: _val ? qsTr("CIRCLE: ON") : qsTr("CIRCLE: OFF")
+                                    isOutline: !_val
+                                    enabled: joystickSubTabCol._hasJoystick
+                                    onClicked: {
+                                        if (joystickSubTabCol._activeJoystick && joystickSubTabCol._activeJoystick.settings && joystickSubTabCol._activeJoystick.settings.circleCorrection) {
+                                            joystickSubTabCol._activeJoystick.settings.circleCorrection.rawValue = !_val
+                                            joystickSubTabCol.modeSaveStatus = qsTr("Circle correction saved")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 1
+                            color: CompanyTheme.borderSubtle
+                        }
+
+                        // Button Action & Flight Mode Assignment
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: CompanyTheme.spacingSm
+                            visible: joystickSubTabCol._hasJoystick
+
+                            Text {
+                                text: qsTr("ASSIGN BUTTON ACTIONS & FLIGHT MODES")
+                                color: CompanyTheme.primary
+                                font.pointSize: CompanyTheme.fontSmall
+                                font.bold: true
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: CompanyTheme.spacingSm
+
+                                ComboBox {
+                                    id: joyAssignBtnCombo
+                                    Layout.preferredWidth: 110
+                                    Layout.preferredHeight: 34
+                                    model: joystickSubTabCol._activeJoystick ? Math.max(1, joystickSubTabCol._activeJoystick.buttonCount) : 16
+                                    delegate: ItemDelegate {
+                                        required property int index
+                                        width: joyAssignBtnCombo.width
+                                        contentItem: Text {
+                                            text: qsTr("Button %1").arg(index + 1)
+                                            color: CompanyTheme.textPrimary
+                                            font.pointSize: CompanyTheme.fontSmall
+                                        }
+                                        background: Rectangle {
+                                            color: highlighted ? CompanyTheme.bgCardElevated : CompanyTheme.bgSidebar
+                                        }
+                                    }
+                                    contentItem: Text {
+                                        leftPadding: 10
+                                        text: qsTr("Button %1").arg(joyAssignBtnCombo.currentIndex + 1)
+                                        color: CompanyTheme.textPrimary
+                                        font.pointSize: CompanyTheme.fontSmall
+                                        font.bold: true
+                                        verticalAlignment: Text.AlignVCenter
+                                    }
+                                    background: Rectangle {
+                                        radius: CompanyTheme.radiusSm
+                                        color: CompanyTheme.bgInput
+                                        border.color: CompanyTheme.borderCard
+                                        border.width: 1
+                                    }
+                                }
+
+                                ComboBox {
+                                    id: joyAssignActionCombo
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 34
+                                    model: (joystickSubTabCol._activeJoystick && joystickSubTabCol._activeJoystick.assignableActionTitles) ? joystickSubTabCol._activeJoystick.assignableActionTitles : ["No Action"]
+                                    contentItem: Text {
+                                        leftPadding: 10
+                                        rightPadding: 24
+                                        text: joyAssignActionCombo.displayText
+                                        color: CompanyTheme.textPrimary
+                                        font.pointSize: CompanyTheme.fontSmall
+                                        verticalAlignment: Text.AlignVCenter
+                                        elide: Text.ElideRight
+                                    }
+                                    background: Rectangle {
+                                        radius: CompanyTheme.radiusSm
+                                        color: CompanyTheme.bgInput
+                                        border.color: CompanyTheme.borderCard
+                                        border.width: 1
+                                    }
+                                }
+
+                                CompanyButton {
+                                    text: qsTr("ASSIGN")
+                                    isPrimary: true
+                                    onClicked: {
+                                        if (joystickSubTabCol._activeJoystick && joyAssignActionCombo.currentText !== "") {
+                                            joystickSubTabCol._activeJoystick.setButtonAction(joyAssignBtnCombo.currentIndex, joyAssignActionCombo.currentText)
+                                            joystickSubTabCol.modeSaveStatus = qsTr("Assigned B%1 ➔ %2").arg(joyAssignBtnCombo.currentIndex + 1).arg(joyAssignActionCombo.currentText)
+                                        }
+                                    }
+                                }
+
+                                CompanyButton {
+                                    text: qsTr("CLEAR")
+                                    isOutline: true
+                                    onClicked: {
+                                        if (joystickSubTabCol._activeJoystick) {
+                                            joystickSubTabCol._activeJoystick.setButtonAction(joyAssignBtnCombo.currentIndex, "No Action")
+                                            joystickSubTabCol.modeSaveStatus = qsTr("Cleared B%1").arg(joyAssignBtnCombo.currentIndex + 1)
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Active button assignments summary
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 6
+                                Repeater {
+                                    model: (joystickSubTabCol._activeJoystick && joystickSubTabCol._activeJoystick.buttonActions) ? joystickSubTabCol._activeJoystick.buttonActions : []
+                                    delegate: Rectangle {
+                                        required property int index
+                                        required property string modelData
+                                        visible: modelData !== "" && modelData !== "No Action"
+                                        implicitWidth: assignedTagText.implicitWidth + 14
+                                        implicitHeight: 24
+                                        radius: CompanyTheme.radiusSm
+                                        color: CompanyTheme.primaryDim
+                                        border.color: CompanyTheme.primary
+                                        border.width: 1
+                                        Text {
+                                            id: assignedTagText
+                                            anchors.centerIn: parent
+                                            text: qsTr("B%1: %2").arg(index + 1).arg(modelData)
+                                            color: CompanyTheme.primary
+                                            font.pointSize: 8
+                                            font.bold: true
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: CompanyTheme.spacingMd
 
                             CompanyButton {
-                                text: qsTr("SAVE JOYSTICK MODES")
+                                text: qsTr("SAVE ALL JOYSTICK SETTINGS")
                                 isPrimary: true
                                 enabled: joystickSubTabCol._hasJoystick
                                 onClicked: {
@@ -5263,7 +5445,10 @@ Item {
                                         if (joystickSubTabCol._activeJoystick.settings.transmitterMode) {
                                             joystickSubTabCol._activeJoystick.settings.transmitterMode.rawValue = joystickSubTabCol.selectedTransmitterMode
                                         }
-                                        joystickSubTabCol.modeSaveStatus = qsTr("All joystick modes & settings saved")
+                                        if (joyAssignActionCombo.currentText !== "" && joyAssignActionCombo.currentText !== "No Action") {
+                                            joystickSubTabCol._activeJoystick.setButtonAction(joyAssignBtnCombo.currentIndex, joyAssignActionCombo.currentText)
+                                        }
+                                        joystickSubTabCol.modeSaveStatus = qsTr("All joystick modes, settings & button mappings saved")
                                     }
                                 }
                             }

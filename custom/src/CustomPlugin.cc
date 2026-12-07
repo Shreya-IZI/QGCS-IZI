@@ -10,6 +10,7 @@
 #include "QGCPalette.h"
 #include "SettingsManager.h"
 #include "SimulatedPayloadAdapter.h"
+#include "VideoManager.h"
 #include "VideoSettings.h"
 
 #include <QtCore/QApplicationStatic>
@@ -129,6 +130,21 @@ void CustomPlugin::createRootWindow(QQmlApplicationEngine *qmlEngine)
         if (streamEnabledFact && !streamEnabledFact->rawValue().toBool()) {
             streamEnabledFact->setRawValue(true);
         }
+        Fact *lowLatencyFact = videoSettings->lowLatencyMode();
+        if (lowLatencyFact && !lowLatencyFact->rawValue().toBool()) {
+            lowLatencyFact->setRawValue(true);
+        }
+        Fact *jitterLatencyFact = videoSettings->rtpJitterLatencyMs();
+        if (jitterLatencyFact && jitterLatencyFact->rawValue().toUInt() > 20) {
+            jitterLatencyFact->setRawValue(0);
+        }
+    }
+
+    // Wire configured secondary thermal/IR stream URL to VideoManager's thermal receiver
+    if (VideoManager::instance() && CompanyNetworkSettings::instance()) {
+        VideoManager::instance()->setThermalVideoUrl(CompanyNetworkSettings::instance()->thermalVideoUrl());
+        (void) QObject::connect(CompanyNetworkSettings::instance(), &CompanyNetworkSettings::thermalVideoUrlChanged,
+                                VideoManager::instance(), &VideoManager::setThermalVideoUrl);
     }
 
     QGuiApplication::setApplicationDisplayName(QStringLiteral("IZI GCS"));

@@ -273,6 +273,10 @@ void CompanyCsvLogger::_connectVehicle(Vehicle *vehicle)
     });
 
     qCDebug(CompanyCsvLoggerLog) << "Connected to Vehicle ID:" << vehicle->id();
+
+    if (!_loggingActive) {
+        startLogging();
+    }
 }
 
 void CompanyCsvLogger::_disconnectVehicle()

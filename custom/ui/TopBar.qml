@@ -1328,6 +1328,52 @@ Rectangle {
                 }
             }
 
+            // Quick CSV Telemetry Logging Toggle Pill
+            Rectangle {
+                id: topLogPill
+                readonly property bool _isLogging: (typeof CompanyCsvLogger !== "undefined" && CompanyCsvLogger) ? CompanyCsvLogger.loggingActive : ((typeof companyCsvLogger !== "undefined" && companyCsvLogger) ? companyCsvLogger.loggingActive : false)
+                Layout.preferredHeight: 28
+                implicitWidth: topLogRow.implicitWidth + 14
+                radius: CompanyTheme.radiusSm
+                color: _isLogging ? Qt.rgba(CompanyTheme.success.r, CompanyTheme.success.g, CompanyTheme.success.b, 0.14) : CompanyTheme.bgCardSecondary
+                border.color: _isLogging ? CompanyTheme.success : CompanyTheme.borderCard
+                border.width: 1
+
+                RowLayout {
+                    id: topLogRow
+                    anchors.centerIn: parent
+                    spacing: 5
+                    Rectangle {
+                        width: 7; height: 7; radius: 3.5
+                        color: topLogPill._isLogging ? CompanyTheme.success : CompanyTheme.textMuted
+                    }
+                    Text {
+                        text: topLogPill._isLogging ? qsTr("LOG: ON") : qsTr("LOG: OFF")
+                        color: topLogPill._isLogging ? CompanyTheme.success : CompanyTheme.textSecondary
+                        font.pointSize: 8
+                        font.bold: true
+                        font.family: CompanyTheme.fontMono
+                    }
+                }
+
+                MouseArea {
+                    id: topLogMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        if (typeof CompanyCsvLogger !== "undefined" && CompanyCsvLogger) {
+                            CompanyCsvLogger.setLoggingActive(!topLogPill._isLogging)
+                        } else if (typeof companyCsvLogger !== "undefined" && companyCsvLogger) {
+                            companyCsvLogger.setLoggingActive(!topLogPill._isLogging)
+                        }
+                    }
+                }
+
+                ToolTip.visible: topLogMouse.containsMouse
+                ToolTip.text: topLogPill._isLogging ? qsTr("Telemetry CSV Logging Active (Click to Stop)") : qsTr("Telemetry CSV Logging Paused (Click to Start)")
+            }
+
             // Voice Annunciator Audio Mute Toggle Button
             Rectangle {
                 id: audioMuteBtn

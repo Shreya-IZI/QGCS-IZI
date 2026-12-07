@@ -95,7 +95,7 @@ Item {
 
     Timer {
         id: reconnectDelayTimer
-        interval: 500
+        interval: 100
         repeat: false
         onTriggered: QGroundControl.videoManager.startVideo()
     }
@@ -276,7 +276,14 @@ Item {
         }
     }
 
+    property real digitalZoom: 1.0
+
     function stepZoom(direction) {
+        if (direction > 0) {
+            digitalZoom = Math.min(8.0, Math.round((digitalZoom + 0.5) * 10) / 10)
+        } else {
+            digitalZoom = Math.max(1.0, Math.round((digitalZoom - 0.5) * 10) / 10)
+        }
         var cam = CompanyTelemetry._activeCamera;
         if (cam && cam.hasZoom) {
             cam.stepZoom(direction);
@@ -451,6 +458,8 @@ Item {
                 id: rgbVideoOutput
                 objectName: "videoContent"
                 anchors.fill: parent
+                scale: root.digitalZoom
+                transformOrigin: Item.Center
                 fillMode: QGroundControl.settingsManager.videoSettings.videoFit.rawValue === 2
                           ? VideoOutput.PreserveAspectCrop
                           : VideoOutput.PreserveAspectFit
@@ -669,6 +678,8 @@ Item {
                 id: thermalVideoOutput
                 objectName: "thermalVideo"
                 anchors.fill: parent
+                scale: root.digitalZoom
+                transformOrigin: Item.Center
                 fillMode: QGroundControl.settingsManager.videoSettings.videoFit.rawValue === 2
                           ? VideoOutput.PreserveAspectCrop
                           : VideoOutput.PreserveAspectFit
@@ -1814,44 +1825,50 @@ Item {
             // 3. Zoom In Button
             Rectangle {
                 id: zoomInBtn
+                readonly property bool _zoomEnabled: CompanyTelemetry.canZoom || root._isRgbActive || root._isThermalActive
                 Layout.preferredWidth: 36
                 Layout.preferredHeight: 36
                 radius: CompanyTheme.radiusSm - 1
-                opacity: CompanyTelemetry.canZoom ? 1.0 : 0.4
-                color: (CompanyTelemetry.canZoom && zoomInMouse.containsMouse) ? CompanyTheme.bgCardHover : "transparent"
-                border.color: (CompanyTelemetry.canZoom && zoomInMouse.containsMouse) ? CompanyTheme.borderActive : "transparent"
+                opacity: _zoomEnabled ? 1.0 : 0.4
+                color: (_zoomEnabled && zoomInMouse.containsMouse) ? CompanyTheme.bgCardHover : "transparent"
+                border.color: (_zoomEnabled && zoomInMouse.containsMouse) ? CompanyTheme.borderActive : "transparent"
                 border.width: 1
 
                 IconVector {
                     anchors.centerIn: parent
                     name: "plus"
                     size: 16
-                    color: CompanyTelemetry.canZoom ? CompanyTheme.textPrimary : CompanyTheme.textMuted
+                    color: zoomInBtn._zoomEnabled ? CompanyTheme.textPrimary : CompanyTheme.textMuted
                 }
 
                 MouseArea {
                     id: zoomInMouse
                     anchors.fill: parent
-                    enabled: CompanyTelemetry.canZoom
+                    enabled: zoomInBtn._zoomEnabled
                     hoverEnabled: true
-                    cursorShape: CompanyTelemetry.canZoom ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    cursorShape: zoomInBtn._zoomEnabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                     onClicked: root.stepZoom(1)
                 }
 
                 ToolTip.visible: zoomInMouse.containsMouse
-                ToolTip.text: CompanyTelemetry.canZoom ? qsTr("Zoom In") : qsTr("Zoom Unavailable")
+                ToolTip.text: zoomInBtn._zoomEnabled ? qsTr("Zoom In (%1x)").arg(root.digitalZoom.toFixed(1)) : qsTr("Zoom Unavailable")
                 ToolTip.delay: 400
             }
 
             // Zoom Level Label (if zoom supported)
             Text {
-                visible: CompanyTelemetry.canZoom
+                visible: zoomInBtn._zoomEnabled
                 Layout.alignment: Qt.AlignHCenter
-                text: CompanyTelemetry.zoomLevelStr
+                text: (root.digitalZoom > 1.01 || !CompanyTelemetry.canZoom) ? (root.digitalZoom.toFixed(1) + "x") : CompanyTelemetry.zoomLevelStr
                 color: CompanyTheme.primary
                 font.pointSize: 7.5
                 font.bold: true
                 font.family: "Monospace"
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.digitalZoom = 1.0
+                }
             }
 
             // 4. Zoom Out Button
@@ -1860,29 +1877,29 @@ Item {
                 Layout.preferredWidth: 36
                 Layout.preferredHeight: 36
                 radius: CompanyTheme.radiusSm - 1
-                opacity: CompanyTelemetry.canZoom ? 1.0 : 0.4
-                color: (CompanyTelemetry.canZoom && zoomOutMouse.containsMouse) ? CompanyTheme.bgCardHover : "transparent"
-                border.color: (CompanyTelemetry.canZoom && zoomOutMouse.containsMouse) ? CompanyTheme.borderActive : "transparent"
+                opacity: zoomInBtn._zoomEnabled ? 1.0 : 0.4
+                color: (zoomInBtn._zoomEnabled && zoomOutMouse.containsMouse) ? CompanyTheme.bgCardHover : "transparent"
+                border.color: (zoomInBtn._zoomEnabled && zoomOutMouse.containsMouse) ? CompanyTheme.borderActive : "transparent"
                 border.width: 1
 
                 IconVector {
                     anchors.centerIn: parent
                     name: "minus"
                     size: 16
-                    color: CompanyTelemetry.canZoom ? CompanyTheme.textPrimary : CompanyTheme.textMuted
+                    color: zoomInBtn._zoomEnabled ? CompanyTheme.textPrimary : CompanyTheme.textMuted
                 }
 
                 MouseArea {
                     id: zoomOutMouse
                     anchors.fill: parent
-                    enabled: CompanyTelemetry.canZoom
+                    enabled: zoomInBtn._zoomEnabled
                     hoverEnabled: true
-                    cursorShape: CompanyTelemetry.canZoom ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    cursorShape: zoomInBtn._zoomEnabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                     onClicked: root.stepZoom(-1)
                 }
 
                 ToolTip.visible: zoomOutMouse.containsMouse
-                ToolTip.text: CompanyTelemetry.canZoom ? qsTr("Zoom Out") : qsTr("Zoom Unavailable")
+                ToolTip.text: zoomInBtn._zoomEnabled ? qsTr("Zoom Out (%1x)").arg(root.digitalZoom.toFixed(1)) : qsTr("Zoom Unavailable")
                 ToolTip.delay: 400
             }
 
@@ -2030,8 +2047,48 @@ Item {
         property string slewMode: "NORM" // "FINE", "NORM", "FAST"
         readonly property real pitchSpeed: slewMode === "FINE" ? 5.0 : (slewMode === "FAST" ? 25.0 : 15.0)
         readonly property real panSpeed:   slewMode === "FINE" ? 7.0 : (slewMode === "FAST" ? 35.0 : 20.0)
+        property real targetPitchDeg: 0.0
+        property real targetYawDeg: 0.0
+        property real activePitchRate: 0.0
+        property real activeYawRate: 0.0
+
+        Timer {
+            id: gimbalSlewTimer
+            interval: 60
+            repeat: true
+            running: false
+            onTriggered: {
+                gimbalControlPanel.targetPitchDeg = Math.max(-90.0, Math.min(45.0, gimbalControlPanel.targetPitchDeg + gimbalControlPanel.activePitchRate * 0.06))
+                gimbalControlPanel.targetYawDeg   = Math.max(-180.0, Math.min(180.0, gimbalControlPanel.targetYawDeg + gimbalControlPanel.activeYawRate * 0.06))
+                if (gimbalControlPanel._activeVehicle && gimbalControlPanel._activeVehicle.sendGimbalControl) {
+                    gimbalControlPanel._activeVehicle.sendGimbalControl(gimbalControlPanel.targetPitchDeg, gimbalControlPanel.targetYawDeg, false)
+                }
+            }
+        }
 
         function sendGimbalMove(pitch, yaw, isRate) {
+            if (isRate) {
+                activePitchRate = pitch
+                activeYawRate = yaw
+                if (pitch !== 0 || yaw !== 0) {
+                    if (!_activeGimbal) {
+                        // Fallback for ArduPilot / MAV_CMD_DO_MOUNT_CONTROL mounts without Gimbal v2 activeGimbal
+                        targetPitchDeg = Math.max(-90.0, Math.min(45.0, targetPitchDeg + pitch * 0.12))
+                        targetYawDeg   = Math.max(-180.0, Math.min(180.0, targetYawDeg + yaw * 0.12))
+                        if (_activeVehicle && _activeVehicle.sendGimbalControl) {
+                            _activeVehicle.sendGimbalControl(targetPitchDeg, targetYawDeg, false)
+                        }
+                        gimbalSlewTimer.start()
+                    }
+                } else {
+                    gimbalSlewTimer.stop()
+                }
+            } else {
+                gimbalSlewTimer.stop()
+                targetPitchDeg = pitch
+                targetYawDeg = yaw
+            }
+
             if (_activeVehicle && _activeVehicle.sendGimbalControl) {
                 _activeVehicle.sendGimbalControl(pitch, yaw, isRate)
             } else if (_gimbalController) {
@@ -2044,6 +2101,9 @@ Item {
         }
 
         function centerGimbalPos() {
+            gimbalSlewTimer.stop()
+            targetPitchDeg = 0.0
+            targetYawDeg = 0.0
             if (_activeVehicle && _activeVehicle.centerGimbal) {
                 _activeVehicle.centerGimbal()
             } else if (_gimbalController) {
