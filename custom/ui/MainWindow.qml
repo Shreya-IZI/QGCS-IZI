@@ -179,6 +179,9 @@ ApplicationWindow {
         onHomeRequested: () => {
             mainWindow.isHomeView = true
         }
+        onConnectVehicleRequested: () => {
+            connectVehicleCard.isOpen = true
+        }
         onTabRequested: (tabIndex) => {
             contentArea.switchTab(tabIndex)
         }
@@ -470,6 +473,9 @@ ApplicationWindow {
             contentArea.switchTab(5)
             settingsView.activeSubTab = "NETWORK"
         }
+        onConnectVehicleRequested: () => {
+            connectVehicleCard.isOpen = true
+        }
         onOpenPreFlightChecklistRequested: () => {
             preFlightModal.isOpen = true
         }
@@ -500,6 +506,10 @@ ApplicationWindow {
         onClosed: {
             safetyModal.isOpen = true
         }
+    }
+
+    ConnectVehicleCard {
+        id: connectVehicleCard
     }
 
     // ------------------------------------------------------------------------

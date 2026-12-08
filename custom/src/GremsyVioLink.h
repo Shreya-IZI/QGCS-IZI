@@ -42,6 +42,9 @@ public:
     void sendPayloadCommand(uint16_t command, float p1 = 0, float p2 = 0, float p3 = 0, float p4 = 0,
                             float p5 = 0, float p6 = 0, float p7 = 0, bool reliable = true);
 
+    /// COMMAND_LONG to the gimbal component (learned from its heartbeat, MAV_COMP_ID_GIMBAL by default)
+    void sendGimbalCommand(uint16_t command, float p1 = 0, float p2 = 0, float p3 = 0, float p4 = 0,
+                           float p5 = 0, float p6 = 0, float p7 = 0, bool reliable = false);
     static constexpr uint8_t PayloadComponentId = MAV_COMP_ID_USER2;
 
 signals:
@@ -69,6 +72,7 @@ private:
     void _handleMessage(const mavlink_message_t &message);
     void _setConnected(bool connected);
     [[nodiscard]] static bool _isCameraComponent(uint8_t compId);
+    [[nodiscard]] static bool _isGimbalComponent(uint8_t compId);
 
     static constexpr int MaxAttempts = 3;
     static constexpr int AckTimeoutMs = 1000;
@@ -82,6 +86,7 @@ private:
 
     uint8_t _payloadSystemId = 1;
     uint8_t _cameraComponentId = MAV_COMP_ID_CAMERA2;
+    uint8_t _gimbalComponentId = MAV_COMP_ID_GIMBAL;
 
     bool _connected = false;
     QElapsedTimer _clock;

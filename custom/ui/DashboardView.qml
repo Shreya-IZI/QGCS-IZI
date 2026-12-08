@@ -424,13 +424,22 @@ Item {
     // ------------------------------------------------------------------------
     // 2b. Tactical Attitude Horizon HUD Overlay (Collapsible Avionics Widget)
     // ------------------------------------------------------------------------
+    // Starts under the view switcher; the operator can drag it anywhere on screen (position is not persisted)
     AttitudeHorizonHUD {
         id: attitudeHudOverlay
-        anchors.top: viewSwitcherPill.bottom
-        anchors.left: parent.left
-        anchors.margins: CompanyTheme.spacingMd
+        x: CompanyTheme.spacingMd
+        y: viewSwitcherPill.y + viewSwitcherPill.height + CompanyTheme.spacingMd
         z: 20
         visible: root.currentSubView === "MAP"
+
+        DragHandler {
+            target: attitudeHudOverlay
+            cursorShape: Qt.ClosedHandCursor
+            xAxis.minimum: 0
+            xAxis.maximum: root.width - attitudeHudOverlay.width
+            yAxis.minimum: 0
+            yAxis.maximum: root.height - attitudeHudOverlay.height
+        }
     }
 
     // ------------------------------------------------------------------------

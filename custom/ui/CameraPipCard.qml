@@ -14,7 +14,8 @@ Item {
     // User-resizable card (drag the bottom-left grip); keeps the original 300x180 proportions
     readonly property real _aspect: 0.6
     readonly property real _minCardWidth: 240
-    readonly property real _maxCardWidth: Math.max(_minCardWidth, parent ? parent.width * 0.5 : 600)
+    // Up to 75% of the parent width, but never taller than the parent's free height below the card's top edge
+    readonly property real _maxCardWidth: Math.max(_minCardWidth, parent ? Math.min(parent.width * 0.75, (parent.height - y - CompanyTheme.spacingMd) / _aspect) : 900)
     readonly property real _cardWidth: Math.min(Math.max(pipSizeSettings.cardWidth, _minCardWidth), _maxCardWidth)
     property bool _resizing: false
 

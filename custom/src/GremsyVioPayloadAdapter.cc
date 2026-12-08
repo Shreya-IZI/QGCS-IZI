@@ -4,9 +4,12 @@
 #include <QtCore/QSettings>
 #include <QtCore/QtMath>
 #include <QtCore/QUrl>
+#include <QtNetwork/QHostAddress>
 #include <QtPositioning/QGeoCoordinate>
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include "CompanyCsvLogger.h"
 #include "CompanyNetworkSettings.h"
@@ -15,6 +18,7 @@
 #include "MultiVehicleManager.h"
 #include "SettingsManager.h"
 #include "Vehicle.h"
+#include "VehicleLinkManager.h"
 #include "VideoSettings.h"
 
 namespace {
@@ -50,6 +54,20 @@ constexpr int PayloadParamLrfRange = 2;
 
 constexpr int LrfStaleMs = 2000;
 
+// The VIO gimbal ignores GIMBAL_DEVICE_SET_ATTITUDE and the DO_MOUNT_CONTROL angle mode. It only moves on
+// DO_MOUNT_CONTROL with Gremsy's speed input mode in param7, measured at about 0.22 deg/s per unit.
+constexpr float GremsyInputModeSpeed = 2.0f;
+constexpr float GremsySpeedDegPerUnit = 0.22f;
+constexpr float GremsySpeedMaxUnits = 100.0f;
+
+constexpr int GimbalControlIntervalMs = 100;
+constexpr int GimbalStopRepeats = 3;
+// Angle targets are reached in a closed loop on MOUNT_ORIENTATION feedback
+constexpr float GimbalLoopGain = 4.0f;
+constexpr float GimbalTargetToleranceDeg = 1.0f;
+constexpr float GimbalDeadbandDeg = 0.5f;
+constexpr qint64 GimbalTargetTimeoutMs = 20000;
+
 } // namespace
 
 GremsyVioPayloadAdapter::GremsyVioPayloadAdapter(QObject *parent)
@@ -60,7 +78,9 @@ GremsyVioPayloadAdapter::GremsyVioPayloadAdapter(QObject *parent)
 
     QSettings settings;
     settings.beginGroup(QString::fromLatin1(VioSettingsGroup));
-    _hostOverride = settings.value(QString::fromLatin1(KeyHostOverride)).toString().trimmed();
+    const QString storedOverride = settings.value(QString::fromLatin1(KeyHostOverride)).toString().trimmed();
+    // Older builds saved whatever was typed, e.g. a full RTSP URL, which can never be used as a socket address
+    _hostOverride = _ipFromInput(storedOverride);
     _host = _hostOverride.isEmpty() ? QString::fromLatin1(DefaultHost) : _hostOverride;
     _port = settings.value(QString::fromLatin1(KeyPort), 14566).toInt();
     _localPort = settings.value(QString::fromLatin1(KeyLocalPort), 14565).toInt();
@@ -78,11 +98,18 @@ GremsyVioPayloadAdapter::GremsyVioPayloadAdapter(QObject *parent)
     if (_recordSourceToId(_cameraRecordSource) < 0) {
         _cameraRecordSource = QStringLiteral("BOTH");
     }
+    if (_hostOverride != storedOverride) {
+        qCDebug(CompanyPayloadLog) << "Replaced stored camera IP override" << storedOverride << "with" << _hostOverride;
+        _saveSettings();
+    }
 
     (void) connect(_link, &GremsyVioLink::connectedChanged, this, &GremsyVioPayloadAdapter::_onConnectedChanged);
     (void) connect(_link, &GremsyVioLink::messageReceived, this, &GremsyVioPayloadAdapter::_onMessageReceived);
     (void) connect(_link, &GremsyVioLink::paramResult, this, &GremsyVioPayloadAdapter::_onParamResult);
     (void) connect(_link, &GremsyVioLink::commandResult, this, &GremsyVioPayloadAdapter::_onCommandResult);
+
+    _gimbalControlTimer.setInterval(GimbalControlIntervalMs);
+    (void) connect(&_gimbalControlTimer, &QTimer::timeout, this, &GremsyVioPayloadAdapter::_onGimbalControlTimer);
 
     _statusTimer.setInterval(1000);
     (void) connect(&_statusTimer, &QTimer::timeout, this, &GremsyVioPayloadAdapter::_onStatusTimer);
@@ -93,6 +120,7 @@ GremsyVioPayloadAdapter::GremsyVioPayloadAdapter(QObject *parent)
 GremsyVioPayloadAdapter::~GremsyVioPayloadAdapter()
 {
     _statusTimer.stop();
+    _gimbalControlTimer.stop();
 }
 
 void GremsyVioPayloadAdapter::start()
@@ -110,8 +138,47 @@ void GremsyVioPayloadAdapter::start()
     _host = _effectiveHost();
     emit linkSettingsChanged();
 
+    MultiVehicleManager *multiVehicleManager = MultiVehicleManager::instance();
+    if (multiVehicleManager) {
+        (void) connect(multiVehicleManager, &MultiVehicleManager::activeVehicleChanged, this,
+                       &GremsyVioPayloadAdapter::_onActiveVehicleChanged);
+        _onActiveVehicleChanged(multiVehicleManager->activeVehicle());
+    }
+
     _openLink();
     _statusTimer.start();
+}
+
+void GremsyVioPayloadAdapter::_onActiveVehicleChanged(Vehicle *vehicle)
+{
+    (void) disconnect(_vehicleCommLostConnection);
+    if (vehicle && vehicle->vehicleLinkManager()) {
+        _vehicleCommLostConnection =
+            connect(vehicle->vehicleLinkManager(), &VehicleLinkManager::communicationLostChanged, this,
+                    &GremsyVioPayloadAdapter::_onVehicleCommunicationLostChanged);
+    }
+
+    const bool vehicleLost = _hadVehicle && !vehicle;
+    _hadVehicle = (vehicle != nullptr);
+    if (vehicleLost) {
+        _resetGimbalOnVehicleLoss();
+    }
+}
+
+void GremsyVioPayloadAdapter::_onVehicleCommunicationLostChanged(bool communicationLost)
+{
+    if (communicationLost) {
+        _resetGimbalOnVehicleLoss();
+    }
+}
+
+void GremsyVioPayloadAdapter::_resetGimbalOnVehicleLoss()
+{
+    if (!cameraConnected()) {
+        return;
+    }
+    qCInfo(CompanyPayloadLog) << "Drone link lost - resetting gimbal";
+    resetGimbal();
 }
 
 bool GremsyVioPayloadAdapter::enabledInSettings()
@@ -143,10 +210,22 @@ void GremsyVioPayloadAdapter::setVioHost(const QString &host)
 {
     // An empty value clears the override so the camera IP follows the RTSP URL again
     const QString trimmed = host.trimmed();
-    if (trimmed == _hostOverride) {
+    const QString ip = _ipFromInput(trimmed);
+    if (!trimmed.isEmpty() && ip.isEmpty()) {
+        _hostError = tr("Invalid camera IP \"%1\" - enter an address such as 192.168.168.240").arg(trimmed);
+        emit linkSettingsChanged();
         return;
     }
-    _hostOverride = trimmed;
+
+    const bool hadError = !_hostError.isEmpty();
+    _hostError.clear();
+    if (ip == _hostOverride) {
+        if (hadError) {
+            emit linkSettingsChanged();
+        }
+        return;
+    }
+    _hostOverride = ip;
     _saveSettings();
     _refreshHost();
 }
@@ -185,20 +264,129 @@ QString GremsyVioPayloadAdapter::gimbalStatus() const
     return _hasAttitude ? QStringLiteral("VIO GIMBAL") : QStringLiteral("VIO CONNECTED");
 }
 
+void GremsyVioPayloadAdapter::setPitch(float pitchDeg)
+{
+    _sendGimbalAngles(pitchDeg, std::numeric_limits<float>::quiet_NaN());
+}
+
 void GremsyVioPayloadAdapter::setYaw(float yawDeg)
 {
-    Q_UNUSED(yawDeg);
-    qCDebug(CompanyPayloadLog) << "Gimbal motion is controlled through the autopilot gimbal manager";
+    _sendGimbalAngles(std::numeric_limits<float>::quiet_NaN(), yawDeg);
 }
 
 void GremsyVioPayloadAdapter::setRoll(float rollDeg)
 {
+    // Roll is held level by the gimbal's own stabilisation
     Q_UNUSED(rollDeg);
+}
+
+void GremsyVioPayloadAdapter::setPitchYaw(float pitchDeg, float yawDeg)
+{
+    _sendGimbalAngles(pitchDeg, yawDeg);
 }
 
 void GremsyVioPayloadAdapter::center()
 {
-    qCDebug(CompanyPayloadLog) << "Gimbal motion is controlled through the autopilot gimbal manager";
+    _sendGimbalAngles(0.0f, 0.0f);
+}
+
+void GremsyVioPayloadAdapter::setGimbalRate(float pitchRateDegS, float yawRateDegS)
+{
+    if (!cameraConnected()) {
+        _setError(tr("Camera not connected - gimbal unavailable"));
+        return;
+    }
+
+    _hasGimbalTarget = false;
+    const float pitchRate = std::isfinite(pitchRateDegS) ? pitchRateDegS : 0.0f;
+    const float yawRate = std::isfinite(yawRateDegS) ? yawRateDegS : 0.0f;
+    _setGimbalSpeed(pitchRate / GremsySpeedDegPerUnit, yawRate / GremsySpeedDegPerUnit);
+}
+
+void GremsyVioPayloadAdapter::resetGimbal()
+{
+    _sendGimbalAngles(0.0f, 0.0f);
+}
+
+void GremsyVioPayloadAdapter::_sendGimbalAngles(float pitchDeg, float yawDeg)
+{
+    if (!cameraConnected()) {
+        _setError(tr("Camera not connected - gimbal unavailable"));
+        return;
+    }
+    _setError(QString());
+
+    _gimbalTargetPitch = std::clamp(std::isfinite(pitchDeg) ? pitchDeg : _pitch, _gimbalPitchMin, _gimbalPitchMax);
+    // Targets stay within ±180 of the unwound yaw origin so the gimbal always turns back toward its cable centre
+    _gimbalTargetYaw = std::isfinite(yawDeg) ? std::remainder(yawDeg, 360.0f) : _yawRaw;
+    _gimbalTargetDeadlineMs = _clock.elapsed() + GimbalTargetTimeoutMs;
+    _hasGimbalTarget = true;
+    if (!_gimbalControlTimer.isActive()) {
+        _gimbalControlTimer.start();
+    }
+    _onGimbalControlTimer();
+}
+
+void GremsyVioPayloadAdapter::_setGimbalSpeed(float pitchUnits, float yawUnits)
+{
+    _gimbalPitchSpeed = std::clamp(pitchUnits, -GremsySpeedMaxUnits, GremsySpeedMaxUnits);
+    _gimbalYawSpeed = std::clamp(yawUnits, -GremsySpeedMaxUnits, GremsySpeedMaxUnits);
+    // The stop that follows is repeated a few times; a single lost datagram must not leave the gimbal slewing
+    _gimbalStopRepeats = GimbalStopRepeats;
+
+    _link->sendGimbalCommand(MAV_CMD_DO_MOUNT_CONTROL, _gimbalPitchSpeed, 0.0f, _gimbalYawSpeed, 0, 0, 0,
+                             GremsyInputModeSpeed);
+    if (!_gimbalControlTimer.isActive()) {
+        _gimbalControlTimer.start();
+    }
+}
+
+void GremsyVioPayloadAdapter::_onGimbalControlTimer()
+{
+    if (!cameraConnected()) {
+        _hasGimbalTarget = false;
+        _gimbalPitchSpeed = 0.0f;
+        _gimbalYawSpeed = 0.0f;
+        _gimbalStopRepeats = 0;
+        _gimbalControlTimer.stop();
+        return;
+    }
+
+    if (_hasGimbalTarget) {
+        if (!_hasAttitude) {
+            if (_clock.elapsed() > _gimbalTargetDeadlineMs) {
+                _hasGimbalTarget = false;
+                _setError(tr("Gimbal attitude unavailable - cannot move to position"));
+            }
+            return;
+        }
+        const float pitchError = _gimbalTargetPitch - _pitch;
+        const float yawError = _gimbalTargetYaw - _yawRaw;
+        const bool settled = (std::abs(pitchError) < GimbalTargetToleranceDeg) &&
+                             (std::abs(yawError) < GimbalTargetToleranceDeg);
+        if (settled || (_clock.elapsed() > _gimbalTargetDeadlineMs)) {
+            _hasGimbalTarget = false;
+            _setGimbalSpeed(0.0f, 0.0f);
+            return;
+        }
+        // Proportional speed toward the target; axes already within half a degree are held still
+        const float pitchUnits = (std::abs(pitchError) < GimbalDeadbandDeg) ? 0.0f : GimbalLoopGain * pitchError;
+        const float yawUnits = (std::abs(yawError) < GimbalDeadbandDeg) ? 0.0f : GimbalLoopGain * yawError;
+        _setGimbalSpeed(pitchUnits, yawUnits);
+        return;
+    }
+
+    if ((_gimbalPitchSpeed != 0.0f) || (_gimbalYawSpeed != 0.0f)) {
+        _link->sendGimbalCommand(MAV_CMD_DO_MOUNT_CONTROL, _gimbalPitchSpeed, 0.0f, _gimbalYawSpeed, 0, 0, 0,
+                                 GremsyInputModeSpeed);
+        return;
+    }
+    if (_gimbalStopRepeats > 0) {
+        --_gimbalStopRepeats;
+        _link->sendGimbalCommand(MAV_CMD_DO_MOUNT_CONTROL, 0.0f, 0.0f, 0.0f, 0, 0, 0, GremsyInputModeSpeed);
+        return;
+    }
+    _gimbalControlTimer.stop();
 }
 
 QString GremsyVioPayloadAdapter::activeSensor() const
@@ -207,10 +395,40 @@ QString GremsyVioPayloadAdapter::activeSensor() const
                                                                                               : QStringLiteral("EO");
 }
 
+float GremsyVioPayloadAdapter::zoom() const
+{
+    const float widest = (activeSensor() == QStringLiteral("IR")) ? _widestHfovIr : _widestHfovEo;
+    if ((widest <= 0.1f) || (_hfov <= 0.1f)) {
+        return 1.0f;
+    }
+    return std::max(1.0f, widest / _hfov);
+}
+
 void GremsyVioPayloadAdapter::setZoom(float zoomFactor)
 {
-    Q_UNUSED(zoomFactor);
-    qCDebug(CompanyPayloadLog) << "VIO zoom control not implemented yet";
+    // The camera zooms in steps; move one step toward the requested factor
+    const float current = zoom();
+    if (zoomFactor > current) {
+        stepZoom(1);
+    } else if (zoomFactor < current) {
+        stepZoom(-1);
+    }
+}
+
+void GremsyVioPayloadAdapter::stepZoom(int direction)
+{
+    if (direction == 0) {
+        return;
+    }
+    if (!cameraConnected()) {
+        _setError(tr("Camera not connected - zoom unavailable"));
+        return;
+    }
+    // Not retried: a lost ACK for an executed step would otherwise zoom twice
+    _link->sendCameraCommand(MAV_CMD_SET_CAMERA_ZOOM, ZOOM_TYPE_STEP, (direction > 0) ? 1.0f : -1.0f, 0, 0, 0, 0, 0,
+                             false);
+    const float cameraId = (activeSensor() == QStringLiteral("IR")) ? 1.0f : 0.0f;
+    _link->sendCameraCommand(MAV_CMD_REQUEST_MESSAGE, MAVLINK_MSG_ID_CAMERA_FOV_STATUS, cameraId, 0, 0, 0, 0, 0, false);
 }
 
 void GremsyVioPayloadAdapter::setFocus(float focusValue)
@@ -313,6 +531,7 @@ void GremsyVioPayloadAdapter::setCameraView(const QString &view)
         CompanyPayloadInterface::setCameraView(view);
         _saveSettings();
         emit activeSensorChanged();
+        emit zoomChanged();
     }
     if (cameraConnected()) {
         _link->setCameraParam(QString::fromLatin1(ParamViewSource), static_cast<uint32_t>(source));
@@ -346,9 +565,14 @@ void GremsyVioPayloadAdapter::_onConnectedChanged(bool connected)
     qCDebug(CompanyPayloadLog) << "VIO link" << (connected ? "connected" : "lost");
     if (connected) {
         _setError(QString());
+        // The gimbal keeps slewing on its last speed command; halt any slew left running while the link was down
+        _hasGimbalTarget = false;
+        _setGimbalSpeed(0.0f, 0.0f);
         _applyCameraState();
     } else {
         _hasAttitude = false;
+        _hasMountOrientation = false;
+        _onGimbalControlTimer();
         emit statusChanged();
     }
     emit cameraConnectedChanged();
@@ -365,6 +589,8 @@ void GremsyVioPayloadAdapter::_applyCameraState()
     // Ask the payload to stream LRF range at 10 Hz (PayloadSdk setParamRate: interval in microseconds)
     _link->sendPayloadCommand(MAV_CMD_SET_MESSAGE_INTERVAL, PayloadParamLrfRange, 100 * 1000, 0, 0, 0, 0, 1, false);
     _link->sendCameraCommand(MAV_CMD_REQUEST_MESSAGE, MAVLINK_MSG_ID_CAMERA_CAPTURE_STATUS, 0, 0, 0, 0, 0, 0, false);
+    // Mechanical pitch limits for clamping angle targets
+    _link->sendGimbalCommand(MAV_CMD_REQUEST_MESSAGE, MAVLINK_MSG_ID_GIMBAL_DEVICE_INFORMATION);
 }
 
 void GremsyVioPayloadAdapter::_onStatusTimer()
@@ -390,10 +616,24 @@ void GremsyVioPayloadAdapter::_onMessageReceived(const mavlink_message_t &messag
     case MAVLINK_MSG_ID_MOUNT_ORIENTATION: {
         mavlink_mount_orientation_t orientation{};
         mavlink_msg_mount_orientation_decode(&message, &orientation);
+        _hasMountOrientation = true;
         _handleGimbalAttitude(orientation.pitch, orientation.roll, orientation.yaw);
         break;
     }
+    case MAVLINK_MSG_ID_GIMBAL_DEVICE_INFORMATION: {
+        mavlink_gimbal_device_information_t info{};
+        mavlink_msg_gimbal_device_information_decode(&message, &info);
+        if (std::isfinite(info.pitch_min) && std::isfinite(info.pitch_max) && (info.pitch_min < info.pitch_max)) {
+            _gimbalPitchMin = qRadiansToDegrees(info.pitch_min);
+            _gimbalPitchMax = qRadiansToDegrees(info.pitch_max);
+            qCDebug(CompanyPayloadLog) << "Gimbal pitch limits" << _gimbalPitchMin << _gimbalPitchMax;
+        }
+        break;
+    }
     case MAVLINK_MSG_ID_GIMBAL_DEVICE_ATTITUDE_STATUS: {
+        if (_hasMountOrientation) {
+            break;
+        }
         mavlink_gimbal_device_attitude_status_t status{};
         mavlink_msg_gimbal_device_attitude_status_decode(&message, &status);
         const float w = status.q[0];
@@ -437,9 +677,18 @@ void GremsyVioPayloadAdapter::_onMessageReceived(const mavlink_message_t &messag
     case MAVLINK_MSG_ID_CAMERA_FOV_STATUS: {
         mavlink_camera_fov_status_t fovStatus{};
         mavlink_msg_camera_fov_status_decode(&message, &fovStatus);
-        if (std::isfinite(fovStatus.hfov) && (fovStatus.hfov > 0.1f) && (std::abs(fovStatus.hfov - _hfov) > 0.01f)) {
+        if (!std::isfinite(fovStatus.hfov) || (fovStatus.hfov <= 0.1f)) {
+            break;
+        }
+        float &widest = (activeSensor() == QStringLiteral("IR")) ? _widestHfovIr : _widestHfovEo;
+        const float previousZoom = zoom();
+        widest = std::max(widest, fovStatus.hfov);
+        if (std::abs(fovStatus.hfov - _hfov) > 0.01f) {
             _hfov = fovStatus.hfov;
             emit fovChanged();
+        }
+        if (std::abs(zoom() - previousZoom) > 0.01f) {
+            emit zoomChanged();
         }
         break;
     }
@@ -508,6 +757,20 @@ QString GremsyVioPayloadAdapter::_effectiveHost() const
     }
     const QString urlHost = QUrl(videoUrl().trimmed()).host();
     return urlHost.isEmpty() ? QString::fromLatin1(DefaultHost) : urlHost;
+}
+
+QString GremsyVioPayloadAdapter::_ipFromInput(const QString &input)
+{
+    // Accepts a bare IPv4 address, "ip:port" or a URL such as rtsp://ip:8554/payload; returns "" otherwise
+    QString candidate = input.trimmed();
+    if (candidate.contains(QStringLiteral("://"))) {
+        candidate = QUrl(candidate).host();
+    } else if (candidate.count(QLatin1Char(':')) == 1) {
+        candidate = candidate.section(QLatin1Char(':'), 0, 0);
+    }
+
+    const QHostAddress address(candidate);
+    return (address.protocol() == QAbstractSocket::IPv4Protocol) ? address.toString() : QString();
 }
 
 void GremsyVioPayloadAdapter::_refreshHost()
@@ -618,7 +881,8 @@ void GremsyVioPayloadAdapter::_handleGimbalAttitude(float pitchDeg, float rollDe
     }
     _pitch = pitchDeg;
     _roll = rollDeg;
-    _yaw = yawDeg;
+    _yawRaw = yawDeg;
+    _yaw = std::remainder(yawDeg, 360.0f);
     if (!_hasAttitude) {
         _hasAttitude = true;
         emit statusChanged();

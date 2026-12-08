@@ -131,6 +131,12 @@ void GremsyVioLink::sendPayloadCommand(uint16_t command, float p1, float p2, flo
     _sendCommand(PayloadComponentId, command, params, reliable);
 }
 
+void GremsyVioLink::sendGimbalCommand(uint16_t command, float p1, float p2, float p3, float p4, float p5, float p6,
+                                      float p7, bool reliable)
+{
+    const float params[7] = {p1, p2, p3, p4, p5, p6, p7};
+    _sendCommand(_gimbalComponentId, command, params, reliable);
+}
 void GremsyVioLink::_sendCommand(uint8_t targetComponent, uint16_t command, const float (&params)[7], bool reliable)
 {
     if (!_channelValid) {
@@ -211,6 +217,9 @@ void GremsyVioLink::_handleMessage(const mavlink_message_t &message)
 {
     switch (message.msgid) {
     case MAVLINK_MSG_ID_HEARTBEAT:
+        if (_isGimbalComponent(message.compid)) {
+            _gimbalComponentId = message.compid;
+        }
         if (_isCameraComponent(message.compid) || (message.compid == PayloadComponentId)) {
             if (_isCameraComponent(message.compid)) {
                 _cameraComponentId = message.compid;
@@ -322,4 +331,9 @@ void GremsyVioLink::_setConnected(bool connected)
 bool GremsyVioLink::_isCameraComponent(uint8_t compId)
 {
     return (compId >= MAV_COMP_ID_CAMERA) && (compId <= MAV_COMP_ID_CAMERA6);
+}
+
+bool GremsyVioLink::_isGimbalComponent(uint8_t compId)
+{
+    return (compId == MAV_COMP_ID_GIMBAL) || ((compId >= MAV_COMP_ID_GIMBAL2) && (compId <= MAV_COMP_ID_GIMBAL6));
 }

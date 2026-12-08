@@ -19,26 +19,75 @@ Item {
 
     focus: true
     Component.onCompleted: root.forceActiveFocus()
-    onVisibleChanged: if (visible) root.forceActiveFocus()
+    onVisibleChanged: {
+        if (visible) {
+            root.forceActiveFocus()
+        } else {
+            root.releaseGimbalKeys()
+        }
+    }
+    // A key released while focus is elsewhere never reaches this view, and the gimbal keeps slewing until told to stop
+    onActiveFocusChanged: if (!activeFocus) root.releaseGimbalKeys()
+
+    Connections {
+        target: Qt.application
+        function onStateChanged() {
+            if (Qt.application.state !== Qt.ApplicationActive) {
+                root.releaseGimbalKeys()
+            }
+        }
+    }
 
     // ------------------------------------------------------------------------
     // Operator Keyboard Hotkeys for Tactical Gimbal & Camera
     // ------------------------------------------------------------------------
+    property bool _keyUp: false
+    property bool _keyDown: false
+    property bool _keyLeft: false
+    property bool _keyRight: false
+
+    function _sendKeyGimbalRate() {
+        var pitch = ((_keyUp ? 1 : 0) - (_keyDown ? 1 : 0)) * gimbalControlPanel.pitchSpeed
+        var yaw = ((_keyRight ? 1 : 0) - (_keyLeft ? 1 : 0)) * gimbalControlPanel.panSpeed
+        gimbalControlPanel.sendGimbalMove(pitch, yaw, true)
+    }
+
+    function _setGimbalKey(key, held) {
+        if (key === Qt.Key_Up || key === Qt.Key_W) {
+            _keyUp = held
+        } else if (key === Qt.Key_Down || key === Qt.Key_S) {
+            _keyDown = held
+        } else if (key === Qt.Key_Left || key === Qt.Key_A) {
+            _keyLeft = held
+        } else if (key === Qt.Key_Right || key === Qt.Key_D) {
+            _keyRight = held
+        } else {
+            return false
+        }
+        _sendKeyGimbalRate()
+        return true
+    }
+
+    function releaseGimbalKeys() {
+        if (!(_keyUp || _keyDown || _keyLeft || _keyRight)) {
+            return
+        }
+        _keyUp = false
+        _keyDown = false
+        _keyLeft = false
+        _keyRight = false
+        _sendKeyGimbalRate()
+    }
+
     Keys.onPressed: function(event) {
         if (event.isAutoRepeat) return
-        var pSpeed = gimbalControlPanel.pitchSpeed
-        var ySpeed = gimbalControlPanel.panSpeed
-        if (event.key === Qt.Key_Up || event.key === Qt.Key_W) {
-            gimbalControlPanel.sendGimbalMove(pSpeed, 0, true)
+        if (root._setGimbalKey(event.key, true)) {
             event.accepted = true
-        } else if (event.key === Qt.Key_Down || event.key === Qt.Key_S) {
-            gimbalControlPanel.sendGimbalMove(-pSpeed, 0, true)
-            event.accepted = true
-        } else if (event.key === Qt.Key_Left || event.key === Qt.Key_A) {
-            gimbalControlPanel.sendGimbalMove(0, -ySpeed, true)
-            event.accepted = true
-        } else if (event.key === Qt.Key_Right || event.key === Qt.Key_D) {
-            gimbalControlPanel.sendGimbalMove(0, ySpeed, true)
+        } else if (event.key === Qt.Key_X) {
+            root.releaseGimbalKeys()
+            CompanyTelemetry.resetGimbal()
+            toastText.text = qsTr("GIMBAL RESET")
+            toastAnim.restart()
             event.accepted = true
         } else if (event.key === Qt.Key_C) {
             gimbalControlPanel.centerGimbalPos()
@@ -69,11 +118,7 @@ Item {
 
     Keys.onReleased: function(event) {
         if (event.isAutoRepeat) return
-        if (event.key === Qt.Key_Up || event.key === Qt.Key_W ||
-            event.key === Qt.Key_Down || event.key === Qt.Key_S ||
-            event.key === Qt.Key_Left || event.key === Qt.Key_A ||
-            event.key === Qt.Key_Right || event.key === Qt.Key_D) {
-            gimbalControlPanel.sendGimbalMove(0, 0, true)
+        if (root._setGimbalKey(event.key, false)) {
             event.accepted = true
         }
     }
@@ -2122,7 +2167,13 @@ Item {
         readonly property real panSpeed:   slewMode === "FINE" ? 7.0 : (slewMode === "FAST" ? 35.0 : 20.0)
 
         function sendGimbalMove(pitch, yaw, isRate) {
-            if (_activeVehicle && _activeVehicle.sendGimbalControl) {
+            if (CompanyTelemetry.payloadGimbalAvailable) {
+                if (isRate) {
+                    CompanyTelemetry.sendPayloadGimbalRate(pitch, yaw)
+                } else {
+                    CompanyTelemetry.sendPayloadGimbalAngles(pitch, yaw)
+                }
+            } else if (_activeVehicle && _activeVehicle.sendGimbalControl) {
                 _activeVehicle.sendGimbalControl(pitch, yaw, isRate)
             } else if (_gimbalController) {
                 if (isRate) {
@@ -2134,7 +2185,9 @@ Item {
         }
 
         function centerGimbalPos() {
-            if (_activeVehicle && _activeVehicle.centerGimbal) {
+            if (CompanyTelemetry.payloadGimbalAvailable) {
+                CompanyTelemetry.centerGimbal()
+            } else if (_activeVehicle && _activeVehicle.centerGimbal) {
                 _activeVehicle.centerGimbal()
             } else if (_gimbalController) {
                 _gimbalController.centerGimbal()
@@ -2172,6 +2225,16 @@ Item {
                         onClicked: root.showGimbalPad = false
                     }
                 }
+            }
+
+            Text {
+                visible: !gimbalControlPanel._activeGimbal && !CompanyTelemetry.payloadGimbalAvailable
+                Layout.fillWidth: true
+                text: qsTr("Gimbal not connected - controls inactive")
+                color: CompanyTheme.warning
+                font.pointSize: CompanyTheme.fontTiny
+                font.bold: true
+                wrapMode: Text.WordWrap
             }
 
             // Slew Speed Selector (Precision vs Rapid)
@@ -2400,12 +2463,26 @@ Item {
                         onClicked: gimbalControlPanel.sendGimbalMove(-90, 0, false)
                     }
                 }
+
+                Rectangle {
+                    Layout.fillWidth: true; height: 24; radius: 3
+                    color: resetM.containsMouse ? CompanyTheme.warningDim : CompanyTheme.bgCardSecondary
+                    border.color: CompanyTheme.warning; border.width: 1
+                    Text { anchors.centerIn: parent; text: qsTr("RESET"); color: CompanyTheme.warning; font.pointSize: 7; font.bold: true }
+                    MouseArea {
+                        id: resetM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                        onClicked: CompanyTelemetry.resetGimbal()
+                    }
+                    ToolTip.visible: resetM.containsMouse
+                    ToolTip.delay: 300
+                    ToolTip.text: qsTr("Stop movement and return the gimbal to 0° pitch / 0° yaw (forward)")
+                }
             }
 
             // Hotkey Hint
             Text {
                 Layout.alignment: Qt.AlignHCenter
-                text: qsTr("Keys: ↑/↓/←/→ or WASD | C: Ctr | N: Nadir")
+                text: qsTr("Keys: ↑/↓/←/→ or WASD | C: Ctr | N: Nadir | X: Reset")
                 color: CompanyTheme.textMuted
                 font.pointSize: 6.5
             }

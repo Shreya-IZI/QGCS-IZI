@@ -81,6 +81,10 @@ public:
     Q_INVOKABLE virtual void setYaw(float yawDeg) = 0;
     Q_INVOKABLE virtual void setRoll(float rollDeg) = 0;
     Q_INVOKABLE virtual void setPitchYaw(float pitchDeg, float yawDeg);
+    /// Continuous slew in deg/s until a zero rate is sent; no-op for payloads without direct gimbal control
+    Q_INVOKABLE virtual void setGimbalRate(float pitchRateDegS, float yawRateDegS);
+    /// Stops any slew and returns the gimbal to pitch 0 / yaw 0 (forward)
+    Q_INVOKABLE virtual void resetGimbal();
     Q_INVOKABLE virtual void center() = 0;
 
     // --- Camera Interface ---

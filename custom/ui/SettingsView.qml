@@ -2361,6 +2361,7 @@ Item {
                                         border.color: CompanyTheme.borderCard
                                         border.width: 1
                                         TextInput {
+                                            id: vioInput
                                             anchors.fill: parent
                                             anchors.margins: 8
                                             verticalAlignment: TextInput.AlignVCenter
@@ -2368,12 +2369,15 @@ Item {
                                             font.pointSize: CompanyTheme.fontBody
                                             font.family: CompanyTheme.fontMono
                                             selectByMouse: true
-                                            text: {
+                                            text: vioInput.storedValue()
+
+                                            function storedValue() {
                                                 if (!root._gremsyVio) return ""
                                                 if (vioField.modelData.key === "host") return root._gremsyVio.vioHostOverride
                                                 if (vioField.modelData.key === "port") return String(root._gremsyVio.vioPort)
                                                 return String(root._gremsyVio.vioLocalPort)
                                             }
+
                                             onEditingFinished: {
                                                 if (!root._gremsyVio) return
                                                 if (vioField.modelData.key === "host") {
@@ -2383,10 +2387,49 @@ Item {
                                                 } else {
                                                     root._gremsyVio.vioLocalPort = parseInt(text)
                                                 }
+                                                // Typing breaks the text binding; show what was actually stored (e.g. URL -> IP)
+                                                if (vioField.modelData.key !== "host" || root._gremsyVio.vioHostError === "") {
+                                                    text = vioInput.storedValue()
+                                                }
+                                            }
+
+                                            Connections {
+                                                target: root._gremsyVio
+                                                function onLinkSettingsChanged() {
+                                                    if (!vioInput.activeFocus) {
+                                                        vioInput.text = vioInput.storedValue()
+                                                    }
+                                                }
                                             }
                                         }
                                     }
                                 }
+                            }
+                        }
+
+                        RowLayout {
+                            visible: root._vioUi && root._gremsyVio !== null
+                                     && (root._gremsyVio.vioHostOverride !== "" || root._gremsyVio.vioHostError !== "")
+                            Layout.fillWidth: true
+                            spacing: CompanyTheme.spacingMd
+
+                            Text {
+                                Layout.fillWidth: true
+                                visible: root._gremsyVio !== null && root._gremsyVio.vioHostError !== ""
+                                text: root._gremsyVio ? root._gremsyVio.vioHostError : ""
+                                color: CompanyTheme.danger
+                                font.pointSize: CompanyTheme.fontSmall
+                                font.bold: true
+                                wrapMode: Text.WordWrap
+                            }
+                            Item {
+                                Layout.fillWidth: true
+                                visible: root._gremsyVio === null || root._gremsyVio.vioHostError === ""
+                            }
+                            CompanyButton {
+                                text: qsTr("USE RTSP HOST")
+                                isOutline: true
+                                onClicked: root._gremsyVio.vioHost = ""
                             }
                         }
 

@@ -16,6 +16,7 @@ Rectangle {
     signal navigateToWorkspace(int tabIndex, string subView)
     signal openSettingsRequested()
     signal openCommLinksRequested()
+    signal connectVehicleRequested()
     signal openPreFlightChecklistRequested()
 
     readonly property var _activeVehicle: QGroundControl.multiVehicleManager.activeVehicle
@@ -243,17 +244,7 @@ Rectangle {
                             if (root._hasVehicle) {
                                 connMenuPopup.open()
                             } else {
-                                // 1-Touch direct connect: trigger active link retries and open network settings
-                                var configs = QGroundControl.linkManager ? QGroundControl.linkManager.linkConfigurations : null
-                                if (configs) {
-                                    for (var i = 0; i < configs.count; i++) {
-                                        var c = configs.get(i)
-                                        if (c && !c.linkActive && (c.autoConnect || c.linkType === 1)) {
-                                            QGroundControl.linkManager.createConnectedLink(c)
-                                        }
-                                    }
-                                }
-                                root.openCommLinksRequested()
+                                root.connectVehicleRequested()
                             }
                         }
                     }
@@ -1330,17 +1321,7 @@ Rectangle {
                         if (root._hasVehicle) {
                             root.openPreFlightChecklistRequested()
                         } else {
-                            // Connect button functionality: directly launch communication links to connect
-                            var configs = QGroundControl.linkManager ? QGroundControl.linkManager.linkConfigurations : null
-                            if (configs) {
-                                for (var i = 0; i < configs.count; i++) {
-                                    var c = configs.get(i)
-                                    if (c && !c.linkActive && (c.autoConnect || c.linkType === 1)) {
-                                        QGroundControl.linkManager.createConnectedLink(c)
-                                    }
-                                }
-                            }
-                            root.openCommLinksRequested()
+                            root.connectVehicleRequested()
                         }
                     }
                 }
