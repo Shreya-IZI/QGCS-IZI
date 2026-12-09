@@ -159,6 +159,7 @@ private:
     static constexpr const char *_kFileMux[FILE_FORMAT_MAX + 1] = {
         "matroskamux",
         "qtmux",
-        "mp4mux"
+        "mp4mux",
+        "avimux"
     };
 };

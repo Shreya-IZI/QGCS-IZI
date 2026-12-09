@@ -37,7 +37,8 @@ QGC_LOGGING_CATEGORY(VideoManagerLog, "Video.VideoManager")
 static constexpr const char *kFileExtension[VideoReceiver::FILE_FORMAT_MAX + 1] = {
     "mkv",
     "mov",
-    "mp4"
+    "mp4",
+    "avi"
 };
 
 Q_APPLICATION_STATIC(VideoManager, _videoManagerInstance);

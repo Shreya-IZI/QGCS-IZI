@@ -53,7 +53,8 @@ public:
         FILE_FORMAT_MKV = FILE_FORMAT_MIN,
         FILE_FORMAT_MOV,
         FILE_FORMAT_MP4,
-        FILE_FORMAT_MAX = FILE_FORMAT_MP4
+        FILE_FORMAT_AVI,
+        FILE_FORMAT_MAX = FILE_FORMAT_AVI
     };
     Q_ENUM(FILE_FORMAT)
     static bool isValidFileFormat(FILE_FORMAT format) { return ((format >= FILE_FORMAT_MIN) && (format <= FILE_FORMAT_MAX)); }

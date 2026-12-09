@@ -5499,7 +5499,7 @@ Item {
     QGCFileDialog {
         id: mapImportDialog
         folder: QGroundControl.settingsManager.appSettings.missionSavePath
-        nameFilters: [ qsTr("Map Tile Sets (*.qct *.zip *.tar.gz *.tgz *.db)") ]
+        nameFilters: [ qsTr("Map Tile & Raster Sets (*.qct *.zip *.tar.gz *.tgz *.db *.tif *.tiff *.gif)"), qsTr("GeoTIFF / Raster Maps (*.tif *.tiff *.gif)") ]
         title: qsTr("Select Offline Map Package")
 
         onAcceptedForLoad: (file) => {

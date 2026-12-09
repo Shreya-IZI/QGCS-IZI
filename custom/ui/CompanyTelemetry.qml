@@ -299,6 +299,43 @@ Item {
     readonly property bool   canCapturePhoto:       _activeCamera !== null ? _activeCamera.capturesPhotos : ((typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface) ? CompanyPayloadInterface.capturesPhotos : ((typeof companyPayload !== "undefined" && companyPayload) ? companyPayload.capturesPhotos : QGroundControl.videoManager.decoding))
     readonly property bool   canRecordVideo:        _activeCamera !== null ? _activeCamera.capturesVideo : ((typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface) ? CompanyPayloadInterface.capturesVideo : ((typeof companyPayload !== "undefined" && companyPayload) ? companyPayload.capturesVideo : QGroundControl.videoManager.decoding))
 
+    // Focal Length, f-number & Magnetometer Telemetry for Video HUD
+    readonly property real   focalLengthMm:         (typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface && CompanyPayloadInterface.focalLength > 0.1) ? CompanyPayloadInterface.focalLength : (!isNaN(zoomLevel) ? (4.8 * zoomLevel) : 4.8)
+    readonly property string focalLengthStr:        focalLengthMm.toFixed(1) + " mm"
+    readonly property string fNumberStr:            "f/2.8"
+    readonly property bool   hasMag:                (typeof CompanyCsvLogger !== "undefined" && CompanyCsvLogger) ? CompanyCsvLogger.hasMag : false
+    readonly property real   magX:                  (typeof CompanyCsvLogger !== "undefined" && CompanyCsvLogger) ? CompanyCsvLogger.lastMagX : 0.0
+    readonly property real   magY:                  (typeof CompanyCsvLogger !== "undefined" && CompanyCsvLogger) ? CompanyCsvLogger.lastMagY : 0.0
+    readonly property real   magZ:                  (typeof CompanyCsvLogger !== "undefined" && CompanyCsvLogger) ? CompanyCsvLogger.lastMagZ : 0.0
+    readonly property string magStr:                hasMag ? (magX.toFixed(0) + ", " + magY.toFixed(0) + ", " + magZ.toFixed(0) + " mG") : "N/A"
+
+    // ========================================================================
+    // 10C. High Wind Failsafe & Auto-RTL Monitoring
+    // ========================================================================
+    readonly property real   windSpeedMs:           (hasVehicle && activeVehicle.wind && activeVehicle.wind.speed && !isNaN(activeVehicle.wind.speed.rawValue)) ? activeVehicle.wind.speed.rawValue : NaN
+    readonly property bool   hasWindData:           !isNaN(windSpeedMs) && windSpeedMs >= 0.0
+    readonly property string windSpeedStr:          hasWindData ? (windSpeedMs.toFixed(1) + " m/s") : "0.0 m/s"
+    property real            highWindThresholdMs:   15.0
+    property bool            highWindAutoRtlEnabled: true
+    property bool            _highWindRtlTriggered: false
+    readonly property bool   isHighWind:            hasWindData && windSpeedMs >= highWindThresholdMs
+
+    onIsHighWindChanged: {
+        if (isHighWind) {
+            if (highWindAutoRtlEnabled && hasVehicle && isAirborne && !_highWindRtlTriggered) {
+                _highWindRtlTriggered = true
+                addCustomMessage(qsTr("HIGH WIND FAILSAFE (%1 >= %2 m/s) — Triggering Auto-RTL").arg(windSpeedMs.toFixed(1)).arg(highWindThresholdMs.toFixed(0)), "ERROR")
+                if (activeVehicle) {
+                    activeVehicle.guidedModeRTL(false)
+                }
+            } else {
+                addCustomMessage(qsTr("High wind warning: %1 (threshold %2 m/s)").arg(windSpeedStr).arg(highWindThresholdMs.toFixed(0)), "WARNING")
+            }
+        } else {
+            _highWindRtlTriggered = false
+        }
+    }
+
     // ========================================================================
     // 10B. Laser Rangefinder (LRF) Telemetry
     // ========================================================================

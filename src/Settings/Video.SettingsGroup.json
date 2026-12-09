@@ -87,8 +87,8 @@
             "shortDesc": "File format for saved video recordings.",
             "longDesc": "Video recording file format.",
             "type": "uint32",
-            "enumStrings": "mp4,mov,mkv",
-            "enumValues": "2,1,0",
+            "enumStrings": "mp4,avi,mov,mkv",
+            "enumValues": "2,3,1,0",
             "default": 2,
             "label": "Record File Format",
             "keywords": "record,recording format,mp4,mkv"

@@ -1477,6 +1477,28 @@ Item {
                     }
                 }
 
+                // Row 4B: Optics (Focal Length, f-number) & Magnetometer
+                RowLayout {
+                    spacing: 10
+                    Text {
+                        text: "FOCAL: " + CompanyTelemetry.focalLengthStr + " • " + CompanyTelemetry.fNumberStr
+                        color: CompanyTheme.textSecondary
+                        font.pointSize: 7.5
+                        font.family: "Monospace"
+                    }
+                    Text {
+                        text: "|"
+                        color: CompanyTheme.borderCard
+                        font.pointSize: 7.5
+                    }
+                    Text {
+                        text: "MAG: " + CompanyTelemetry.magStr
+                        color: CompanyTelemetry.hasMag ? CompanyTheme.textPrimary : CompanyTheme.textMuted
+                        font.pointSize: 7.5
+                        font.family: "Monospace"
+                    }
+                }
+
                 // Row 5: Laser Rangefinder (LRF) & Payload Status
                 RowLayout {
                     spacing: 10
