@@ -143,7 +143,7 @@ Item {
                                 var net = (typeof CompanyNetworkSettings !== "undefined" && CompanyNetworkSettings) ? CompanyNetworkSettings : null
                                 if (net) net.selectedCameraFeed = "EO"
                                 if (vs) {
-                                    vs.rtspUrl.rawValue = (net ? net.eoVideoUrl : "rtsp://192.168.144.108:554/stream=0")
+                                    vs.rtspUrl.rawValue = (net ? net.eoVideoUrl : "rtsp://192.168.144.240:554/stream=0")
                                     if (vs.streamEnabled && vs.streamEnabled.rawValue) {
                                         QGroundControl.videoManager.stopVideo()
                                         QGroundControl.videoManager.startVideo()
@@ -174,7 +174,7 @@ Item {
                                 var net = (typeof CompanyNetworkSettings !== "undefined" && CompanyNetworkSettings) ? CompanyNetworkSettings : null
                                 if (net) net.selectedCameraFeed = "IR"
                                 if (vs) {
-                                    vs.rtspUrl.rawValue = (net ? net.irVideoUrl : "rtsp://192.168.144.108:555/stream=2")
+                                    vs.rtspUrl.rawValue = (net ? net.irVideoUrl : "rtsp://192.168.144.240:554/stream=1")
                                     if (vs.streamEnabled && vs.streamEnabled.rawValue) {
                                         QGroundControl.videoManager.stopVideo()
                                         QGroundControl.videoManager.startVideo()
