@@ -4450,7 +4450,17 @@ Item {
                     }
                 }
 
+                function syncTransmitterModeFromSettings() {
+                    if (_activeJoystick && _activeJoystick.settings && _activeJoystick.settings.transmitterMode) {
+                        var m = _activeJoystick.settings.transmitterMode.rawValue
+                        if (m >= 1 && m <= 4) {
+                            selectedTransmitterMode = m
+                        }
+                    }
+                }
+
                 Component.onCompleted: {
+                    syncTransmitterModeFromSettings()
                     if (root.visible && root.activeSubTab === "JOYSTICK") startPolling()
                 }
 
@@ -4469,10 +4479,19 @@ Item {
                     }
                     function onVisibleChanged() {
                         if (root.visible && root.activeSubTab === "JOYSTICK") {
+                            joystickSubTabCol.syncTransmitterModeFromSettings()
                             joystickSubTabCol.startPolling()
                         } else {
                             joystickSubTabCol.stopPolling()
                         }
+                    }
+                }
+
+                Connections {
+                    target: (joystickSubTabCol._activeJoystick && joystickSubTabCol._activeJoystick.settings) ? joystickSubTabCol._activeJoystick.settings.transmitterMode : null
+                    ignoreUnknownSignals: true
+                    function onRawValueChanged() {
+                        joystickSubTabCol.syncTransmitterModeFromSettings()
                     }
                 }
 
@@ -5190,6 +5209,9 @@ Item {
                                             joystickSubTabCol.selectedTransmitterMode = modelData
                                             if (joystickSubTabCol._activeJoystick && joystickSubTabCol._activeJoystick.settings && joystickSubTabCol._activeJoystick.settings.transmitterMode) {
                                                 joystickSubTabCol._activeJoystick.settings.transmitterMode.rawValue = modelData
+                                                if (joystickSubTabCol._activeJoystick.saveAllSettings) {
+                                                    joystickSubTabCol._activeJoystick.saveAllSettings()
+                                                }
                                                 joystickSubTabCol.modeSaveStatus = qsTr("Saved Mode %1").arg(modelData)
                                             }
                                         }
@@ -5447,6 +5469,9 @@ Item {
                                         }
                                         if (joyAssignActionCombo.currentText !== "" && joyAssignActionCombo.currentText !== "No Action") {
                                             joystickSubTabCol._activeJoystick.setButtonAction(joyAssignBtnCombo.currentIndex, joyAssignActionCombo.currentText)
+                                        }
+                                        if (joystickSubTabCol._activeJoystick.saveAllSettings) {
+                                            joystickSubTabCol._activeJoystick.saveAllSettings()
                                         }
                                         joystickSubTabCol.modeSaveStatus = qsTr("All joystick modes, settings & button mappings saved")
                                     }

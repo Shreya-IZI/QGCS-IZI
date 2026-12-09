@@ -125,7 +125,7 @@ Item {
     readonly property var _netSettings: (typeof CompanyNetworkSettings !== "undefined" && CompanyNetworkSettings) ? CompanyNetworkSettings : (typeof companyNetworkSettings !== "undefined" ? companyNetworkSettings : null)
 
     readonly property bool _isRgbActive: QGroundControl.videoManager.decoding
-    readonly property bool _isThermalActive: QGroundControl.videoManager.hasThermal && QGroundControl.videoManager.decoding
+    readonly property bool _isThermalActive: QGroundControl.videoManager.hasThermal || QGroundControl.videoManager.thermalDecoding
 
     // ------------------------------------------------------------------------
     // Authoritative Millisecond Video Timestamp (Synced to Drone GPS Epoch)
@@ -771,6 +771,66 @@ Item {
                     Item {
                         Layout.preferredHeight: 4
                         visible: root.currentMode !== "PIP"
+                    }
+
+                    // Direct Thermal / IR Stream URL Input & Connect
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        visible: root.currentMode !== "PIP"
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            height: 28
+                            radius: CompanyTheme.radiusSm
+                            color: CompanyTheme.bgInput
+                            border.color: thermalUrlInput.activeFocus ? CompanyTheme.primary : CompanyTheme.borderCard
+                            border.width: 1
+
+                            TextInput {
+                                id: thermalUrlInput
+                                anchors.fill: parent
+                                anchors.margins: 6
+                                verticalAlignment: TextInput.AlignVCenter
+                                color: CompanyTheme.textPrimary
+                                font.family: CompanyTheme.fontMono
+                                font.pointSize: CompanyTheme.fontTiny
+                                selectByMouse: true
+                                text: root._netSettings ? root._netSettings.thermalVideoUrl : "rtsp://192.168.144.240:554/stream=1"
+                            }
+                        }
+
+                        Rectangle {
+                            height: 28
+                            implicitWidth: connectThermalTxt.implicitWidth + 16
+                            radius: CompanyTheme.radiusSm
+                            color: connectThermalMouse.containsMouse ? CompanyTheme.primaryHover : CompanyTheme.primary
+
+                            Text {
+                                id: connectThermalTxt
+                                anchors.centerIn: parent
+                                text: qsTr("CONNECT IR")
+                                color: CompanyTheme.textLight
+                                font.bold: true
+                                font.pointSize: CompanyTheme.fontTiny
+                            }
+
+                            MouseArea {
+                                id: connectThermalMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    var url = thermalUrlInput.text.trim()
+                                    if (url === "") return
+                                    if (root._netSettings) {
+                                        root._netSettings.thermalVideoUrl = url
+                                    }
+                                    QGroundControl.videoManager.thermalVideoUrl = url
+                                    QGroundControl.videoManager.startVideo()
+                                }
+                            }
+                        }
                     }
 
                     RowLayout {

@@ -2209,6 +2209,89 @@ Rectangle {
                 }
             }
 
+            // Custom Operator Message / Warning Input Bar
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    height: 28
+                    radius: CompanyTheme.radiusSm
+                    color: CompanyTheme.bgInput
+                    border.color: customMsgInput.activeFocus ? CompanyTheme.primary : CompanyTheme.borderCard
+                    border.width: 1
+
+                    TextInput {
+                        id: customMsgInput
+                        anchors.fill: parent
+                        anchors.margins: 6
+                        verticalAlignment: TextInput.AlignVCenter
+                        color: CompanyTheme.textPrimary
+                        font.pointSize: CompanyTheme.fontTiny
+                        selectByMouse: true
+                        onAccepted: {
+                            if (text.trim() !== "") {
+                                CompanyTelemetry.addCustomMessage(text.trim(), customMsgSevCombo.currentText)
+                                text = ""
+                            }
+                        }
+
+                        Text {
+                            anchors.fill: parent
+                            verticalAlignment: Text.AlignVCenter
+                            text: qsTr("Add custom message or warning...")
+                            color: CompanyTheme.textMuted
+                            font.pointSize: CompanyTheme.fontTiny
+                            visible: customMsgInput.text === "" && !customMsgInput.activeFocus
+                        }
+                    }
+                }
+
+                ComboBox {
+                    id: customMsgSevCombo
+                    Layout.preferredWidth: 86
+                    Layout.preferredHeight: 28
+                    model: ["INFO", "WARNING", "ERROR"]
+                    currentIndex: 1
+                    contentItem: Text {
+                        leftPadding: 6
+                        text: customMsgSevCombo.displayText
+                        color: CompanyTheme.textPrimary
+                        font.pointSize: 8
+                        font.bold: true
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    background: Rectangle {
+                        radius: CompanyTheme.radiusSm
+                        color: CompanyTheme.bgCard
+                        border.color: CompanyTheme.borderCard
+                        border.width: 1
+                    }
+                }
+
+                Button {
+                    text: qsTr("SEND")
+                    Layout.preferredHeight: 28
+                    contentItem: Text {
+                        text: parent.text
+                        color: CompanyTheme.textLight
+                        font.pointSize: 8
+                        font.bold: true
+                    }
+                    background: Rectangle {
+                        radius: CompanyTheme.radiusSm
+                        color: parent.hovered ? CompanyTheme.primaryHover : CompanyTheme.primary
+                    }
+                    onClicked: {
+                        if (customMsgInput.text.trim() !== "") {
+                            CompanyTelemetry.addCustomMessage(customMsgInput.text.trim(), customMsgSevCombo.currentText)
+                            customMsgInput.text = ""
+                        }
+                    }
+                }
+            }
+
             // Messages ListView
             ListView {
                 id: msgListView
@@ -2316,6 +2399,14 @@ Rectangle {
 
         Behavior on opacity {
             NumberAnimation { duration: 180 }
+        }
+
+        Connections {
+            target: CompanyTelemetry
+            function onCustomMessageAdded(text, severity) {
+                toastBanner.visible = true
+                toastTimer.restart()
+            }
         }
 
         RowLayout {

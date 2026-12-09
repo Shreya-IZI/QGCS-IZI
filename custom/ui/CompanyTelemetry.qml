@@ -458,12 +458,60 @@ Item {
     property int errorCount: 0
     property var messageHistory: []
 
+    signal customMessageAdded(string text, string severity)
+
+    function addCustomMessage(text, severity) {
+        var clean = String(text || "").trim()
+        if (clean.length === 0) return
+        var sev = severity ? String(severity).toUpperCase() : "INFO"
+        if (sev !== "ERROR" && sev !== "WARNING" && sev !== "INFO") sev = "INFO"
+
+        latestWarningText = clean
+        latestWarningSeverity = sev
+        if (sev === "ERROR") {
+            errorCount++
+        } else if (sev === "WARNING") {
+            warningCount++
+        }
+
+        var list = messageHistory.slice(0, 49)
+        list.unshift({
+            text: clean,
+            timestamp: Qt.formatDateTime(new Date(), "hh:mm:ss"),
+            severity: sev
+        })
+        messageHistory = list
+        customMessageAdded(clean, sev)
+    }
+
     function resetMessages() {
         if (hasVehicle && activeVehicle.resetAllMessages) {
             activeVehicle.resetAllMessages()
         }
         warningCount = 0
         errorCount = 0
+        messageHistory = []
+        latestWarningText = ""
+    }
+
+    onActiveVehicleChanged: {
+        if (activeVehicle && activeVehicle.formattedMessages && activeVehicle.formattedMessages !== "" && messageHistory.length === 0) {
+            var lines = activeVehicle.formattedMessages.replace(/<[^>]*>/g, "\n").split("\n")
+            var seeded = []
+            for (var i = lines.length - 1; i >= 0 && seeded.length < 50; i--) {
+                var ln = lines[i].trim()
+                if (ln.length > 0) {
+                    seeded.push({
+                        text: ln,
+                        timestamp: Qt.formatDateTime(new Date(), "hh:mm:ss"),
+                        severity: "INFO"
+                    })
+                }
+            }
+            if (seeded.length > 0) {
+                messageHistory = seeded
+            }
+        }
     }
 
     Connections {
@@ -472,26 +520,13 @@ Item {
         function onNewFormattedMessage(formattedMessage) {
             var plain = formattedMessage.replace(/<[^>]*>/g, "").trim()
             if (plain.length > 0) {
-                root.latestWarningText = plain
-                var isErr = root.activeVehicle ? root.activeVehicle.messageTypeError : false
-                var isWarn = root.activeVehicle ? root.activeVehicle.messageTypeWarning : false
-                if (isErr) {
-                    root.latestWarningSeverity = "ERROR"
-                    root.errorCount++
-                } else if (isWarn) {
-                    root.latestWarningSeverity = "WARNING"
-                    root.warningCount++
-                } else {
-                    root.latestWarningSeverity = "INFO"
+                var sev = "INFO"
+                if (root.activeVehicle && root.activeVehicle.messageTypeError) {
+                    sev = "ERROR"
+                } else if (root.activeVehicle && root.activeVehicle.messageTypeWarning) {
+                    sev = "WARNING"
                 }
-
-                var list = root.messageHistory.slice(0, 49)
-                list.unshift({
-                    text: plain,
-                    timestamp: Qt.formatDateTime(new Date(), "hh:mm:ss"),
-                    severity: root.latestWarningSeverity
-                })
-                root.messageHistory = list
+                root.addCustomMessage(plain, sev)
             }
         }
     }

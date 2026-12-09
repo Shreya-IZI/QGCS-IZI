@@ -465,7 +465,7 @@ bool VideoManager::hasThermal() const
             continue;
         }
         QGCVideoStreamInfo *pInfo = receiver->videoStreamInfo();
-        if ((pInfo && pInfo->isThermal()) || (!_thermalVideoUrl.isEmpty() && receiver->decoding())) {
+        if ((pInfo && pInfo->isThermal()) || (!_thermalVideoUrl.isEmpty() && _thermalDecoding)) {
             return true;
         }
     }
@@ -484,7 +484,7 @@ void VideoManager::setThermalVideoUrl(const QString &url)
 
 bool VideoManager::hasVideo() const
 {
-    return (_videoSettings->streamEnabled()->rawValue().toBool() && _videoSettings->streamConfigured());
+    return (_videoSettings->streamEnabled()->rawValue().toBool() && (_videoSettings->streamConfigured() || !_thermalVideoUrl.isEmpty()));
 }
 
 bool VideoManager::isUvc() const
@@ -938,6 +938,10 @@ void VideoManager::_initVideoReceiver(VideoReceiver *receiver, QQuickWindow *win
         qCDebug(VideoManagerLog) << "Video" << receiver->name() << "decoding changed, active:" << (active ? "yes" : "no");
         if (!receiver->isThermal()) {
             _decoding = active;
+            emit decodingChanged();
+        } else {
+            _thermalDecoding = active;
+            emit thermalDecodingChanged();
             emit decodingChanged();
         }
     });
