@@ -323,6 +323,15 @@ Item {
     }
 
     onCurrentSubViewChanged: {
+        if (primaryCameraView._vioUi) {
+            // VIO: the camera switches the view; the CameraView layout stays single full-screen
+            if (root.currentSubView === "EO_CAM" || root.currentSubView === "RGB_CAM") {
+                primaryCameraView.selectVioView("EO")
+            } else if (root.currentSubView === "IR_CAM" || root.currentSubView === "THERMAL_CAM") {
+                primaryCameraView.selectVioView("IR")
+            }
+            return
+        }
         if (root.currentSubView === "EO_CAM" || root.currentSubView === "RGB_CAM") {
             primaryCameraView.currentMode = "EO_CAMERA"
         } else if (root.currentSubView === "IR_CAM") {
@@ -415,13 +424,22 @@ Item {
     // ------------------------------------------------------------------------
     // 2b. Tactical Attitude Horizon HUD Overlay (Collapsible Avionics Widget)
     // ------------------------------------------------------------------------
+    // Starts under the view switcher; the operator can drag it anywhere on screen (position is not persisted)
     AttitudeHorizonHUD {
         id: attitudeHudOverlay
-        anchors.top: viewSwitcherPill.bottom
-        anchors.left: parent.left
-        anchors.margins: CompanyTheme.spacingMd
+        x: CompanyTheme.spacingMd
+        y: viewSwitcherPill.y + viewSwitcherPill.height + CompanyTheme.spacingMd
         z: 20
         visible: root.currentSubView === "MAP"
+
+        DragHandler {
+            target: attitudeHudOverlay
+            cursorShape: Qt.ClosedHandCursor
+            xAxis.minimum: 0
+            xAxis.maximum: root.width - attitudeHudOverlay.width
+            yAxis.minimum: 0
+            yAxis.maximum: root.height - attitudeHudOverlay.height
+        }
     }
 
     // ------------------------------------------------------------------------
@@ -432,8 +450,12 @@ Item {
         anchors.top: parent.top
         anchors.right: parent.right
         anchors.margins: CompanyTheme.spacingMd
+        // Clears TacticalMapView's top-right map-type selector (28 px tall)
+        anchors.topMargin: CompanyTheme.spacingMd + 28 + CompanyTheme.spacingSm
         z: 20
         visible: root.currentSubView === "MAP"
+        sourceVideoSink: primaryCameraView.rgbVideoSink
+        mirrorActive: root.currentSubView === "MAP" && root.visible
         onSwapRequested: (targetSubView) => {
             root.currentSubView = (targetSubView && targetSubView !== "") ? targetSubView : "EO_CAM"
         }

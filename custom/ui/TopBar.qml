@@ -28,6 +28,7 @@ Rectangle {
     signal openJoystickSettingsRequested()
     signal openCommLinksRequested()
     signal homeRequested()
+    signal connectVehicleRequested()
 
     // Bottom border separator line
     Rectangle {
@@ -1525,6 +1526,21 @@ Rectangle {
             // Connection Action Button
             Button {
                 id: connectBtn
+                property string _feedback: ""
+
+                function _showFeedback(text) {
+                    connectBtn._feedback = text
+                    connectFeedbackTimer.restart()
+                }
+
+                Timer {
+                    id: connectFeedbackTimer
+                    interval: 5000
+                }
+
+                ToolTip.visible: connectFeedbackTimer.running
+                ToolTip.text: connectBtn._feedback
+
                 Layout.preferredHeight: 28
                 implicitHeight: 28
                 implicitWidth: connRow.implicitWidth + 24
@@ -1580,13 +1596,9 @@ Rectangle {
                                 }
                             }
                         }
-                    } else if (QGroundControl.linkManager && QGroundControl.linkManager.linkConfigurations) {
-                        for (var j = 0; j < QGroundControl.linkManager.linkConfigurations.count; j++) {
-                            var config = QGroundControl.linkManager.linkConfigurations.get(j)
-                            if (config && !config.linkActive) {
-                                QGroundControl.linkManager.createConnectedLink(config)
-                            }
-                        }
+                        connectBtn._showFeedback(qsTr("Vehicle disconnected"))
+                    } else {
+                        root.connectVehicleRequested()
                     }
                 }
             }

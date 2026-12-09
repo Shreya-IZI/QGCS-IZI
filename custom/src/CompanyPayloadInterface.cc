@@ -51,10 +51,37 @@ void CompanyPayloadInterface::setPitchYaw(float pitchDeg, float yawDeg)
     setYaw(yawDeg);
 }
 
+void CompanyPayloadInterface::setGimbalRate(float pitchRateDegS, float yawRateDegS)
+{
+    Q_UNUSED(pitchRateDegS);
+    Q_UNUSED(yawRateDegS);
+}
+
+void CompanyPayloadInterface::resetGimbal()
+{
+    center();
+}
+
 void CompanyPayloadInterface::stepZoom(int direction)
 {
     const float step = (direction > 0) ? 1.0f : -1.0f;
     setZoom(zoom() + step);
+}
+
+void CompanyPayloadInterface::setCameraView(const QString &view)
+{
+    if (_cameraView != view) {
+        _cameraView = view;
+        emit cameraViewChanged();
+    }
+}
+
+void CompanyPayloadInterface::setCameraRecordSource(const QString &source)
+{
+    if (_cameraRecordSource != source) {
+        _cameraRecordSource = source;
+        emit cameraRecordSourceChanged();
+    }
 }
 
 void CompanyPayloadInterface::toggleRecording()

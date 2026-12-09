@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 // qmllint disable unqualified
 
+import QtCore
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -79,6 +80,19 @@ Item {
     readonly property var _videoSettings:       QGroundControl.settingsManager ? QGroundControl.settingsManager.videoSettings : null
     readonly property var _appSettings:         QGroundControl.settingsManager ? QGroundControl.settingsManager.appSettings : null
     readonly property var _netSettings:         (typeof CompanyNetworkSettings !== "undefined" && CompanyNetworkSettings) ? CompanyNetworkSettings : (typeof companyNetworkSettings !== "undefined" ? companyNetworkSettings : null)
+    // Chandipur build exposes iziVioCameraUi (true when the Gremsy VIO adapter is active); Tethered leaves it undefined
+    readonly property bool _isChandipurBuild:   typeof iziVioCameraUi !== "undefined"
+    readonly property bool _vioUi:              _isChandipurBuild && iziVioCameraUi === true
+    readonly property var _gremsyVio:           (typeof gremsyVio !== "undefined" && gremsyVio) ? gremsyVio : null
+    readonly property var _payload:             (typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface) ? CompanyPayloadInterface : (typeof companyPayload !== "undefined" ? companyPayload : null)
+
+    // Read by CustomPlugin at startup (GremsyVioPayloadAdapter::enabledInSettings)
+    Settings {
+        id: vioAdapterSettings
+        category: "Company_GremsyVio"
+        property bool enabled: true
+    }
+
     readonly property var _dataOutput:          (typeof CompanyDataOutput !== "undefined" && CompanyDataOutput) ? CompanyDataOutput : (typeof companyDataOutput !== "undefined" ? companyDataOutput : null)
 
     Rectangle {
@@ -1036,6 +1050,29 @@ Item {
                     implicitHeight: commLinksCardCol.implicitHeight + CompanyTheme.spacingLg * 2
 
                     property string statusMessage: ""
+                    property var _pendingLink: null
+
+                    // Links open asynchronously, so the outcome is read shortly after the request
+                    function reportLinkResult(link) {
+                        commLinksCard._pendingLink = link
+                        commLinksCard.statusMessage = qsTr("Connecting %1...").arg(link.name)
+                        linkResultTimer.restart()
+                    }
+
+                    Timer {
+                        id: linkResultTimer
+                        interval: 1500
+                        onTriggered: {
+                            var link = commLinksCard._pendingLink
+                            if (!link) {
+                                return
+                            }
+                            commLinksCard.statusMessage = link.linkActive
+                                    ? qsTr("Connected %1").arg(link.name)
+                                    : qsTr("Could not open %1 (check port / IP)").arg(link.name)
+                            commLinksCard._pendingLink = null
+                        }
+                    }
                     property bool showAddCustomForm: false
 
                     ColumnLayout {
@@ -1116,8 +1153,9 @@ Item {
                                         } else {
                                             var cfg = QGroundControl.linkManager.createConfiguration(LinkConfiguration.TypeUdp, "Standard MAVLink (UDP 14550)")
                                             if (cfg) {
-                                                cfg.localPort = 14550
+                                                // autoConnect first: UDPConfiguration::setAutoConnect resets localPort to the auto-connect port
                                                 cfg.autoConnect = true
+                                                cfg.localPort = 14550
                                                 cfg.dynamic = false
                                                 QGroundControl.linkManager.endCreateConfiguration(cfg)
                                                 QGroundControl.linkManager.createConnectedLink(cfg)
@@ -1221,6 +1259,7 @@ Item {
 
                                 CompanyButton {
                                     text: qsTr("+ Gremsy G1 (UDP 14565)")
+                                    visible: !root._vioUi
                                     isOutline: true
                                     onClicked: {
                                         var configs = QGroundControl.linkManager.linkConfigurations
@@ -1238,8 +1277,9 @@ Item {
                                         } else {
                                             var cfg = QGroundControl.linkManager.createConfiguration(LinkConfiguration.TypeUdp, "Gremsy VIO G1 (UDP 14565)")
                                             if (cfg) {
-                                                cfg.localPort = 14565
+                                                // autoConnect first: UDPConfiguration::setAutoConnect resets localPort to the auto-connect port
                                                 cfg.autoConnect = true
+                                                cfg.localPort = 14565
                                                 cfg.dynamic = false
                                                 QGroundControl.linkManager.endCreateConfiguration(cfg)
                                                 QGroundControl.linkManager.createConnectedLink(cfg)
@@ -1440,7 +1480,7 @@ Item {
                                                     commLinksCard.statusMessage = qsTr("Disconnected %1").arg(linkCardItem.linkObj.name)
                                                 } else {
                                                     QGroundControl.linkManager.createConnectedLink(linkCardItem.linkObj)
-                                                    commLinksCard.statusMessage = qsTr("Connecting %1...").arg(linkCardItem.linkObj.name)
+                                                    commLinksCard.reportLinkResult(linkCardItem.linkObj)
                                                 }
                                             }
                                         }
@@ -1453,8 +1493,11 @@ Item {
                                             onClicked: {
                                                 if (!linkCardItem.linkObj) return
                                                 var n = linkCardItem.linkObj.name
+                                                var countBefore = QGroundControl.linkManager.linkConfigurations.count
                                                 QGroundControl.linkManager.removeConfiguration(linkCardItem.linkObj)
-                                                commLinksCard.statusMessage = qsTr("Removed configuration: %1").arg(n)
+                                                commLinksCard.statusMessage = (QGroundControl.linkManager.linkConfigurations.count < countBefore)
+                                                        ? qsTr("Removed configuration: %1").arg(n)
+                                                        : qsTr("Could not remove %1").arg(n)
                                             }
                                         }
                                     }
@@ -2167,9 +2210,278 @@ Item {
                 }
 
                 // ------------------------------------------------------------
+                // 3a. GREMSY VIO G1 CAMERA (Chandipur build only)
+                // ------------------------------------------------------------
+                Rectangle {
+                    visible: root._isChandipurBuild
+                    Layout.fillWidth: true
+                    radius: CompanyTheme.radiusMd
+                    color: CompanyTheme.bgCard
+                    border.color: CompanyTheme.borderCard
+                    border.width: 1
+                    implicitHeight: vioCardCol.implicitHeight + CompanyTheme.spacingLg * 2
+
+                    ColumnLayout {
+                        id: vioCardCol
+                        anchors.fill: parent
+                        anchors.margins: CompanyTheme.spacingLg
+                        spacing: CompanyTheme.spacingMd
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: CompanyTheme.spacingSm
+                            IconVector { name: "video"; size: 18; color: CompanyTheme.primary }
+                            Text {
+                                text: qsTr("GREMSY VIO G1 CAMERA")
+                                color: CompanyTheme.textPrimary
+                                font.pointSize: CompanyTheme.fontH2
+                                font.bold: true
+                                Layout.fillWidth: true
+                            }
+                            Text {
+                                text: !root._vioUi ? qsTr("SIMULATED PAYLOAD") : (root._payload && root._payload.cameraConnected ? qsTr("CAMERA CONNECTED") : qsTr("NO CAMERA HEARTBEAT"))
+                                color: (root._vioUi && root._payload && root._payload.cameraConnected) ? CompanyTheme.success : CompanyTheme.warning
+                                font.pointSize: CompanyTheme.fontSmall
+                                font.bold: true
+                            }
+                        }
+
+                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: CompanyTheme.borderSubtle }
+
+                        // Payload adapter choice (applied on next start)
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: CompanyTheme.spacingSm
+                            Text {
+                                text: qsTr("Payload source")
+                                color: CompanyTheme.textSecondary
+                                font.pointSize: CompanyTheme.fontSmall
+                                Layout.fillWidth: true
+                            }
+                            Repeater {
+                                model: [
+                                    { value: true,  label: qsTr("VIO G1 CAMERA") },
+                                    { value: false, label: qsTr("SIMULATED") }
+                                ]
+                                delegate: Rectangle {
+                                    id: adapterBtn
+                                    required property var modelData
+                                    readonly property bool isSelected: vioAdapterSettings.enabled === adapterBtn.modelData.value
+                                    implicitWidth: adapterBtnText.implicitWidth + 16
+                                    height: 26
+                                    radius: CompanyTheme.radiusSm
+                                    color: adapterBtn.isSelected ? CompanyTheme.primary : CompanyTheme.bgCardSecondary
+                                    border.color: CompanyTheme.borderCard
+                                    border.width: 1
+                                    Text {
+                                        id: adapterBtnText
+                                        anchors.centerIn: parent
+                                        text: adapterBtn.modelData.label
+                                        color: adapterBtn.isSelected ? "#000000" : CompanyTheme.textSecondary
+                                        font.pointSize: CompanyTheme.fontTiny
+                                        font.bold: true
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: vioAdapterSettings.enabled = adapterBtn.modelData.value
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            visible: vioAdapterSettings.enabled !== root._vioUi
+                            text: qsTr("Restart IZI GCS to apply the payload source change.")
+                            color: CompanyTheme.warning
+                            font.pointSize: CompanyTheme.fontSmall
+                        }
+
+                        GridLayout {
+                            visible: root._vioUi && root._gremsyVio !== null
+                            Layout.fillWidth: true
+                            columns: root._isNarrow ? 1 : 3
+                            columnSpacing: CompanyTheme.spacingMd
+                            rowSpacing: CompanyTheme.spacingSm
+
+                            Repeater {
+                                model: [
+                                    { key: "host",      label: qsTr("Camera IP override (blank = RTSP URL host)") },
+                                    { key: "port",      label: qsTr("Camera MAVLink port (UDP)") },
+                                    { key: "localPort", label: qsTr("GCS local port (UDP)") }
+                                ]
+                                delegate: ColumnLayout {
+                                    id: vioField
+                                    required property var modelData
+                                    spacing: 4
+                                    Layout.fillWidth: true
+                                    Text { text: vioField.modelData.label; color: CompanyTheme.textSecondary; font.pointSize: CompanyTheme.fontSmall }
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        implicitHeight: 34
+                                        radius: CompanyTheme.radiusSm
+                                        color: CompanyTheme.bgInput
+                                        border.color: CompanyTheme.borderCard
+                                        border.width: 1
+                                        TextInput {
+                                            id: vioInput
+                                            anchors.fill: parent
+                                            anchors.margins: 8
+                                            verticalAlignment: TextInput.AlignVCenter
+                                            color: CompanyTheme.textPrimary
+                                            font.pointSize: CompanyTheme.fontBody
+                                            font.family: CompanyTheme.fontMono
+                                            selectByMouse: true
+                                            text: vioInput.storedValue()
+
+                                            function storedValue() {
+                                                if (!root._gremsyVio) return ""
+                                                if (vioField.modelData.key === "host") return root._gremsyVio.vioHostOverride
+                                                if (vioField.modelData.key === "port") return String(root._gremsyVio.vioPort)
+                                                return String(root._gremsyVio.vioLocalPort)
+                                            }
+
+                                            onEditingFinished: {
+                                                if (!root._gremsyVio) return
+                                                if (vioField.modelData.key === "host") {
+                                                    root._gremsyVio.vioHost = text.trim()
+                                                } else if (vioField.modelData.key === "port") {
+                                                    root._gremsyVio.vioPort = parseInt(text)
+                                                } else {
+                                                    root._gremsyVio.vioLocalPort = parseInt(text)
+                                                }
+                                                // Typing breaks the text binding; show what was actually stored (e.g. URL -> IP)
+                                                if (vioField.modelData.key !== "host" || root._gremsyVio.vioHostError === "") {
+                                                    text = vioInput.storedValue()
+                                                }
+                                            }
+
+                                            Connections {
+                                                target: root._gremsyVio
+                                                function onLinkSettingsChanged() {
+                                                    if (!vioInput.activeFocus) {
+                                                        vioInput.text = vioInput.storedValue()
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            visible: root._vioUi && root._gremsyVio !== null
+                                     && (root._gremsyVio.vioHostOverride !== "" || root._gremsyVio.vioHostError !== "")
+                            Layout.fillWidth: true
+                            spacing: CompanyTheme.spacingMd
+
+                            Text {
+                                Layout.fillWidth: true
+                                visible: root._gremsyVio !== null && root._gremsyVio.vioHostError !== ""
+                                text: root._gremsyVio ? root._gremsyVio.vioHostError : ""
+                                color: CompanyTheme.danger
+                                font.pointSize: CompanyTheme.fontSmall
+                                font.bold: true
+                                wrapMode: Text.WordWrap
+                            }
+                            Item {
+                                Layout.fillWidth: true
+                                visible: root._gremsyVio === null || root._gremsyVio.vioHostError === ""
+                            }
+                            CompanyButton {
+                                text: qsTr("USE RTSP HOST")
+                                isOutline: true
+                                onClicked: root._gremsyVio.vioHost = ""
+                            }
+                        }
+
+                        Text {
+                            visible: root._vioUi && root._gremsyVio !== null
+                            Layout.fillWidth: true
+                            text: root._gremsyVio
+                                  ? qsTr("Video: %1   |   Camera control: %2:%3").arg(root._gremsyVio.videoUrl).arg(root._gremsyVio.vioHost).arg(root._gremsyVio.vioPort)
+                                  : ""
+                            color: CompanyTheme.textSecondary
+                            font.pointSize: CompanyTheme.fontSmall
+                            font.family: CompanyTheme.fontMono
+                            elide: Text.ElideRight
+                        }
+
+                        // Which sensor the camera writes to its SD card
+                        RowLayout {
+                            visible: root._vioUi
+                            Layout.fillWidth: true
+                            spacing: CompanyTheme.spacingSm
+                            Text {
+                                text: qsTr("Camera SD recording source")
+                                color: CompanyTheme.textSecondary
+                                font.pointSize: CompanyTheme.fontSmall
+                                Layout.fillWidth: true
+                            }
+                            Repeater {
+                                model: [
+                                    { id: "BOTH", label: qsTr("EO + IR") },
+                                    { id: "EO",   label: qsTr("EO") },
+                                    { id: "IR",   label: qsTr("IR") },
+                                    { id: "OSD",  label: qsTr("OSD") }
+                                ]
+                                delegate: Rectangle {
+                                    id: recSrcBtn
+                                    required property var modelData
+                                    readonly property bool isSelected: root._payload !== null && root._payload.cameraRecordSource === recSrcBtn.modelData.id
+                                    implicitWidth: recSrcText.implicitWidth + 16
+                                    height: 26
+                                    radius: CompanyTheme.radiusSm
+                                    color: recSrcBtn.isSelected ? CompanyTheme.primary : CompanyTheme.bgCardSecondary
+                                    border.color: CompanyTheme.borderCard
+                                    border.width: 1
+                                    Text {
+                                        id: recSrcText
+                                        anchors.centerIn: parent
+                                        text: recSrcBtn.modelData.label
+                                        color: recSrcBtn.isSelected ? "#000000" : CompanyTheme.textSecondary
+                                        font.pointSize: CompanyTheme.fontTiny
+                                        font.bold: true
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            if (root._payload) {
+                                                root._payload.setCameraRecordSource(recSrcBtn.modelData.id)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            visible: root._vioUi
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            text: qsTr("Do not also add the \"Gremsy G1 (UDP 14565)\" comm link: this camera link already uses the local port.")
+                            color: CompanyTheme.textMuted
+                            font.pointSize: CompanyTheme.fontSmall
+                        }
+
+                        Text {
+                            visible: root._vioUi && root._gremsyVio !== null && root._gremsyVio.lastError !== ""
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            text: qsTr("Last camera error: ") + (root._gremsyVio ? root._gremsyVio.lastError : "")
+                            color: CompanyTheme.warning
+                            font.pointSize: CompanyTheme.fontSmall
+                        }
+                    }
+                }
+
+                // ------------------------------------------------------------
                 // 3. THERMAL IR PAYLOAD STREAM
                 // ------------------------------------------------------------
                 Rectangle {
+                    visible: !root._vioUi
                     Layout.fillWidth: true
                     radius: CompanyTheme.radiusMd
                     color: CompanyTheme.bgCard

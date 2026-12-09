@@ -179,6 +179,9 @@ ApplicationWindow {
         onHomeRequested: () => {
             mainWindow.isHomeView = true
         }
+        onConnectVehicleRequested: () => {
+            connectVehicleCard.isOpen = true
+        }
         onTabRequested: (tabIndex) => {
             contentArea.switchTab(tabIndex)
         }
@@ -470,6 +473,9 @@ ApplicationWindow {
             contentArea.switchTab(5)
             settingsView.activeSubTab = "NETWORK"
         }
+        onConnectVehicleRequested: () => {
+            connectVehicleCard.isOpen = true
+        }
         onOpenPreFlightChecklistRequested: () => {
             preFlightModal.isOpen = true
         }
@@ -500,6 +506,10 @@ ApplicationWindow {
         onClosed: {
             safetyModal.isOpen = true
         }
+    }
+
+    ConnectVehicleCard {
+        id: connectVehicleCard
     }
 
     // ------------------------------------------------------------------------
@@ -543,30 +553,53 @@ ApplicationWindow {
             }
         }
 
-        // 2. Ensure a standard MAVLink UDP (14550) link exists and connects cleanly
-        var configs = QGroundControl.linkManager.linkConfigurations
-        var has14550 = false
+        _removeBrokenPresetLinks()
+        _ensureUdpLink("Standard MAVLink (UDP 14550)", 14550)
+    }
 
+    // Preset UDP links are named "... (UDP <port>)". Older builds saved them on port 14550 (autoConnect was set
+    // after localPort), duplicating them on every start; drop those so only correctly-ported links remain.
+    function _removeBrokenPresetLinks() {
+        var configs = QGroundControl.linkManager.linkConfigurations
+        var seen = {}
+        for (var i = configs.count - 1; i >= 0; i--) {
+            var cfg = configs.get(i)
+            if (!cfg || cfg.linkType !== LinkConfiguration.TypeUdp || cfg.dynamic) {
+                continue
+            }
+            var match = /\(UDP (\d+)\)$/.exec(cfg.name)
+            if (!match) {
+                continue
+            }
+            var namedPort = parseInt(match[1])
+            var key = cfg.name + "|" + cfg.localPort
+            if (cfg.localPort !== namedPort || seen[key]) {
+                QGroundControl.linkManager.removeConfiguration(cfg)
+            } else {
+                seen[key] = true
+            }
+        }
+    }
+
+    function _ensureUdpLink(name, port) {
+        var configs = QGroundControl.linkManager.linkConfigurations
         for (var i = 0; i < configs.count; i++) {
             var cfg = configs.get(i)
-            if (cfg && cfg.linkType === LinkConfiguration.TypeUdp && cfg.localPort === 14550) {
-                has14550 = true
+            if (cfg && cfg.linkType === LinkConfiguration.TypeUdp && cfg.localPort === port) {
                 if (!cfg.linkActive) {
                     QGroundControl.linkManager.createConnectedLink(cfg)
                 }
-                break
+                return
             }
         }
-
-        if (!has14550) {
-            var defaultUdp = QGroundControl.linkManager.createConfiguration(LinkConfiguration.TypeUdp, "Standard MAVLink (UDP 14550)")
-            if (defaultUdp) {
-                defaultUdp.localPort = 14550
-                defaultUdp.autoConnect = true
-                defaultUdp.dynamic = false
-                QGroundControl.linkManager.endCreateConfiguration(defaultUdp)
-                QGroundControl.linkManager.createConnectedLink(defaultUdp)
-            }
+        var created = QGroundControl.linkManager.createConfiguration(LinkConfiguration.TypeUdp, name)
+        if (created) {
+            // autoConnect first: UDPConfiguration::setAutoConnect resets localPort to the auto-connect port
+            created.autoConnect = true
+            created.localPort = port
+            created.dynamic = false
+            QGroundControl.linkManager.endCreateConfiguration(created)
+            QGroundControl.linkManager.createConnectedLink(created)
         }
     }
 

@@ -263,20 +263,55 @@ Item {
         return "STABILIZED"
     }
 
+    readonly property var _payloadIface: (typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface) ? CompanyPayloadInterface : ((typeof companyPayload !== "undefined" && companyPayload) ? companyPayload : null)
+    // Gimbal reachable only through the payload link (e.g. Gremsy VIO on the camera network), not the vehicle
+    readonly property bool payloadGimbalAvailable: _activeGimbal === null && _payloadIface !== null && !_payloadIface.isSimulation && _payloadIface.cameraConnected
+
+    function sendPayloadGimbalAngles(pitchDeg, yawDeg) {
+        if (payloadGimbalAvailable) {
+            _payloadIface.setPitchYaw(pitchDeg, yawDeg)
+        }
+    }
+
+    function sendPayloadGimbalRate(pitchRateDegS, yawRateDegS) {
+        if (payloadGimbalAvailable) {
+            _payloadIface.setGimbalRate(pitchRateDegS, yawRateDegS)
+        }
+    }
+
     function centerGimbal() {
-        if (_gimbalMgr && _gimbalMgr.centerGimbal) {
+        if (payloadGimbalAvailable) {
+            _payloadIface.center()
+        } else if (_gimbalMgr && _gimbalMgr.centerGimbal) {
             _gimbalMgr.centerGimbal()
         }
     }
 
+    function resetGimbal() {
+        if (payloadGimbalAvailable) {
+            _payloadIface.resetGimbal()
+        } else if (_gimbalMgr) {
+            if (_gimbalMgr.sendGimbalRate) {
+                _gimbalMgr.sendGimbalRate(0.0, 0.0)
+            }
+            if (_gimbalMgr.centerGimbal) {
+                _gimbalMgr.centerGimbal()
+            }
+        }
+    }
+
     function pointGimbalNadir() {
-        if (_gimbalMgr && _gimbalMgr.sendPitchBodyYaw) {
+        if (payloadGimbalAvailable) {
+            sendPayloadGimbalAngles(-90.0, 0.0)
+        } else if (_gimbalMgr && _gimbalMgr.sendPitchBodyYaw) {
             _gimbalMgr.sendPitchBodyYaw(-90.0, 0.0)
         }
     }
 
     function pointGimbalHorizon() {
-        if (_gimbalMgr && _gimbalMgr.sendPitchBodyYaw) {
+        if (payloadGimbalAvailable) {
+            sendPayloadGimbalAngles(0.0, 0.0)
+        } else if (_gimbalMgr && _gimbalMgr.sendPitchBodyYaw) {
             _gimbalMgr.sendPitchBodyYaw(0.0, 0.0)
         }
     }
@@ -292,7 +327,7 @@ Item {
     readonly property bool   hasThermalHfov:        !isNaN(thermalHfov) && thermalHfov > 1.0
     readonly property string thermalHfovStr:         hasThermalHfov ? (thermalHfov.toFixed(1) + "°") : "N/A"
 
-    readonly property bool   canZoom:               (_activeCamera !== null && _activeCamera.hasZoom) || (typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface !== null) || (typeof companyPayload !== "undefined" && companyPayload !== null)
+    readonly property bool   canZoom:               (_activeCamera !== null && _activeCamera.hasZoom) || (typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface !== null && CompanyPayloadInterface.cameraConnected) || (typeof companyPayload !== "undefined" && companyPayload !== null && companyPayload.cameraConnected)
     readonly property real   zoomLevel:             (_activeCamera !== null && _activeCamera.hasZoom) ? _activeCamera.zoomLevel : ((typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface) ? CompanyPayloadInterface.zoom : ((typeof companyPayload !== "undefined" && companyPayload) ? companyPayload.zoom : NaN))
     readonly property string zoomLevelStr:          canZoom ? (!isNaN(zoomLevel) ? (zoomLevel.toFixed(1) + "x") : "--") : "--"
 
@@ -529,6 +564,7 @@ Item {
         errorCount = 0
         messageHistory = []
         latestWarningText = ""
+        latestWarningSeverity = ""
     }
 
     onActiveVehicleChanged: {

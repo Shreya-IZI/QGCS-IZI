@@ -47,6 +47,7 @@ set(COMPANY_UI_QML_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/OnboardingGuide.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/SafetyFailsafesModal.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/PreFlightChecklistModal.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/ConnectVehicleCard.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/controls/CompanyCard.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/controls/CompanyButton.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/controls/StatusBadge.qml
@@ -204,6 +205,11 @@ else()
         ${CMAKE_CURRENT_SOURCE_DIR}/src/CompanyDataOutput.h
         ${CMAKE_CURRENT_SOURCE_DIR}/src/SimulatedPayloadAdapter.cc
         ${CMAKE_CURRENT_SOURCE_DIR}/src/SimulatedPayloadAdapter.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/GremsyVioLink.cc
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/GremsyVioLink.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/GremsyVioPayloadAdapter.cc
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/GremsyVioPayloadAdapter.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/VideoFrameMirror.h
         PARENT_SCOPE
     )
     set(CUSTOM_DEFINITIONS

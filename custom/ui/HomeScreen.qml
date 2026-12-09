@@ -16,6 +16,7 @@ Rectangle {
     signal navigateToWorkspace(int tabIndex, string subView)
     signal openSettingsRequested()
     signal openCommLinksRequested()
+    signal connectVehicleRequested()
     signal openPreFlightChecklistRequested()
 
     readonly property var _activeVehicle: QGroundControl.multiVehicleManager.activeVehicle
@@ -1504,17 +1505,7 @@ Rectangle {
                         if (root._hasVehicle) {
                             root.openPreFlightChecklistRequested()
                         } else {
-                            // Connect button functionality: directly launch communication links to connect
-                            var configs = QGroundControl.linkManager ? QGroundControl.linkManager.linkConfigurations : null
-                            if (configs) {
-                                for (var i = 0; i < configs.count; i++) {
-                                    var c = configs.get(i)
-                                    if (c && !c.linkActive && (c.autoConnect || c.linkType === LinkConfiguration.TypeUdp)) {
-                                        QGroundControl.linkManager.createConnectedLink(c)
-                                    }
-                                }
-                            }
-                            root.openCommLinksRequested()
+                            connMenuPopup.open()
                         }
                     }
                 }

@@ -19,26 +19,75 @@ Item {
 
     focus: true
     Component.onCompleted: root.forceActiveFocus()
-    onVisibleChanged: if (visible) root.forceActiveFocus()
+    onVisibleChanged: {
+        if (visible) {
+            root.forceActiveFocus()
+        } else {
+            root.releaseGimbalKeys()
+        }
+    }
+    // A key released while focus is elsewhere never reaches this view, and the gimbal keeps slewing until told to stop
+    onActiveFocusChanged: if (!activeFocus) root.releaseGimbalKeys()
+
+    Connections {
+        target: Qt.application
+        function onStateChanged() {
+            if (Qt.application.state !== Qt.ApplicationActive) {
+                root.releaseGimbalKeys()
+            }
+        }
+    }
 
     // ------------------------------------------------------------------------
     // Operator Keyboard Hotkeys for Tactical Gimbal & Camera
     // ------------------------------------------------------------------------
+    property bool _keyUp: false
+    property bool _keyDown: false
+    property bool _keyLeft: false
+    property bool _keyRight: false
+
+    function _sendKeyGimbalRate() {
+        var pitch = ((_keyUp ? 1 : 0) - (_keyDown ? 1 : 0)) * gimbalControlPanel.pitchSpeed
+        var yaw = ((_keyRight ? 1 : 0) - (_keyLeft ? 1 : 0)) * gimbalControlPanel.panSpeed
+        gimbalControlPanel.sendGimbalMove(pitch, yaw, true)
+    }
+
+    function _setGimbalKey(key, held) {
+        if (key === Qt.Key_Up || key === Qt.Key_W) {
+            _keyUp = held
+        } else if (key === Qt.Key_Down || key === Qt.Key_S) {
+            _keyDown = held
+        } else if (key === Qt.Key_Left || key === Qt.Key_A) {
+            _keyLeft = held
+        } else if (key === Qt.Key_Right || key === Qt.Key_D) {
+            _keyRight = held
+        } else {
+            return false
+        }
+        _sendKeyGimbalRate()
+        return true
+    }
+
+    function releaseGimbalKeys() {
+        if (!(_keyUp || _keyDown || _keyLeft || _keyRight)) {
+            return
+        }
+        _keyUp = false
+        _keyDown = false
+        _keyLeft = false
+        _keyRight = false
+        _sendKeyGimbalRate()
+    }
+
     Keys.onPressed: function(event) {
         if (event.isAutoRepeat) return
-        var pSpeed = gimbalControlPanel.pitchSpeed
-        var ySpeed = gimbalControlPanel.panSpeed
-        if (event.key === Qt.Key_Up || event.key === Qt.Key_W) {
-            gimbalControlPanel.sendGimbalMove(pSpeed, 0, true)
+        if (root._setGimbalKey(event.key, true)) {
             event.accepted = true
-        } else if (event.key === Qt.Key_Down || event.key === Qt.Key_S) {
-            gimbalControlPanel.sendGimbalMove(-pSpeed, 0, true)
-            event.accepted = true
-        } else if (event.key === Qt.Key_Left || event.key === Qt.Key_A) {
-            gimbalControlPanel.sendGimbalMove(0, -ySpeed, true)
-            event.accepted = true
-        } else if (event.key === Qt.Key_Right || event.key === Qt.Key_D) {
-            gimbalControlPanel.sendGimbalMove(0, ySpeed, true)
+        } else if (event.key === Qt.Key_X) {
+            root.releaseGimbalKeys()
+            CompanyTelemetry.resetGimbal()
+            toastText.text = qsTr("GIMBAL RESET")
+            toastAnim.restart()
             event.accepted = true
         } else if (event.key === Qt.Key_C) {
             gimbalControlPanel.centerGimbalPos()
@@ -69,11 +118,7 @@ Item {
 
     Keys.onReleased: function(event) {
         if (event.isAutoRepeat) return
-        if (event.key === Qt.Key_Up || event.key === Qt.Key_W ||
-            event.key === Qt.Key_Down || event.key === Qt.Key_S ||
-            event.key === Qt.Key_Left || event.key === Qt.Key_A ||
-            event.key === Qt.Key_Right || event.key === Qt.Key_D) {
-            gimbalControlPanel.sendGimbalMove(0, 0, true)
+        if (root._setGimbalKey(event.key, false)) {
             event.accepted = true
         }
     }
@@ -123,6 +168,12 @@ Item {
 
     readonly property bool _isNarrow: width < 1024 || ScreenTools.isMobile
     readonly property var _netSettings: (typeof CompanyNetworkSettings !== "undefined" && CompanyNetworkSettings) ? CompanyNetworkSettings : (typeof companyNetworkSettings !== "undefined" ? companyNetworkSettings : null)
+
+    // Chandipur VIO G1 camera UI: view/palette switch on the camera, one RTSP stream (undefined in Tethered)
+    readonly property bool _vioUi: typeof iziVioCameraUi !== "undefined" && iziVioCameraUi === true
+    readonly property var _payload: (typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface) ? CompanyPayloadInterface : (typeof companyPayload !== "undefined" ? companyPayload : null)
+    readonly property bool _vioCameraConnected: _vioUi && _payload !== null && _payload.cameraConnected
+    readonly property var rgbVideoSink: rgbVideoOutput.videoSink
 
     readonly property bool _isRgbActive: QGroundControl.videoManager.decoding
     readonly property bool _isThermalActive: QGroundControl.videoManager.hasThermal || QGroundControl.videoManager.thermalDecoding
@@ -196,6 +247,9 @@ Item {
         if (cam && cam.currentStreamInstance && cam.currentStreamInstance.resolution && cam.currentStreamInstance.resolution.width > 0) {
             return cam.currentStreamInstance.resolution.width + "x" + cam.currentStreamInstance.resolution.height;
         }
+        if (root._vioUi) {
+            return "--";
+        }
         return (root._isRgbActive || root._isThermalActive) ? "1920x1080" : "--";
     }
 
@@ -203,6 +257,9 @@ Item {
         var cam = CompanyTelemetry._activeCamera;
         if (cam && cam.currentStreamInstance && cam.currentStreamInstance.framerate > 0) {
             return Math.round(cam.currentStreamInstance.framerate) + " FPS";
+        }
+        if (root._vioUi) {
+            return "-- FPS";
         }
         return (root._isRgbActive || root._isThermalActive) ? "30 FPS" : "-- FPS";
     }
@@ -216,8 +273,9 @@ Item {
         toastAnim.restart();
 
         // 1. Send drone hardware trigger if active
+        // In VIO mode the payload adapter triggers the camera SD photo itself
         var cam = CompanyTelemetry._activeCamera;
-        if (cam && cam.capturesPhotos) {
+        if (!root._vioUi && cam && cam.capturesPhotos) {
             cam.takePhoto();
         }
 
@@ -257,6 +315,21 @@ Item {
     }
 
     function toggleRecording() {
+        if (root._vioUi) {
+            // PC recording (VideoManager) and camera SD recording are started/stopped together
+            if (QGroundControl.videoManager.recording) {
+                QGroundControl.videoManager.stopRecording();
+                if (root._payload && root._payload.isRecording) {
+                    root._payload.stopRecording();
+                }
+            } else {
+                QGroundControl.videoManager.startRecording();
+                if (root._payload && !root._payload.isRecording) {
+                    root._payload.startRecording();
+                }
+            }
+            return;
+        }
         var cam = CompanyTelemetry._activeCamera;
         if (QGroundControl.videoManager.recording) {
             QGroundControl.videoManager.stopRecording();
@@ -277,6 +350,35 @@ Item {
     }
 
     property real digitalZoom: 1.0
+
+    function _isVioViewSelected(viewId) {
+        if (!root._payload) {
+            return false;
+        }
+        var view = root._payload.cameraView;
+        return view === viewId || (viewId === "PIP" && view === "PIP_IR");
+    }
+
+    // The VIO composes EO / IR / split / PiP itself, so the GCS keeps one full-screen stream
+    function selectVioView(viewId) {
+        if (!root._payload) {
+            return;
+        }
+        root._payload.setCameraView(viewId);
+        var labels = { "EO": qsTr("NORMAL / EO VIEW"), "IR": qsTr("IR VIEW"), "DUAL": qsTr("DUAL SPLIT VIEW"),
+                       "PIP": qsTr("PICTURE-IN-PICTURE (EO MAIN)"), "PIP_IR": qsTr("PICTURE-IN-PICTURE (IR MAIN)") };
+        toastText.text = (labels[viewId] || viewId) + (root._vioCameraConnected ? "" : qsTr(" - CAMERA NOT CONNECTED"));
+        toastAnim.restart();
+    }
+
+    function selectVioPalette(paletteId, label) {
+        if (!root._payload) {
+            return;
+        }
+        root._payload.setThermalPalette(paletteId);
+        toastText.text = qsTr("IR PALETTE: ") + label;
+        toastAnim.restart();
+    }
 
     function stepZoom(direction) {
         if (direction > 0) {
@@ -318,6 +420,17 @@ Item {
             if (filePath && filePath !== "") {
                 var fName = filePath.substring(filePath.lastIndexOf("/") + 1);
                 toastText.text = qsTr("SAVED: ") + fName;
+                toastAnim.restart();
+            }
+        }
+    }
+
+    // Surface VIO command failures (no ACK, rejected parameter) to the operator
+    Connections {
+        target: (typeof gremsyVio !== "undefined" && gremsyVio) ? gremsyVio : null
+        function onLastErrorChanged() {
+            if (gremsyVio.lastError !== "") {
+                toastText.text = gremsyVio.lastError;
                 toastAnim.restart();
             }
         }
@@ -946,7 +1059,7 @@ Item {
             visible: CompanyTelemetry.hasVehicle
             anchors.top: parent.top
             anchors.left: parent.left
-            anchors.topMargin: root._isNarrow ? 82 : 52
+            anchors.topMargin: (root._isNarrow ? 82 : 52) + (vioPaletteBar.visible ? 30 : 0)
             anchors.leftMargin: CompanyTheme.spacingMd
             radius: CompanyTheme.radiusSm
             color: CompanyTheme.bgOverlayDark
@@ -1217,7 +1330,7 @@ Item {
                     }
 
                     Text {
-                        text: "REC"
+                        text: root._vioUi ? "PC REC" : "REC"
                         color: CompanyTheme.error
                         font.pointSize: CompanyTheme.fontTiny
                         font.bold: true
@@ -1227,6 +1340,28 @@ Item {
                     Text {
                         text: root.recordingElapsedStr
                         color: CompanyTheme.textPrimary
+                        font.pointSize: CompanyTheme.fontTiny
+                        font.bold: true
+                        font.family: "Monospace"
+                    }
+                }
+
+                // Camera SD-card recording state reported by the VIO G1
+                RowLayout {
+                    Layout.alignment: Qt.AlignRight
+                    spacing: 6
+                    visible: root._vioUi && root._payload !== null && root._payload.isRecording
+
+                    Rectangle {
+                        width: 8
+                        height: 8
+                        radius: 4
+                        color: CompanyTheme.error
+                    }
+
+                    Text {
+                        text: "CAM REC"
+                        color: CompanyTheme.error
                         font.pointSize: CompanyTheme.fontTiny
                         font.bold: true
                         font.family: "Monospace"
@@ -2149,6 +2284,16 @@ Item {
         }
 
         function sendGimbalMove(pitch, yaw, isRate) {
+            if (CompanyTelemetry.payloadGimbalAvailable) {
+                gimbalSlewTimer.stop()
+                if (isRate) {
+                    CompanyTelemetry.sendPayloadGimbalRate(pitch, yaw)
+                } else {
+                    CompanyTelemetry.sendPayloadGimbalAngles(pitch, yaw)
+                }
+                return
+            }
+
             if (isRate) {
                 activePitchRate = pitch
                 activeYawRate = yaw
@@ -2186,7 +2331,9 @@ Item {
             gimbalSlewTimer.stop()
             targetPitchDeg = 0.0
             targetYawDeg = 0.0
-            if (_activeVehicle && _activeVehicle.centerGimbal) {
+            if (CompanyTelemetry.payloadGimbalAvailable) {
+                CompanyTelemetry.centerGimbal()
+            } else if (_activeVehicle && _activeVehicle.centerGimbal) {
                 _activeVehicle.centerGimbal()
             } else if (_gimbalController) {
                 _gimbalController.centerGimbal()
@@ -2224,6 +2371,16 @@ Item {
                         onClicked: root.showGimbalPad = false
                     }
                 }
+            }
+
+            Text {
+                visible: !gimbalControlPanel._activeGimbal && !CompanyTelemetry.payloadGimbalAvailable
+                Layout.fillWidth: true
+                text: qsTr("Gimbal not connected - controls inactive")
+                color: CompanyTheme.warning
+                font.pointSize: CompanyTheme.fontTiny
+                font.bold: true
+                wrapMode: Text.WordWrap
             }
 
             // Slew Speed Selector (Precision vs Rapid)
@@ -2452,12 +2609,26 @@ Item {
                         onClicked: gimbalControlPanel.sendGimbalMove(-90, 0, false)
                     }
                 }
+
+                Rectangle {
+                    Layout.fillWidth: true; height: 24; radius: 3
+                    color: resetM.containsMouse ? CompanyTheme.warningDim : CompanyTheme.bgCardSecondary
+                    border.color: CompanyTheme.warning; border.width: 1
+                    Text { anchors.centerIn: parent; text: qsTr("RESET"); color: CompanyTheme.warning; font.pointSize: 7; font.bold: true }
+                    MouseArea {
+                        id: resetM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                        onClicked: CompanyTelemetry.resetGimbal()
+                    }
+                    ToolTip.visible: resetM.containsMouse
+                    ToolTip.delay: 300
+                    ToolTip.text: qsTr("Stop movement and return the gimbal to 0° pitch / 0° yaw (forward)")
+                }
             }
 
             // Hotkey Hint
             Text {
                 Layout.alignment: Qt.AlignHCenter
-                text: qsTr("Keys: ↑/↓/←/→ or WASD | C: Ctr | N: Nadir")
+                text: qsTr("Keys: ↑/↓/←/→ or WASD | C: Ctr | N: Nadir | X: Reset")
                 color: CompanyTheme.textMuted
                 font.pointSize: 6.5
             }
@@ -2489,7 +2660,12 @@ Item {
             spacing: 3
 
             Repeater {
-                model: [
+                model: root._vioUi ? [
+                    { id: "EO",   label: qsTr("NORMAL / EO") },
+                    { id: "IR",   label: qsTr("IR CAMERA") },
+                    { id: "DUAL", label: qsTr("DUAL SPLIT") },
+                    { id: "PIP",  label: qsTr("PIP") }
+                ] : [
                     { id: "EO_CAMERA",      label: qsTr("NORMAL / EO") },
                     { id: "IR_CAMERA",      label: qsTr("IR CAMERA") },
                     { id: "THERMAL_CAMERA", label: qsTr("THERMAL") },
@@ -2501,7 +2677,7 @@ Item {
                     id: modeBtn
                     required property var modelData
 
-                    readonly property bool isSelected: root.currentMode === modeBtn.modelData.id || (modeBtn.modelData.id === "EO_CAMERA" && root.currentMode === "RGB_ONLY") || (modeBtn.modelData.id === "THERMAL_CAMERA" && root.currentMode === "THERMAL_ONLY")
+                    readonly property bool isSelected: root._vioUi ? root._isVioViewSelected(modeBtn.modelData.id) : root.currentMode === modeBtn.modelData.id || (modeBtn.modelData.id === "EO_CAMERA" && root.currentMode === "RGB_ONLY") || (modeBtn.modelData.id === "THERMAL_CAMERA" && root.currentMode === "THERMAL_ONLY")
                     readonly property bool isHovered: modeMouseArea.containsMouse
 
                     Layout.preferredWidth: root._isNarrow ? 76 : 94
@@ -2542,6 +2718,10 @@ Item {
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         onClicked: {
+                            if (root._vioUi) {
+                                root.selectVioView(modeBtn.modelData.id)
+                                return
+                            }
                             root.currentMode = modeBtn.modelData.id
                             var vs = QGroundControl.settingsManager.videoSettings
                             if (modeBtn.modelData.id === "EO_CAMERA" || modeBtn.modelData.id === "RGB_ONLY") {
@@ -2629,6 +2809,121 @@ Item {
                 ToolTip.text: root.isStreamStalled ? qsTr("Stream Stalled - Click to Reconnect") : (root._isRgbActive ? qsTr("Stream Active") : qsTr("Stream Offline"))
                 ToolTip.delay: 300
             }
+        }
+    }
+
+    // ========================================================================
+    // VIO IR PALETTE BAR (camera-side palette; shown when the view contains IR)
+    // ========================================================================
+    Rectangle {
+        id: vioPaletteBar
+        readonly property string _view: root._payload ? root._payload.cameraView : ""
+        visible: root._vioUi && (_view === "IR" || _view === "DUAL" || _view === "PIP" || _view === "PIP_IR")
+        // Top-left, just below DashboardView's MAP / CAMERA switcher (narrow: below the left-stacked mode bar)
+        anchors.top: root._isNarrow ? modeToolbar.bottom : parent.top
+        anchors.topMargin: root._isNarrow ? 6 : 48
+        anchors.left: parent.left
+        anchors.leftMargin: CompanyTheme.spacingMd
+        z: 30
+        height: 24
+        radius: CompanyTheme.radiusSm
+        color: CompanyTheme.bgGlass
+        border.color: CompanyTheme.borderGlass
+        border.width: 1
+        implicitWidth: paletteLayout.implicitWidth + 4
+
+        RowLayout {
+            id: paletteLayout
+            anchors.fill: parent
+            anchors.margins: 2
+            spacing: 3
+
+            Repeater {
+                model: [
+                    { id: "WHITE_HOT", label: qsTr("WHITE HOT") },
+                    { id: "BLACK_HOT", label: qsTr("BLACK HOT") },
+                    { id: "THERMAL",   label: qsTr("THERMAL") }
+                ]
+
+                delegate: Rectangle {
+                    id: paletteBtn
+                    required property var modelData
+                    readonly property bool isSelected: root._payload !== null && root._payload.thermalPalette === paletteBtn.modelData.id
+
+                    Layout.preferredWidth: 76
+                    Layout.fillHeight: true
+                    radius: CompanyTheme.radiusSm - 1
+                    color: paletteBtn.isSelected ? CompanyTheme.djiBlue : (paletteMouseArea.containsMouse ? CompanyTheme.bgCardHover : "transparent")
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: paletteBtn.modelData.label
+                        color: paletteBtn.isSelected ? "#FFFFFF" : CompanyTheme.textSecondary
+                        font.pointSize: 6.5
+                        font.bold: paletteBtn.isSelected
+                    }
+
+                    MouseArea {
+                        id: paletteMouseArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.selectVioPalette(paletteBtn.modelData.id, paletteBtn.modelData.label)
+                    }
+                }
+            }
+
+            Rectangle {
+                id: pipSwapBtn
+                visible: vioPaletteBar._view === "PIP" || vioPaletteBar._view === "PIP_IR"
+                Layout.preferredWidth: 56
+                Layout.fillHeight: true
+                radius: CompanyTheme.radiusSm - 1
+                color: pipSwapMouseArea.containsMouse ? CompanyTheme.bgCardHover : "transparent"
+                border.color: CompanyTheme.borderCard
+                border.width: 1
+
+                Text {
+                    anchors.centerIn: parent
+                    text: qsTr("SWAP")
+                    color: CompanyTheme.textPrimary
+                    font.pointSize: 6.5
+                    font.bold: true
+                }
+
+                MouseArea {
+                    id: pipSwapMouseArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.selectVioView(vioPaletteBar._view === "PIP" ? "PIP_IR" : "PIP")
+                }
+            }
+        }
+    }
+
+    // VIO payload link status (MAVLink heartbeat from the camera over the IP radio)
+    Rectangle {
+        id: vioLinkLostBanner
+        visible: root._vioUi && root._payload !== null && !root._payload.cameraConnected
+        anchors.top: modeToolbar.bottom
+        anchors.topMargin: 4
+        anchors.horizontalCenter: modeToolbar.horizontalCenter
+        z: 30
+        height: 22
+        width: linkLostText.implicitWidth + 20
+        radius: CompanyTheme.radiusSm
+        color: Qt.rgba(0.94, 0.27, 0.27, 0.85)
+
+        Text {
+            id: linkLostText
+            anchors.centerIn: parent
+            text: (vioPaletteBar._view === "DUAL" || vioPaletteBar._view === "PIP" || vioPaletteBar._view === "PIP_IR")
+                  ? qsTr("CAMERA LINK LOST - SPLIT / PIP ARE MADE BY THE CAMERA, WAITING FOR CAMERA")
+                  : qsTr("CAMERA LINK LOST - VIEW / PALETTE / CAM REC UNAVAILABLE")
+            color: "#FFFFFF"
+            font.pointSize: CompanyTheme.fontTiny
+            font.bold: true
         }
     }
 
@@ -2748,6 +3043,7 @@ Item {
                 }
 
                 RowLayout {
+                    visible: !root._vioUi
                     Layout.fillWidth: true
                     spacing: 6
 
@@ -2817,6 +3113,7 @@ Item {
                 }
 
                 RowLayout {
+                    visible: !root._vioUi
                     Layout.fillWidth: true
                     spacing: 6
 
@@ -3022,7 +3319,7 @@ Item {
     // Operational Feedback Toast Banner
     Rectangle {
         id: toastBanner
-        anchors.top: modeToolbar.bottom
+        anchors.top: vioLinkLostBanner.visible ? vioLinkLostBanner.bottom : modeToolbar.bottom
         anchors.topMargin: CompanyTheme.spacingSm
         anchors.horizontalCenter: parent.horizontalCenter
         z: 95

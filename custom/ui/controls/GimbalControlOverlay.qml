@@ -27,13 +27,17 @@ Item {
     Behavior on implicitHeight { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
 
     function sendGimbalPitch(pitchDeg) {
-        if (_gimbalMgr && _gimbalMgr.sendPitchBodyYaw) {
+        if (CompanyTelemetry.payloadGimbalAvailable) {
+            CompanyTelemetry.sendPayloadGimbalAngles(pitchDeg, 0.0)
+        } else if (_gimbalMgr && _gimbalMgr.sendPitchBodyYaw) {
             _gimbalMgr.sendPitchBodyYaw(pitchDeg, 0.0, false)
         }
     }
 
     function sendGimbalRate(pitchRate, yawRate) {
-        if (_gimbalMgr && _gimbalMgr.sendGimbalRate) {
+        if (CompanyTelemetry.payloadGimbalAvailable) {
+            CompanyTelemetry.sendPayloadGimbalRate(pitchRate, yawRate)
+        } else if (_gimbalMgr && _gimbalMgr.sendGimbalRate) {
             _gimbalMgr.sendGimbalRate(pitchRate, yawRate)
         }
     }
@@ -366,6 +370,32 @@ Item {
                             onClicked: {
                                 CompanyTelemetry.centerGimbal()
                             }
+                        }
+                    }
+
+                    // Reset Gimbal: stop any slew, then return to 0° pitch / 0° yaw
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 24
+                        radius: 3
+                        color: btnR.containsMouse ? CompanyTheme.warningDim : CompanyTheme.bgCardSecondary
+                        border.color: CompanyTheme.warning
+                        border.width: 1
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: qsTr("RESET")
+                            color: CompanyTheme.warning
+                            font.pointSize: 7
+                            font.bold: true
+                        }
+
+                        MouseArea {
+                            id: btnR
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: CompanyTelemetry.resetGimbal()
                         }
                     }
                 }
