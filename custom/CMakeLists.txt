@@ -48,6 +48,7 @@ set(COMPANY_UI_QML_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/SafetyFailsafesModal.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/PreFlightChecklistModal.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/ConnectVehicleCard.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/ConnectAnimationOverlay.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/controls/CompanyCard.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/controls/CompanyButton.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/controls/StatusBadge.qml
@@ -88,6 +89,9 @@ set(CUSTOM_ICON_SVG "${CMAKE_CURRENT_SOURCE_DIR}/res/icons/izi_icon.svg")
 set(CUSTOM_HERO_WORDMARK "${CMAKE_CURRENT_SOURCE_DIR}/res/icons/izi_hero_wordmark.png")
 set(CUSTOM_HEADER_LOGO "${CMAKE_CURRENT_SOURCE_DIR}/res/icons/izi_header_logo.png")
 set(CUSTOM_AERIAL_BG "${CMAKE_CURRENT_SOURCE_DIR}/res/images/home_aerial_bg.jpg")
+set(CUSTOM_HERO_BG "${CMAKE_CURRENT_SOURCE_DIR}/res/images/home_hero_drone.png")
+set(CUSTOM_CONNECT_DRONE "${CMAKE_CURRENT_SOURCE_DIR}/res/images/connect_drone.png")
+set(CUSTOM_WEATHER_ICON "${CMAKE_CURRENT_SOURCE_DIR}/res/images/weather.png")
 
 set_source_files_properties("${CUSTOM_ICON_ICO}"
     PROPERTIES QT_RESOURCE_ALIAS "qgroundcontrol.ico"
@@ -106,6 +110,15 @@ set_source_files_properties("${CUSTOM_HEADER_LOGO}"
 )
 set_source_files_properties("${CUSTOM_AERIAL_BG}"
     PROPERTIES QT_RESOURCE_ALIAS "home_aerial_bg.jpg"
+)
+set_source_files_properties("${CUSTOM_HERO_BG}"
+    PROPERTIES QT_RESOURCE_ALIAS "home_hero_drone.png"
+)
+set_source_files_properties("${CUSTOM_CONNECT_DRONE}"
+    PROPERTIES QT_RESOURCE_ALIAS "connect_drone.png"
+)
+set_source_files_properties("${CUSTOM_WEATHER_ICON}"
+    PROPERTIES QT_RESOURCE_ALIAS "weather.png"
 )
 
 qt_add_resources(${CMAKE_PROJECT_NAME} custom_app_icons
@@ -129,6 +142,9 @@ qt_add_resources(${CMAKE_PROJECT_NAME} custom_brand_images
     PREFIX "/res/images"
     FILES
         "${CUSTOM_AERIAL_BG}"
+        "${CUSTOM_HERO_BG}"
+        "${CUSTOM_CONNECT_DRONE}"
+        "${CUSTOM_WEATHER_ICON}"
 )
 
 # ----------------------------------------------------------------------------

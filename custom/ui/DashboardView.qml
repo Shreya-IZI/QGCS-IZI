@@ -17,7 +17,6 @@ Item {
     readonly property bool _hasVehicle:         CompanyTelemetry.hasVehicle
     readonly property bool _isArmed:            CompanyTelemetry.armed
     readonly property bool _isFlying:           CompanyTelemetry.flying
-    readonly property string _flightMode:       CompanyTelemetry.flightMode
     readonly property real _heading:            CompanyTelemetry.heading
     readonly property bool _isNarrow:           width < 1024 || ScreenTools.isMobile
 
@@ -351,18 +350,16 @@ Item {
         anchors.left: parent.left
         anchors.margins: CompanyTheme.spacingMd
         z: 20
-        height: 30
-        radius: CompanyTheme.radiusSm
+        height: 36
+        radius: 18
         color: CompanyTheme.bgGlass
-        border.color: CompanyTheme.borderGlass
-        border.width: 1
-        implicitWidth: switcherLayout.implicitWidth + 6
+        implicitWidth: switcherLayout.implicitWidth + 8
 
         RowLayout {
             id: switcherLayout
             anchors.fill: parent
-            anchors.margins: 2
-            spacing: 3
+            anchors.margins: 4
+            spacing: 2
 
             Repeater {
                 model: [
@@ -379,16 +376,14 @@ Item {
                     readonly property bool isSelected: root.currentSubView === switchBtn.modelData.id || (switchBtn.modelData.id === "CAM" && (root.currentSubView === "RGB_CAM" || root.currentSubView === "EO_CAM" || root.currentSubView === "IR_CAM" || root.currentSubView === "THERMAL_CAM"))
                     readonly property bool isHovered: switchMouseArea.containsMouse
 
-                    Layout.preferredWidth: 72
+                    Layout.preferredWidth: 84
                     Layout.fillHeight: true
-                    radius: CompanyTheme.radiusSm - 1
+                    radius: height / 2
                     color: {
                         if (switchBtn.isSelected) return CompanyTheme.djiBlue
                         if (switchBtn.isHovered) return CompanyTheme.bgCardHover
                         return "transparent"
                     }
-                    border.color: switchBtn.isSelected ? CompanyTheme.djiCyan : "transparent"
-                    border.width: 1
 
                     RowLayout {
                         anchors.centerIn: parent
@@ -477,7 +472,7 @@ Item {
     }
 
     // ------------------------------------------------------------------------
-    // 2e. Tactical Gimbal Control Overlay (Right-aligned, touch-accessible)
+    // 2e. GIMBAL button: opens the camera view's gimbal panel (the same one the G key toggles)
     // ------------------------------------------------------------------------
     GimbalControlOverlay {
         id: gimbalControlWidget
@@ -485,7 +480,66 @@ Item {
         anchors.right: parent.right
         anchors.margins: CompanyTheme.spacingMd
         z: 25
-        collapsed: true // Default to compact floating pill, expandable by pilot
+        collapsed: true
+        expandable: false
+        active: primaryCameraView.visible && primaryCameraView.showGimbalPad
+        onToggleRequested: {
+            if (!primaryCameraView.visible) {
+                // The gimbal panel lives in the camera view: switch there and open it
+                root.currentSubView = "CAM"
+                primaryCameraView.showGimbalPad = true
+            } else {
+                primaryCameraView.showGimbalPad = !primaryCameraView.showGimbalPad
+            }
+            primaryCameraView.forceActiveFocus()
+        }
+    }
+
+    // MISSION button above GIMBAL: opens the Mission / Plan page
+    Rectangle {
+        id: missionPlannerBtn
+        anchors.bottom: gimbalControlWidget.top
+        anchors.bottomMargin: CompanyTheme.spacingSm
+        anchors.right: gimbalControlWidget.right
+        z: 25
+        width: gimbalControlWidget.width
+        height: width
+        radius: 12
+        color: missionPlannerMouse.pressed ? CompanyTheme.primary : (missionPlannerMouse.containsMouse ? CompanyTheme.hoverRed : CompanyTheme.bgGlass)
+
+        Behavior on color { ColorAnimation { duration: 120 } }
+
+        ColumnLayout {
+            anchors.centerIn: parent
+            spacing: 2
+
+            IconVector {
+                Layout.alignment: Qt.AlignHCenter
+                name: "missions"
+                size: 15
+                color: CompanyTheme.textPrimary
+            }
+
+            Text {
+                Layout.alignment: Qt.AlignHCenter
+                text: qsTr("MISSION")
+                color: CompanyTheme.textPrimary
+                font.pointSize: 6.5
+                font.bold: true
+            }
+        }
+
+        MouseArea {
+            id: missionPlannerMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.navigateToTab(2)
+        }
+
+        ToolTip.visible: missionPlannerMouse.containsMouse
+        ToolTip.delay: 300
+        ToolTip.text: qsTr("Open Mission Planner")
     }
 
     // ------------------------------------------------------------------------
@@ -566,20 +620,6 @@ Item {
                     color: CompanyTheme.textPrimary
                     font.pointSize: CompanyTheme.fontSmall
                     font.family: CompanyTheme.fontMono
-                    font.bold: true
-                }
-            }
-
-            Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 14; color: CompanyTheme.borderCard }
-
-            // Column 5: MODE
-            RowLayout {
-                spacing: 5
-                Text { text: "MODE"; color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny; font.bold: true }
-                Text {
-                    text: root._hasVehicle && root._flightMode !== "" ? root._flightMode.toUpperCase() : "STANDBY"
-                    color: CompanyTheme.primary
-                    font.pointSize: CompanyTheme.fontSmall
                     font.bold: true
                 }
             }
