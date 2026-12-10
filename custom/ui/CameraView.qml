@@ -667,27 +667,27 @@ Item {
 
                     Rectangle {
                         Layout.alignment: Qt.AlignHCenter
-                        Layout.preferredWidth: 160
-                        Layout.preferredHeight: 28
-                        radius: CompanyTheme.radiusSm
-                        color: CompanyTheme.primaryDim
-                        border.color: CompanyTheme.borderActive
-                        border.width: 1
+                        Layout.preferredWidth: 170
+                        Layout.preferredHeight: 36
+                        radius: height / 2
+                        color: connectStreamMouse.containsMouse ? CompanyTheme.primaryHover : CompanyTheme.primary
 
                         RowLayout {
                             anchors.centerIn: parent
                             spacing: 6
-                            IconVector { name: "refresh"; size: 12; color: CompanyTheme.primary }
+                            IconVector { name: "refresh"; size: 12; color: CompanyTheme.textLight }
                             Text {
                                 text: qsTr("CONNECT STREAM")
-                                color: CompanyTheme.primary
+                                color: CompanyTheme.textLight
                                 font.pointSize: CompanyTheme.fontTiny
                                 font.bold: true
                             }
                         }
 
                         MouseArea {
+                            id: connectStreamMouse
                             anchors.fill: parent
+                            hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
                                 var vs = QGroundControl.settingsManager.videoSettings
@@ -2471,13 +2471,13 @@ Item {
                 // Tilt Up (Pitch Up)
                 Rectangle {
                     width: 40; height: 36; radius: 3
-                    color: upM.containsMouse ? CompanyTheme.djiBlue : CompanyTheme.bgCardSecondary
+                    color: upM.containsMouse ? CompanyTheme.hoverRed : CompanyTheme.bgCardSecondary
                     border.color: upM.containsMouse ? CompanyTheme.djiCyan : CompanyTheme.borderCard; border.width: 1
                     Column {
                         anchors.centerIn: parent
                         spacing: 1
-                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: "▲"; color: "#FFFFFF"; font.pointSize: 9 }
-                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: qsTr("UP"); color: "#FFFFFF"; font.pointSize: 6; font.bold: true }
+                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: "▲"; color: CompanyTheme.textPrimary; font.pointSize: 9 }
+                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: qsTr("UP"); color: CompanyTheme.textPrimary; font.pointSize: 6; font.bold: true }
                     }
                     MouseArea {
                         id: upM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
@@ -2491,13 +2491,13 @@ Item {
                 // Pan Left (Yaw Left)
                 Rectangle {
                     width: 40; height: 36; radius: 3
-                    color: leftM.containsMouse ? CompanyTheme.djiBlue : CompanyTheme.bgCardSecondary
+                    color: leftM.containsMouse ? CompanyTheme.hoverRed : CompanyTheme.bgCardSecondary
                     border.color: leftM.containsMouse ? CompanyTheme.djiCyan : CompanyTheme.borderCard; border.width: 1
                     Column {
                         anchors.centerIn: parent
                         spacing: 1
-                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: "◀"; color: "#FFFFFF"; font.pointSize: 9 }
-                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: qsTr("PAN L"); color: "#FFFFFF"; font.pointSize: 6; font.bold: true }
+                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: "◀"; color: CompanyTheme.textPrimary; font.pointSize: 9 }
+                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: qsTr("PAN L"); color: CompanyTheme.textPrimary; font.pointSize: 6; font.bold: true }
                     }
                     MouseArea {
                         id: leftM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
@@ -2509,13 +2509,13 @@ Item {
                 // Center
                 Rectangle {
                     width: 40; height: 36; radius: 3
-                    color: centerM.containsMouse ? CompanyTheme.djiBlueHover : CompanyTheme.djiBlue
+                    color: centerM.containsMouse ? CompanyTheme.hoverRedHover : CompanyTheme.djiBlue
                     border.color: CompanyTheme.djiCyan; border.width: 1
                     Column {
                         anchors.centerIn: parent
                         spacing: 1
-                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: "●"; color: "#FFFFFF"; font.pointSize: 8 }
-                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: qsTr("CTR"); color: "#FFFFFF"; font.pointSize: 6; font.bold: true }
+                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: "●"; color: CompanyTheme.textPrimary; font.pointSize: 8 }
+                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: qsTr("CTR"); color: CompanyTheme.textPrimary; font.pointSize: 6; font.bold: true }
                     }
                     MouseArea {
                         id: centerM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
@@ -2526,13 +2526,13 @@ Item {
                 // Pan Right (Yaw Right)
                 Rectangle {
                     width: 40; height: 36; radius: 3
-                    color: rightM.containsMouse ? CompanyTheme.djiBlue : CompanyTheme.bgCardSecondary
+                    color: rightM.containsMouse ? CompanyTheme.hoverRed : CompanyTheme.bgCardSecondary
                     border.color: rightM.containsMouse ? CompanyTheme.djiCyan : CompanyTheme.borderCard; border.width: 1
                     Column {
                         anchors.centerIn: parent
                         spacing: 1
-                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: "▶"; color: "#FFFFFF"; font.pointSize: 9 }
-                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: qsTr("PAN R"); color: "#FFFFFF"; font.pointSize: 6; font.bold: true }
+                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: "▶"; color: CompanyTheme.textPrimary; font.pointSize: 9 }
+                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: qsTr("PAN R"); color: CompanyTheme.textPrimary; font.pointSize: 6; font.bold: true }
                     }
                     MouseArea {
                         id: rightM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
@@ -2546,13 +2546,13 @@ Item {
                 // Tilt Down (Pitch Down)
                 Rectangle {
                     width: 40; height: 36; radius: 3
-                    color: downM.containsMouse ? CompanyTheme.djiBlue : CompanyTheme.bgCardSecondary
+                    color: downM.containsMouse ? CompanyTheme.hoverRed : CompanyTheme.bgCardSecondary
                     border.color: downM.containsMouse ? CompanyTheme.djiCyan : CompanyTheme.borderCard; border.width: 1
                     Column {
                         anchors.centerIn: parent
                         spacing: 1
-                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: "▼"; color: "#FFFFFF"; font.pointSize: 9 }
-                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: qsTr("DOWN"); color: "#FFFFFF"; font.pointSize: 6; font.bold: true }
+                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: "▼"; color: CompanyTheme.textPrimary; font.pointSize: 9 }
+                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: qsTr("DOWN"); color: CompanyTheme.textPrimary; font.pointSize: 6; font.bold: true }
                     }
                     MouseArea {
                         id: downM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
@@ -2579,9 +2579,9 @@ Item {
 
                 Rectangle {
                     Layout.fillWidth: true; height: 24; radius: 3
-                    color: horizM.containsMouse ? CompanyTheme.djiBlue : CompanyTheme.bgCardSecondary
+                    color: horizM.containsMouse ? CompanyTheme.hoverRed : CompanyTheme.bgCardSecondary
                     border.color: CompanyTheme.borderCard; border.width: 1
-                    Text { anchors.centerIn: parent; text: "0° LEVEL"; color: "#FFFFFF"; font.pointSize: 7; font.bold: true }
+                    Text { anchors.centerIn: parent; text: "0° LEVEL"; color: CompanyTheme.textPrimary; font.pointSize: 7; font.bold: true }
                     MouseArea {
                         id: horizM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                         onClicked: gimbalControlPanel.sendGimbalMove(0, 0, false)
@@ -2590,9 +2590,9 @@ Item {
 
                 Rectangle {
                     Layout.fillWidth: true; height: 24; radius: 3
-                    color: tactM.containsMouse ? CompanyTheme.djiBlue : CompanyTheme.bgCardSecondary
+                    color: tactM.containsMouse ? CompanyTheme.hoverRed : CompanyTheme.bgCardSecondary
                     border.color: CompanyTheme.borderCard; border.width: 1
-                    Text { anchors.centerIn: parent; text: "-45° TACT"; color: "#FFFFFF"; font.pointSize: 7; font.bold: true }
+                    Text { anchors.centerIn: parent; text: "-45° TACT"; color: CompanyTheme.textPrimary; font.pointSize: 7; font.bold: true }
                     MouseArea {
                         id: tactM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                         onClicked: gimbalControlPanel.sendGimbalMove(-45, 0, false)
@@ -2601,9 +2601,9 @@ Item {
 
                 Rectangle {
                     Layout.fillWidth: true; height: 24; radius: 3
-                    color: nadirM.containsMouse ? CompanyTheme.djiBlue : CompanyTheme.bgCardSecondary
+                    color: nadirM.containsMouse ? CompanyTheme.hoverRed : CompanyTheme.bgCardSecondary
                     border.color: CompanyTheme.borderCard; border.width: 1
-                    Text { anchors.centerIn: parent; text: "-90° NADIR"; color: "#FFFFFF"; font.pointSize: 7; font.bold: true }
+                    Text { anchors.centerIn: parent; text: "-90° NADIR"; color: CompanyTheme.textPrimary; font.pointSize: 7; font.bold: true }
                     MouseArea {
                         id: nadirM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                         onClicked: gimbalControlPanel.sendGimbalMove(-90, 0, false)
@@ -2646,18 +2646,16 @@ Item {
         anchors.leftMargin: root._isNarrow ? CompanyTheme.spacingMd : 0
         anchors.horizontalCenter: root._isNarrow ? undefined : parent.horizontalCenter
         z: 30
-        height: 28
-        radius: CompanyTheme.radiusSm
+        height: 34
+        radius: height / 2
         color: CompanyTheme.bgGlass
-        border.color: CompanyTheme.borderGlass
-        border.width: 1
-        implicitWidth: toolbarLayout.implicitWidth + 4
+        implicitWidth: toolbarLayout.implicitWidth + 8
 
         RowLayout {
             id: toolbarLayout
             anchors.fill: parent
-            anchors.margins: 2
-            spacing: 3
+            anchors.margins: 4
+            spacing: 2
 
             Repeater {
                 model: root._vioUi ? [
@@ -2682,15 +2680,12 @@ Item {
 
                     Layout.preferredWidth: root._isNarrow ? 76 : 94
                     Layout.fillHeight: true
-                    radius: CompanyTheme.radiusSm - 1
+                    radius: height / 2
                     color: {
                         if (modeBtn.isSelected) return CompanyTheme.djiBlue
                         if (modeBtn.isHovered) return CompanyTheme.bgCardHover
                         return "transparent"
                     }
-
-                    border.color: modeBtn.isSelected ? CompanyTheme.djiCyan : "transparent"
-                    border.width: 1
 
                     RowLayout {
                         anchors.centerIn: parent
@@ -2706,7 +2701,7 @@ Item {
                         Text {
                             text: modeBtn.modelData.label
                             color: modeBtn.isSelected ? "#FFFFFF" : (modeBtn.isHovered ? CompanyTheme.textPrimary : CompanyTheme.textSecondary)
-                            font.pointSize: 7
+                            font.pointSize: 7.5
                             font.bold: modeBtn.isSelected
                             font.letterSpacing: 0.5
                         }
@@ -2821,22 +2816,20 @@ Item {
         visible: root._vioUi && (_view === "IR" || _view === "DUAL" || _view === "PIP" || _view === "PIP_IR")
         // Top-left, just below DashboardView's MAP / CAMERA switcher (narrow: below the left-stacked mode bar)
         anchors.top: root._isNarrow ? modeToolbar.bottom : parent.top
-        anchors.topMargin: root._isNarrow ? 6 : 48
+        anchors.topMargin: root._isNarrow ? 6 : 60
         anchors.left: parent.left
         anchors.leftMargin: CompanyTheme.spacingMd
         z: 30
-        height: 24
-        radius: CompanyTheme.radiusSm
+        height: 30
+        radius: height / 2
         color: CompanyTheme.bgGlass
-        border.color: CompanyTheme.borderGlass
-        border.width: 1
-        implicitWidth: paletteLayout.implicitWidth + 4
+        implicitWidth: paletteLayout.implicitWidth + 8
 
         RowLayout {
             id: paletteLayout
             anchors.fill: parent
-            anchors.margins: 2
-            spacing: 3
+            anchors.margins: 4
+            spacing: 2
 
             Repeater {
                 model: [
@@ -2850,9 +2843,9 @@ Item {
                     required property var modelData
                     readonly property bool isSelected: root._payload !== null && root._payload.thermalPalette === paletteBtn.modelData.id
 
-                    Layout.preferredWidth: 76
+                    Layout.preferredWidth: 80
                     Layout.fillHeight: true
-                    radius: CompanyTheme.radiusSm - 1
+                    radius: height / 2
                     color: paletteBtn.isSelected ? CompanyTheme.djiBlue : (paletteMouseArea.containsMouse ? CompanyTheme.bgCardHover : "transparent")
 
                     Text {
@@ -2876,12 +2869,10 @@ Item {
             Rectangle {
                 id: pipSwapBtn
                 visible: vioPaletteBar._view === "PIP" || vioPaletteBar._view === "PIP_IR"
-                Layout.preferredWidth: 56
+                Layout.preferredWidth: 60
                 Layout.fillHeight: true
-                radius: CompanyTheme.radiusSm - 1
-                color: pipSwapMouseArea.containsMouse ? CompanyTheme.bgCardHover : "transparent"
-                border.color: CompanyTheme.borderCard
-                border.width: 1
+                radius: height / 2
+                color: pipSwapMouseArea.containsMouse ? CompanyTheme.bgCardHover : CompanyTheme.tintSoft
 
                 Text {
                     anchors.centerIn: parent
@@ -2907,13 +2898,13 @@ Item {
         id: vioLinkLostBanner
         visible: root._vioUi && root._payload !== null && !root._payload.cameraConnected
         anchors.top: modeToolbar.bottom
-        anchors.topMargin: 4
+        anchors.topMargin: 8
         anchors.horizontalCenter: modeToolbar.horizontalCenter
         z: 30
-        height: 22
-        width: linkLostText.implicitWidth + 20
-        radius: CompanyTheme.radiusSm
-        color: Qt.rgba(0.94, 0.27, 0.27, 0.85)
+        height: 26
+        width: linkLostText.implicitWidth + 28
+        radius: height / 2
+        color: Qt.rgba(0.89, 0.075, 0.106, 0.85)
 
         Text {
             id: linkLostText
@@ -2940,9 +2931,9 @@ Item {
 
         background: Rectangle {
             color: CompanyTheme.bgSidebar
-            radius: CompanyTheme.radiusMd
+            radius: 14
             border.color: CompanyTheme.borderCard
-            border.width: 1
+            border.width: 0
         }
 
         contentItem: ColumnLayout {
@@ -2964,7 +2955,7 @@ Item {
                 }
             }
 
-            Rectangle { Layout.fillWidth: true; height: 1; color: CompanyTheme.borderCard }
+            Rectangle { Layout.fillWidth: true; height: 1; color: CompanyTheme.tintSoft }
 
             Text {
                 text: qsTr("Protocol / Source")
@@ -2987,15 +2978,13 @@ Item {
                         readonly property bool isCur: QGroundControl.settingsManager.videoSettings.videoSource.rawValue === modelData.val
                         Layout.fillWidth: true
                         height: 26
-                        radius: CompanyTheme.radiusSm
-                        color: isCur ? CompanyTheme.primaryDim : CompanyTheme.bgInput
-                        border.color: isCur ? CompanyTheme.primary : CompanyTheme.borderCard
-                        border.width: 1
+                        radius: height / 2
+                        color: isCur ? CompanyTheme.primary : CompanyTheme.tintSoft
 
                         Text {
                             anchors.centerIn: parent
                             text: modelData.label
-                            color: isCur ? CompanyTheme.primary : CompanyTheme.textSecondary
+                            color: isCur ? CompanyTheme.textLight : CompanyTheme.textSecondary
                             font.bold: isCur
                             font.pointSize: CompanyTheme.fontTiny
                         }
@@ -3024,7 +3013,7 @@ Item {
                 Rectangle {
                     Layout.fillWidth: true
                     height: 30
-                    radius: CompanyTheme.radiusSm
+                    radius: 10
                     color: CompanyTheme.bgInput
                     border.color: CompanyTheme.borderCard
                     border.width: 1
@@ -3050,10 +3039,8 @@ Item {
                     Rectangle {
                         Layout.fillWidth: true
                         height: 24
-                        radius: CompanyTheme.radiusSm
-                        color: CompanyTheme.bgCardSecondary
-                        border.color: CompanyTheme.borderCard
-                        border.width: 1
+                        radius: height / 2
+                        color: CompanyTheme.tintSoft
 
                         Text {
                             anchors.centerIn: parent
@@ -3081,10 +3068,8 @@ Item {
                     Rectangle {
                         Layout.fillWidth: true
                         height: 24
-                        radius: CompanyTheme.radiusSm
-                        color: CompanyTheme.bgCardSecondary
-                        border.color: CompanyTheme.borderCard
-                        border.width: 1
+                        radius: height / 2
+                        color: CompanyTheme.tintSoft
 
                         Text {
                             anchors.centerIn: parent
@@ -3120,10 +3105,8 @@ Item {
                     Rectangle {
                         Layout.fillWidth: true
                         height: 24
-                        radius: CompanyTheme.radiusSm
-                        color: CompanyTheme.bgCardSecondary
-                        border.color: CompanyTheme.borderCard
-                        border.width: 1
+                        radius: height / 2
+                        color: CompanyTheme.tintSoft
 
                         Text {
                             anchors.centerIn: parent
@@ -3146,10 +3129,8 @@ Item {
                     Rectangle {
                         Layout.fillWidth: true
                         height: 24
-                        radius: CompanyTheme.radiusSm
-                        color: CompanyTheme.bgCardSecondary
-                        border.color: CompanyTheme.borderCard
-                        border.width: 1
+                        radius: height / 2
+                        color: CompanyTheme.tintSoft
 
                         Text {
                             anchors.centerIn: parent
@@ -3180,7 +3161,7 @@ Item {
                 Rectangle {
                     Layout.fillWidth: true
                     height: 30
-                    radius: CompanyTheme.radiusSm
+                    radius: 10
                     color: CompanyTheme.bgInput
                     border.color: CompanyTheme.borderCard
                     border.width: 1
@@ -3205,10 +3186,8 @@ Item {
                     Rectangle {
                         Layout.fillWidth: true
                         height: 24
-                        radius: CompanyTheme.radiusSm
-                        color: CompanyTheme.bgCardSecondary
-                        border.color: CompanyTheme.borderCard
-                        border.width: 1
+                        radius: height / 2
+                        color: CompanyTheme.tintSoft
 
                         Text {
                             anchors.centerIn: parent
@@ -3231,10 +3210,8 @@ Item {
                     Rectangle {
                         Layout.fillWidth: true
                         height: 24
-                        radius: CompanyTheme.radiusSm
-                        color: CompanyTheme.bgCardSecondary
-                        border.color: CompanyTheme.borderCard
-                        border.width: 1
+                        radius: height / 2
+                        color: CompanyTheme.tintSoft
 
                         Text {
                             anchors.centerIn: parent

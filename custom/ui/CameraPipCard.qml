@@ -196,7 +196,7 @@ Item {
                         Text {
                             anchors.centerIn: parent
                             text: "EO"
-                            color: root.activeSensor === "RGB" ? "#000000" : CompanyTheme.textSecondary
+                            color: root.activeSensor === "RGB" ? CompanyTheme.textLight : CompanyTheme.textSecondary
                             font.pointSize: 7
                             font.bold: true
                         }
@@ -215,7 +215,7 @@ Item {
                         Text {
                             anchors.centerIn: parent
                             text: "IR"
-                            color: root.activeSensor === "IR" ? "#000000" : CompanyTheme.textSecondary
+                            color: root.activeSensor === "IR" ? CompanyTheme.textLight : CompanyTheme.textSecondary
                             font.pointSize: 7
                             font.bold: true
                         }

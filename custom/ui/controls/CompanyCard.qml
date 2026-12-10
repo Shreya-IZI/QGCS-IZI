@@ -12,9 +12,9 @@ Rectangle {
     default property alias content: contentContainer.data
 
     color: isElevated ? CompanyTheme.bgCardElevated : CompanyTheme.bgCard
-    radius: CompanyTheme.radiusMd
-    border.color: root.headerAccent !== "transparent" ? Qt.rgba(headerAccent.r, headerAccent.g, headerAccent.b, 0.4) : CompanyTheme.borderCard
-    border.width: 1
+    radius: 14
+    border.color: Qt.rgba(headerAccent.r, headerAccent.g, headerAccent.b, 0.4)
+    border.width: root.headerAccent.a > 0 ? 1 : 0
     clip: true
 
     implicitWidth: 320

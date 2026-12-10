@@ -39,15 +39,6 @@ Rectangle {
         NumberAnimation { duration: 150; easing.type: Easing.InOutQuad }
     }
 
-    // Right border line
-    Rectangle {
-        anchors.top: parent.top
-        anchors.bottom: parent.bottom
-        anchors.right: parent.right
-        width: 1
-        color: CompanyTheme.borderCard
-    }
-
     ColumnLayout {
         anchors.fill: parent
         anchors.topMargin: CompanyTheme.spacingSm
@@ -118,10 +109,7 @@ Rectangle {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            root.closeRequested()
-                            root.isExpanded = false
-                        }
+                        onClicked: root.closeRequested()
                     }
                 }
             }
@@ -131,20 +119,9 @@ Rectangle {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                // Only toggle if not clicking the close button area
-                onClicked: (mouse) => {
-                    if (root.isExpanded && mouse.x > width - 36) {
-                        root.closeRequested()
-                        root.isExpanded = false
-                    } else {
-                        root.isExpanded = !root.isExpanded
-                    }
-                }
+                onClicked: root.closeRequested()
             }
 
-            ToolTip.visible: toggleMouseArea.containsMouse && !root.isExpanded
-            ToolTip.delay: 400
-            ToolTip.text: qsTr("Toggle Sidebar")
         }
 
         // Section Divider
@@ -197,22 +174,9 @@ Rectangle {
                         readonly property bool isHovered: opMouseArea.containsMouse
 
                         color: {
-                            if (isSelected) return CompanyTheme.bgCardHover
-                            if (isHovered) return CompanyTheme.bgCard
+                            if (isSelected) return CompanyTheme.primary
+                            if (isHovered) return CompanyTheme.hoverRed
                             return "transparent"
-                        }
-                        border.color: isSelected ? CompanyTheme.borderActive : "transparent"
-                        border.width: 1
-
-                        // Left active indicator
-                        Rectangle {
-                            anchors.left: parent.left
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 3
-                            height: 18
-                            radius: 1.5
-                            color: CompanyTheme.textLight
-                            visible: opItem.isSelected
                         }
 
                         RowLayout {
@@ -756,20 +720,9 @@ Rectangle {
                         readonly property bool isHovered: vehicleMouseArea.containsMouse
 
                         color: {
-                            if (isSelected) return CompanyTheme.primaryDim
-                            if (isHovered) return CompanyTheme.bgCard
+                            if (isSelected) return CompanyTheme.primary
+                            if (isHovered) return CompanyTheme.hoverRed
                             return "transparent"
-                        }
-
-                        // Left active indicator
-                        Rectangle {
-                            anchors.left: parent.left
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 3
-                            height: 18
-                            radius: 1.5
-                            color: CompanyTheme.primary
-                            visible: vehicleItem.isSelected
                         }
 
                         RowLayout {
@@ -786,7 +739,7 @@ Rectangle {
                                     anchors.centerIn: parent
                                     name: vehicleItem.modelData.icon
                                     size: 15
-                                    color: vehicleItem.isSelected ? CompanyTheme.primary : (vehicleItem.isHovered ? CompanyTheme.textPrimary : CompanyTheme.textSecondary)
+                                    color: vehicleItem.isSelected ? CompanyTheme.textLight : (vehicleItem.isHovered ? CompanyTheme.textPrimary : CompanyTheme.textSecondary)
                                 }
                             }
 
@@ -866,20 +819,9 @@ Rectangle {
                         readonly property bool isHovered: toolMouseArea.containsMouse
 
                         color: {
-                            if (isSelected) return CompanyTheme.primaryDim
-                            if (isHovered) return CompanyTheme.bgCard
+                            if (isSelected) return CompanyTheme.primary
+                            if (isHovered) return CompanyTheme.hoverRed
                             return "transparent"
-                        }
-
-                        // Left active indicator
-                        Rectangle {
-                            anchors.left: parent.left
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 3
-                            height: 18
-                            radius: 1.5
-                            color: CompanyTheme.primary
-                            visible: toolItem.isSelected
                         }
 
                         RowLayout {
@@ -896,7 +838,7 @@ Rectangle {
                                     anchors.centerIn: parent
                                     name: toolItem.modelData.icon
                                     size: 15
-                                    color: toolItem.isSelected ? CompanyTheme.primary : (toolItem.isHovered ? CompanyTheme.textPrimary : CompanyTheme.textSecondary)
+                                    color: toolItem.isSelected ? CompanyTheme.textLight : (toolItem.isHovered ? CompanyTheme.textPrimary : CompanyTheme.textSecondary)
                                 }
                             }
 
