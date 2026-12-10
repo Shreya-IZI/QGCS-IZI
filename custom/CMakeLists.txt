@@ -23,6 +23,10 @@ endif()
 qt_add_library(CompanyUIModule STATIC)
 qgc_configure_target(CompanyUIModule)
 
+if(MSVC)
+    target_compile_options(CompanyUIModule PRIVATE /bigobj)
+endif()
+
 set(COMPANY_UI_QML_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/CompanyTheme.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/CompanyTelemetry.qml

@@ -165,40 +165,6 @@ Rectangle {
     // ------------------------------------------------------------------------
     // 2. HEADER BAR
     // ------------------------------------------------------------------------
-    // Weather button below the header, top-right (static until its panel is specified)
-    Rectangle {
-        id: weatherButton
-        anchors.top: headerBar.bottom
-        anchors.right: parent.right
-        anchors.topMargin: Math.round(16 * root._s)
-        anchors.rightMargin: root._margin
-        width: Math.round(64 * root._s)
-        height: width
-        radius: width / 2
-        z: 20
-        color: weatherMouse.containsMouse ? CompanyTheme.hoverRed : root._panel
-        Behavior on color { ColorAnimation { duration: 120 } }
-
-        Image {
-            anchors.centerIn: parent
-            width: Math.round(parent.width * 0.68)
-            height: width
-            source: "qrc:/res/images/weather.png"
-            sourceSize.width: 128
-            sourceSize.height: 128
-            fillMode: Image.PreserveAspectFit
-            mipmap: true
-            smooth: true
-        }
-
-        MouseArea {
-            id: weatherMouse
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-        }
-    }
-
     Rectangle {
         id: headerBar
         anchors.top: parent.top
