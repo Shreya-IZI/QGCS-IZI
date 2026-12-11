@@ -441,7 +441,7 @@ Rectangle {
 
         Text {
             Layout.topMargin: Math.round(24 * root._heroK)
-            text: qsTr("IZI Ground\nControl System")
+            text: qsTr("IZI Ground\nControl Station")
             color: CompanyTheme.textPrimary
             font.pixelSize: Math.round(76 * root._heroK)
             font.bold: true
@@ -774,7 +774,7 @@ Rectangle {
                             return qsTr("NO VEHICLE CONNECTED")
                         }
                         color: CompanyTheme.textPrimary
-                        font.pointSize: 9
+                        font.pointSize: 10
                         font.bold: true
                     }
 
@@ -788,7 +788,7 @@ Rectangle {
                             return qsTr("Awaiting Telemetry Link")
                         }
                         color: CompanyTheme.textSecondary
-                        font.pointSize: 7.5
+                        font.pointSize: 8.5
                     }
                 }
             }
@@ -822,7 +822,7 @@ Rectangle {
 
                     IconVector {
                         name: readout.modelData.icon
-                        size: 12
+                        size: 14
                         color: CompanyTheme.textSecondary
                     }
 
@@ -832,13 +832,13 @@ Rectangle {
                         Text {
                             text: readout.modelData.label
                             color: CompanyTheme.textSecondary
-                            font.pointSize: 7
+                            font.pointSize: 8.5
                         }
 
                         Text {
                             text: readout.modelData.value
                             color: root._hasVehicle ? CompanyTheme.textPrimary : CompanyTheme.textSecondary
-                            font.pointSize: 9
+                            font.pointSize: 10.5
                             font.bold: true
                             font.family: CompanyTheme.fontMono
                         }
