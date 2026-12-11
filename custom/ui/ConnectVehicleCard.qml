@@ -6,6 +6,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QGroundControl
+import QGroundControl.Controls
 import Company.UI
 
 // Modal card for connecting to a vehicle: a new TCP / UDP / Serial link entered by the operator, or a saved link

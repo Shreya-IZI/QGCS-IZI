@@ -555,7 +555,7 @@ ApplicationWindow {
                 ac.autoConnectSiKRadio.rawValue = true
             }
         }
-        if (QGroundControl.settingsManager && QGroundControl.settingsManager.appSettings) {
+        if (Qt.platform.os === "android" && QGroundControl.settingsManager && QGroundControl.settingsManager.appSettings) {
             var app = QGroundControl.settingsManager.appSettings
             if (app.androidUsePosixSerial && !app.androidUsePosixSerial.rawValue) {
                 app.androidUsePosixSerial.rawValue = true

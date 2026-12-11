@@ -1400,7 +1400,7 @@ Item {
                                                 // Type badge
                                                 Rectangle {
                                                     radius: 3
-                                                    color: CompanyTheme.bgDark
+                                                    color: CompanyTheme.bgCard
                                                     border.color: CompanyTheme.borderSubtle
                                                     border.width: 1
                                                     implicitWidth: typeText.implicitWidth + 8
@@ -1425,7 +1425,7 @@ Item {
                                                 // AutoConnect badge
                                                 Rectangle {
                                                     radius: 3
-                                                    color: (linkCardItem.linkObj && linkCardItem.linkObj.autoConnect) ? Qt.rgba(CompanyTheme.success.r, CompanyTheme.success.g, CompanyTheme.success.b, 0.15) : CompanyTheme.bgDark
+                                                    color: (linkCardItem.linkObj && linkCardItem.linkObj.autoConnect) ? Qt.rgba(CompanyTheme.success.r, CompanyTheme.success.g, CompanyTheme.success.b, 0.15) : CompanyTheme.bgCard
                                                     border.color: (linkCardItem.linkObj && linkCardItem.linkObj.autoConnect) ? Qt.rgba(CompanyTheme.success.r, CompanyTheme.success.g, CompanyTheme.success.b, 0.4) : CompanyTheme.borderSubtle
                                                     border.width: 1
                                                     implicitWidth: autoText.implicitWidth + 8
