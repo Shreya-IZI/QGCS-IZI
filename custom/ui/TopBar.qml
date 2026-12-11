@@ -358,12 +358,9 @@ Rectangle {
                     spacing: 0
                     RowLayout {
                         spacing: 4
-                        Text {
-                            text: "GCS"
+                        GcsWordmark {
+                            Layout.alignment: Qt.AlignVCenter
                             color: CompanyTheme.textPrimary
-                            font.pointSize: CompanyTheme.fontH2
-                            font.bold: true
-                            font.letterSpacing: 1.0
                         }
                         Rectangle {
                             readonly property bool isTether: (typeof SafeTManager !== "undefined" && SafeTManager) || (typeof safeTManager !== "undefined" && safeTManager)
@@ -713,35 +710,18 @@ Rectangle {
                                 }
 
                                 Button {
-                                    text: qsTr("Exit GCS")
-                                    contentItem: RowLayout {
-                                        spacing: 4
-                                        IconVector {
-                                            name: "power"
-                                            size: 11
-                                            color: CompanyTheme.danger
-                                        }
-                                        Text {
-                                            text: qsTr("Exit")
-                                            color: CompanyTheme.danger
-                                            font.pointSize: 8
-                                            font.bold: true
-                                        }
+                                    text: qsTr("Close")
+                                    contentItem: Text {
+                                        text: "✕  " + qsTr("Close")
+                                        color: CompanyTheme.textSecondary
+                                        font.pointSize: 8
+                                        font.bold: true
                                     }
                                     background: Rectangle {
                                         radius: 3
-                                        color: parent.hovered ? CompanyTheme.dangerDim : "transparent"
-                                        border.color: parent.hovered ? CompanyTheme.danger : "transparent"
-                                        border.width: 1
+                                        color: parent.hovered ? CompanyTheme.bgCardHover : "transparent"
                                     }
-                                    onClicked: {
-                                        iziMenuPopup.close()
-                                        if (typeof mainWindow !== "undefined" && mainWindow.finishCloseProcess) {
-                                            mainWindow.finishCloseProcess()
-                                        } else {
-                                            Qt.quit()
-                                        }
-                                    }
+                                    onClicked: iziMenuPopup.close()
                                 }
                             }
                         }
@@ -1136,6 +1116,10 @@ Rectangle {
                     if (root._hasVehicle) {
                         return connectMouse.containsMouse ? CompanyTheme.hoverRed : CompanyTheme.tintSoft
                     }
+                    if (CompanyTheme.isSunlightMode) {
+                        if (connectMouse.pressed) return CompanyTheme.bgCardElevated
+                        return connectMouse.containsMouse ? CompanyTheme.bgCardSecondary : CompanyTheme.bgCard
+                    }
                     if (connectMouse.pressed) return Qt.darker(CompanyTheme.brandRed, 1.15)
                     return connectMouse.containsMouse ? CompanyTheme.brandRedHover : CompanyTheme.brandRed
                 }
@@ -1151,12 +1135,13 @@ Rectangle {
                         visible: !root._hasVehicle
                         name: "chain_link"
                         size: 14
-                        color: CompanyTheme.textLight
+                        color: CompanyTheme.isSunlightMode ? CompanyTheme.brandRed : CompanyTheme.textLight
                     }
 
                     Text {
                         text: root._hasVehicle ? qsTr("Disconnect") : qsTr("Connect Vehicle")
-                        color: root._hasVehicle ? CompanyTheme.textPrimary : CompanyTheme.textLight
+                        color: root._hasVehicle ? CompanyTheme.textPrimary
+                                                : (CompanyTheme.isSunlightMode ? CompanyTheme.brandRed : CompanyTheme.textLight)
                         font.pointSize: CompanyTheme.fontSmall
                         font.bold: true
                     }

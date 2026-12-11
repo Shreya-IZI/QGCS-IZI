@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 // qmllint disable unqualified
 
 import QtQuick
+import QtQuick.Effects
 import QtQuick.Layouts
 import Company.UI
 
@@ -34,7 +35,10 @@ Item {
     readonly property bool _step3Lit: _connecting && _pendingResult === "success" && _elapsed >= Math.max(1600, _resultAt)
 
     readonly property color _accent: CompanyTheme.brandRed
-    readonly property color _nodeFill: Qt.rgba(0.06, 0.07, 0.08, 0.95)
+    readonly property bool  _light: CompanyTheme.isSunlightMode
+    readonly property color _nodeFill: _light ? CompanyTheme.bgCard : Qt.rgba(0.06, 0.07, 0.08, 0.95)
+    // Foreground drawn on the overlay's own surfaces (white in dark mode, near-black in light mode)
+    readonly property color _ink: _light ? CompanyTheme.textPrimary : "#FFFFFF"
 
     anchors.fill: parent
     z: 2100
@@ -112,7 +116,7 @@ Item {
     Rectangle {
         id: backdrop
         anchors.fill: parent
-        color: Qt.rgba(0.01, 0.02, 0.03, 0.78)
+        color: root._light ? Qt.rgba(0.95, 0.95, 0.96, 0.86) : Qt.rgba(0.01, 0.02, 0.03, 0.78)
         opacity: root._active ? 1 : 0
         Behavior on opacity { NumberAnimation { duration: 300 } }
 
@@ -151,6 +155,8 @@ Item {
                         anchors.fill: parent
                         radius: width / 2
                         color: root._nodeFill
+                        border.color: root._light ? CompanyTheme.borderCard : "transparent"
+                        border.width: 1
                     }
 
                     // Spinner arc while connecting
@@ -182,18 +188,14 @@ Item {
                         anchors.centerIn: parent
                         width: 52
                         height: 39
-                        color: "#FFFFFF"
+                        color: root._ink
                         accentColor: root._accent
                     }
                 }
 
-                Text {
+                GcsWordmark {
                     Layout.alignment: Qt.AlignHCenter
-                    text: qsTr("IZI GCS")
-                    color: CompanyTheme.textPrimary
-                    font.pixelSize: 13
-                    font.bold: true
-                    font.letterSpacing: 0.5
+                    letterHeight: 16
                 }
             }
 
@@ -217,7 +219,7 @@ Item {
                             width: 10
                             height: 4
                             radius: 2
-                            color: Qt.rgba(1, 1, 1, 0.22)
+                            color: root._light ? Qt.rgba(0, 0, 0, 0.18) : Qt.rgba(1, 1, 1, 0.22)
                         }
                     }
                 }
@@ -257,7 +259,7 @@ Item {
                         height: 12
                         radius: 6
                         y: track.height / 2 - 6
-                        color: "#FFFFFF"
+                        color: root._ink
                         visible: root._connecting
 
                         SequentialAnimation on x {
@@ -347,7 +349,11 @@ Item {
                         width: parent.width
                         height: parent.height
                         radius: width / 2
-                        color: root.phase === "success" ? root._accent : (root._failedLook ? Qt.rgba(0.16, 0.17, 0.20, 0.95) : root._nodeFill)
+                        color: root.phase === "success" ? root._accent
+                                                        : (root._failedLook ? (root._light ? CompanyTheme.bgCardElevated : Qt.rgba(0.16, 0.17, 0.20, 0.95))
+                                                                            : root._nodeFill)
+                        border.color: root._light && root.phase !== "success" ? CompanyTheme.borderCard : "transparent"
+                        border.width: 1
                         Behavior on color { ColorAnimation { duration: 300 } }
 
                         Image {
@@ -364,6 +370,13 @@ Item {
                             smooth: true
                             opacity: root._failedLook ? 0.4 : 1.0
                             Behavior on opacity { NumberAnimation { duration: 300 } }
+
+                            // The artwork is white: darken it on the light circle (it stays white on the red success fill)
+                            layer.enabled: root._light && root.phase !== "success"
+                            layer.effect: MultiEffect {
+                                colorization: 1.0
+                                colorizationColor: CompanyTheme.textPrimary
+                            }
 
                             SequentialAnimation on y {
                                 running: root._active && !root._failedLook
@@ -449,13 +462,13 @@ Item {
                         width: 10
                         height: 10
                         radius: 5
-                        color: step.modelData.lit ? root._accent : Qt.rgba(1, 1, 1, 0.25)
+                        color: step.modelData.lit ? root._accent : (root._light ? Qt.rgba(0, 0, 0, 0.18) : Qt.rgba(1, 1, 1, 0.25))
                         Behavior on color { ColorAnimation { duration: 300 } }
                     }
 
                     Text {
                         text: step.modelData.label
-                        color: step.modelData.lit ? "#FFFFFF" : CompanyTheme.textMuted
+                        color: step.modelData.lit ? root._ink : CompanyTheme.textMuted
                         font.pixelSize: 14
                         font.weight: Font.DemiBold
                         Behavior on color { ColorAnimation { duration: 300 } }
@@ -473,7 +486,8 @@ Item {
             Text {
                 Layout.alignment: Qt.AlignHCenter
                 text: root.phase === "success" ? qsTr("Connection established") : qsTr("Connection blocked")
-                color: root.phase === "success" ? "#FFFFFF" : "#FF6B70"
+                // Light mode uses a deeper red so the title keeps contrast on the pale backdrop
+                color: root.phase === "success" ? root._ink : (root._light ? "#C8102E" : "#FF6B70")
                 font.pixelSize: 26
                 font.weight: Font.ExtraBold
             }
@@ -497,7 +511,9 @@ Item {
         width: Math.min(460, parent.width - 48)
         height: popupColumn.implicitHeight + 44
         radius: 14
-        color: Qt.rgba(0.05, 0.06, 0.07, 0.97)
+        color: root._light ? CompanyTheme.bgCard : Qt.rgba(0.05, 0.06, 0.07, 0.97)
+        border.color: root._light ? CompanyTheme.borderCard : "transparent"
+        border.width: 1
         visible: opacity > 0
         opacity: root.phase === "error" ? 1 : 0
         Behavior on opacity { NumberAnimation { duration: 300 } }
@@ -555,14 +571,15 @@ Item {
                         radius: height / 2
                         color: modelData.primary
                                ? (popupMouse.containsMouse ? CompanyTheme.brandRedHover : CompanyTheme.brandRed)
-                               : (popupMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(1, 1, 1, 0.08))
+                               : (root._light ? (popupMouse.containsMouse ? CompanyTheme.tintStrong : CompanyTheme.tintSoft)
+                                              : (popupMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(1, 1, 1, 0.08)))
                         Behavior on color { ColorAnimation { duration: 120 } }
 
                         Text {
                             id: popupLabel
                             anchors.centerIn: parent
                             text: popupButton.modelData.label
-                            color: "#FFFFFF"
+                            color: popupButton.modelData.primary ? CompanyTheme.textLight : root._ink
                             font.pixelSize: 13
                             font.bold: true
                         }
