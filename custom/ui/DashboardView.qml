@@ -17,7 +17,6 @@ Item {
     readonly property bool _hasVehicle:         CompanyTelemetry.hasVehicle
     readonly property bool _isArmed:            CompanyTelemetry.armed
     readonly property bool _isFlying:           CompanyTelemetry.flying
-    readonly property string _flightMode:       CompanyTelemetry.flightMode
     readonly property real _heading:            CompanyTelemetry.heading
     readonly property bool _isNarrow:           width < 1024 || ScreenTools.isMobile
 
@@ -323,6 +322,15 @@ Item {
     }
 
     onCurrentSubViewChanged: {
+        if (primaryCameraView._vioUi) {
+            // VIO: the camera switches the view; the CameraView layout stays single full-screen
+            if (root.currentSubView === "EO_CAM" || root.currentSubView === "RGB_CAM") {
+                primaryCameraView.selectVioView("EO")
+            } else if (root.currentSubView === "IR_CAM" || root.currentSubView === "THERMAL_CAM") {
+                primaryCameraView.selectVioView("IR")
+            }
+            return
+        }
         if (root.currentSubView === "EO_CAM" || root.currentSubView === "RGB_CAM") {
             primaryCameraView.currentMode = "EO_CAMERA"
         } else if (root.currentSubView === "IR_CAM") {
@@ -342,18 +350,18 @@ Item {
         anchors.left: parent.left
         anchors.margins: CompanyTheme.spacingMd
         z: 20
-        height: 30
-        radius: CompanyTheme.radiusSm
+        height: 36
+        radius: 18
         color: CompanyTheme.bgGlass
-        border.color: CompanyTheme.borderGlass
-        border.width: 1
-        implicitWidth: switcherLayout.implicitWidth + 6
+        implicitWidth: switcherLayout.implicitWidth + 8
+
+        WheelBlocker { }
 
         RowLayout {
             id: switcherLayout
             anchors.fill: parent
-            anchors.margins: 2
-            spacing: 3
+            anchors.margins: 4
+            spacing: 2
 
             Repeater {
                 model: [
@@ -370,16 +378,14 @@ Item {
                     readonly property bool isSelected: root.currentSubView === switchBtn.modelData.id || (switchBtn.modelData.id === "CAM" && (root.currentSubView === "RGB_CAM" || root.currentSubView === "EO_CAM" || root.currentSubView === "IR_CAM" || root.currentSubView === "THERMAL_CAM"))
                     readonly property bool isHovered: switchMouseArea.containsMouse
 
-                    Layout.preferredWidth: 72
+                    Layout.preferredWidth: 84
                     Layout.fillHeight: true
-                    radius: CompanyTheme.radiusSm - 1
+                    radius: height / 2
                     color: {
                         if (switchBtn.isSelected) return CompanyTheme.djiBlue
                         if (switchBtn.isHovered) return CompanyTheme.bgCardHover
                         return "transparent"
                     }
-                    border.color: switchBtn.isSelected ? CompanyTheme.djiCyan : "transparent"
-                    border.width: 1
 
                     RowLayout {
                         anchors.centerIn: parent
@@ -395,7 +401,7 @@ Item {
                             text: switchBtn.modelData.label
                             color: switchBtn.isSelected ? "#FFFFFF" : (switchBtn.isHovered ? CompanyTheme.textPrimary : CompanyTheme.textSecondary)
                             font.pointSize: CompanyTheme.fontTiny
-                            font.bold: switchBtn.isSelected
+                            font.weight: switchBtn.isSelected ? Font.Bold : Font.DemiBold
                             font.letterSpacing: 0.5
                         }
                     }
@@ -415,13 +421,24 @@ Item {
     // ------------------------------------------------------------------------
     // 2b. Tactical Attitude Horizon HUD Overlay (Collapsible Avionics Widget)
     // ------------------------------------------------------------------------
+    // Starts under the view switcher; the operator can drag it anywhere on screen (position is not persisted)
     AttitudeHorizonHUD {
         id: attitudeHudOverlay
-        anchors.top: viewSwitcherPill.bottom
-        anchors.left: parent.left
-        anchors.margins: CompanyTheme.spacingMd
+        x: CompanyTheme.spacingMd
+        y: viewSwitcherPill.y + viewSwitcherPill.height + CompanyTheme.spacingMd
         z: 20
         visible: root.currentSubView === "MAP"
+
+        WheelBlocker { }
+
+        DragHandler {
+            target: attitudeHudOverlay
+            cursorShape: Qt.ClosedHandCursor
+            xAxis.minimum: 0
+            xAxis.maximum: root.width - attitudeHudOverlay.width
+            yAxis.minimum: 0
+            yAxis.maximum: root.height - attitudeHudOverlay.height
+        }
     }
 
     // ------------------------------------------------------------------------
@@ -432,11 +449,17 @@ Item {
         anchors.top: parent.top
         anchors.right: parent.right
         anchors.margins: CompanyTheme.spacingMd
+        // Clears TacticalMapView's top-right map-type selector (28 px tall)
+        anchors.topMargin: CompanyTheme.spacingMd + 28 + CompanyTheme.spacingSm
         z: 20
         visible: root.currentSubView === "MAP"
+        sourceVideoSink: primaryCameraView.rgbVideoSink
+        mirrorActive: root.currentSubView === "MAP" && root.visible
         onSwapRequested: (targetSubView) => {
             root.currentSubView = (targetSubView && targetSubView !== "") ? targetSubView : "EO_CAM"
         }
+
+        WheelBlocker { }
     }
 
     // ------------------------------------------------------------------------
@@ -455,6 +478,84 @@ Item {
     }
 
     // ------------------------------------------------------------------------
+    // 2e. GIMBAL button: opens the camera view's gimbal panel (the same one the G key toggles)
+    // ------------------------------------------------------------------------
+    GimbalControlOverlay {
+        id: gimbalControlWidget
+        anchors.bottom: bottomTelemetryStrip.top
+        anchors.right: parent.right
+        anchors.margins: CompanyTheme.spacingMd
+        z: 25
+        // The camera view's own control bar has the gimbal toggle
+        visible: !primaryCameraView.visible
+        collapsed: true
+        expandable: false
+        active: primaryCameraView.visible && primaryCameraView.showGimbalPad
+
+        WheelBlocker { }
+
+        onToggleRequested: {
+            if (!primaryCameraView.visible) {
+                // The gimbal panel lives in the camera view: switch there and open it
+                root.currentSubView = "CAM"
+                primaryCameraView.showGimbalPad = true
+            } else {
+                primaryCameraView.showGimbalPad = !primaryCameraView.showGimbalPad
+            }
+            primaryCameraView.forceActiveFocus()
+        }
+    }
+
+    // MISSION button above GIMBAL (takes GIMBAL's slot when that is hidden): opens the Mission / Plan page
+    Rectangle {
+        id: missionPlannerBtn
+        anchors.bottom: gimbalControlWidget.visible ? gimbalControlWidget.top : bottomTelemetryStrip.top
+        anchors.bottomMargin: gimbalControlWidget.visible ? CompanyTheme.spacingSm : CompanyTheme.spacingMd
+        anchors.right: gimbalControlWidget.right
+        z: 25
+        width: gimbalControlWidget.width
+        height: width
+        radius: 12
+        color: missionPlannerMouse.pressed ? CompanyTheme.primary : (missionPlannerMouse.containsMouse ? CompanyTheme.hoverRed : CompanyTheme.bgGlass)
+
+        Behavior on color { ColorAnimation { duration: 120 } }
+
+        WheelBlocker { }
+
+        ColumnLayout {
+            anchors.centerIn: parent
+            spacing: 2
+
+            IconVector {
+                Layout.alignment: Qt.AlignHCenter
+                name: "missions"
+                size: 15
+                color: CompanyTheme.textPrimary
+            }
+
+            Text {
+                Layout.alignment: Qt.AlignHCenter
+                text: qsTr("MISSION")
+                color: CompanyTheme.textPrimary
+                font.pointSize: 6.5
+                font.bold: true
+            }
+        }
+
+        MouseArea {
+            id: missionPlannerMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.navigateToTab(2)
+        }
+
+        ToolTip.visible: missionPlannerMouse.containsMouse
+        ToolTip.delay: 300
+        ToolTip.text: qsTr("Open Mission Planner")
+    }
+
+    // ------------------------------------------------------------------------
     // 3. Floating Bottom Operational Telemetry Strip (DJI Glass HUD)
     // ------------------------------------------------------------------------
     Rectangle {
@@ -469,6 +570,8 @@ Item {
         color: CompanyTheme.bgGlass
         border.color: CompanyTheme.borderGlass
         border.width: 1
+
+        WheelBlocker { }
 
         RowLayout {
             anchors.fill: parent
@@ -538,15 +641,108 @@ Item {
 
             Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 14; color: CompanyTheme.borderCard }
 
-            // Column 5: MODE
-            RowLayout {
-                spacing: 5
-                Text { text: "MODE"; color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny; font.bold: true }
-                Text {
-                    text: root._hasVehicle && root._flightMode !== "" ? root._flightMode.toUpperCase() : "STANDBY"
-                    color: CompanyTheme.primary
-                    font.pointSize: CompanyTheme.fontSmall
-                    font.bold: true
+            // Column 5: MODE (Interactive Flight Mode Selector)
+            Rectangle {
+                id: dashModePill
+                implicitWidth: dashModeRow.implicitWidth + 14
+                implicitHeight: 24
+                radius: CompanyTheme.radiusSm
+                color: dashModeMouse.containsMouse && root._hasVehicle ? CompanyTheme.bgCardElevated : CompanyTheme.bgCardSecondary
+                border.color: root._hasVehicle ? CompanyTheme.primary : CompanyTheme.borderCard
+                border.width: 1
+
+                RowLayout {
+                    id: dashModeRow
+                    anchors.centerIn: parent
+                    spacing: 5
+                    Text { text: "MODE"; color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny; font.bold: true }
+                    Text {
+                        text: root._hasVehicle && root._flightMode !== "" ? root._flightMode.toUpperCase() : "STANDBY"
+                        color: CompanyTheme.primary
+                        font.pointSize: CompanyTheme.fontSmall
+                        font.bold: true
+                    }
+                    Text {
+                        visible: root._hasVehicle
+                        text: "▾"
+                        color: CompanyTheme.primary
+                        font.pointSize: CompanyTheme.fontTiny
+                    }
+                }
+
+                MouseArea {
+                    id: dashModeMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: root._hasVehicle ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    onClicked: {
+                        if (root._hasVehicle && CompanyTelemetry.activeVehicle && CompanyTelemetry.activeVehicle.flightModes.length > 0) {
+                            dashFlightModePopup.open()
+                        }
+                    }
+                }
+
+                Popup {
+                    id: dashFlightModePopup
+                    y: parent.height + 4
+                    width: 210
+                    padding: 8
+                    modal: true
+                    focus: true
+                    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+                    background: Rectangle {
+                        color: CompanyTheme.bgSidebar
+                        radius: CompanyTheme.radiusMd
+                        border.color: CompanyTheme.borderCard
+                        border.width: 1
+                    }
+
+                    contentItem: ColumnLayout {
+                        spacing: 4
+
+                        Text {
+                            text: qsTr("SELECT FLIGHT MODE")
+                            color: CompanyTheme.textMuted
+                            font.pointSize: CompanyTheme.fontTiny
+                            font.bold: true
+                        }
+
+                        Repeater {
+                            model: (root._hasVehicle && CompanyTelemetry.activeVehicle) ? CompanyTelemetry.activeVehicle.flightModes : []
+                            delegate: Rectangle {
+                                required property string modelData
+                                readonly property bool isCurrent: modelData === root._flightMode
+                                Layout.fillWidth: true
+                                implicitHeight: 28
+                                radius: CompanyTheme.radiusSm
+                                color: isCurrent ? CompanyTheme.primary : (modeItemMouse.containsMouse ? CompanyTheme.bgCardElevated : CompanyTheme.bgCardSecondary)
+
+                                Text {
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: 10
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: modelData
+                                    color: isCurrent ? CompanyTheme.textLight : CompanyTheme.textPrimary
+                                    font.pointSize: CompanyTheme.fontSmall
+                                    font.bold: isCurrent
+                                }
+
+                                MouseArea {
+                                    id: modeItemMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        if (CompanyTelemetry.activeVehicle) {
+                                            CompanyTelemetry.activeVehicle.flightMode = modelData
+                                        }
+                                        dashFlightModePopup.close()
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -683,6 +879,7 @@ Item {
             hoverEnabled: true
             preventStealing: true
             onClicked: root.cancelActionConfirmation()
+            onWheel: (wheel) => wheel.accepted = true
         }
 
         Rectangle {
@@ -907,6 +1104,8 @@ Item {
         border.width: 1.5
         z: 99999
         visible: root._safetyNotificationVisible
+
+        WheelBlocker { }
 
         RowLayout {
             id: toastRow

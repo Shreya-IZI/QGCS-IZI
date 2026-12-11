@@ -1,29 +1,95 @@
 pragma ComponentBehavior: Bound
 // qmllint disable unqualified
 
+import QtCore
 import QtQuick
 import QtQuick.Layouts
+import QtMultimedia
 import QGroundControl
 import Company.UI
 
 Item {
     id: root
 
-    // Standard 16:9 aspect ratio card matching DJI FlightHub 2
-    implicitWidth: collapsed ? 36 : 300
-    implicitHeight: collapsed ? 36 : 180
+    // User-resizable card (drag the bottom-left grip); keeps the original 300x180 proportions
+    readonly property real _aspect: 0.6
+    readonly property real _minCardWidth: 240
+    // Up to 75% of the parent width, but never taller than the parent's free height below the card's top edge
+    readonly property real _maxCardWidth: Math.max(_minCardWidth, parent ? Math.min(parent.width * 0.75, (parent.height - y - CompanyTheme.spacingMd) / _aspect) : 900)
+    readonly property real _cardWidth: Math.min(Math.max(pipSizeSettings.cardWidth, _minCardWidth), _maxCardWidth)
+    property bool _resizing: false
+
+    implicitWidth: collapsed ? 36 : _cardWidth
+    implicitHeight: collapsed ? 36 : Math.round(_cardWidth * _aspect)
+
+    Settings {
+        id: pipSizeSettings
+        category: "Company_CameraPipCard"
+        property real cardWidth: 300
+    }
 
     property bool collapsed: false
     property string activeSensor: "RGB" // "RGB" or "IR"
 
+    // VIO mode: frames decoded for the main CameraView are mirrored into this card (no second decoder)
+    property var sourceVideoSink: null
+    property bool mirrorActive: false
+
     signal swapRequested(string targetSubView)
+
+    readonly property bool _vioUi: typeof iziVioCameraUi !== "undefined" && iziVioCameraUi === true
+    readonly property var _payload: (typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface) ? CompanyPayloadInterface : (typeof companyPayload !== "undefined" ? companyPayload : null)
+    readonly property var _mirror: (_vioUi && typeof iziPipVideoMirror !== "undefined") ? iziPipVideoMirror : null
+
+    Binding {
+        target: root._mirror
+        property: "source"
+        value: root.sourceVideoSink
+        when: root._mirror !== null
+    }
+    Binding {
+        target: root._mirror
+        property: "target"
+        value: pipVideoOutput.videoSink
+        when: root._mirror !== null
+    }
+    Binding {
+        target: root._mirror
+        property: "active"
+        value: root.mirrorActive
+        when: root._mirror !== null
+    }
+
+    function _selectSensor(sensor) {
+        root.activeSensor = sensor
+        if (root._vioUi) {
+            if (root._payload) {
+                root._payload.setCameraView(sensor === "RGB" ? "EO" : "IR")
+            }
+            return
+        }
+        var vs = QGroundControl.settingsManager.videoSettings
+        var net = (typeof CompanyNetworkSettings !== "undefined" && CompanyNetworkSettings) ? CompanyNetworkSettings : null
+        if (net) net.selectedCameraFeed = (sensor === "RGB" ? "EO" : "IR")
+        if (vs) {
+            if (sensor === "RGB") {
+                vs.rtspUrl.rawValue = (net ? net.eoVideoUrl : "rtsp://192.168.144.108:554/stream=0")
+            } else {
+                vs.rtspUrl.rawValue = (net ? net.irVideoUrl : "rtsp://192.168.144.108:555/stream=2")
+            }
+            if (vs.streamEnabled && vs.streamEnabled.rawValue) {
+                QGroundControl.videoManager.stopVideo()
+                QGroundControl.videoManager.startVideo()
+            }
+        }
+    }
 
     readonly property bool _isRgbActive: QGroundControl.videoManager.decoding
     readonly property bool _hasVehicle: CompanyTelemetry.hasVehicle
     readonly property real _heading: CompanyTelemetry.heading
 
-    Behavior on implicitWidth { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
-    Behavior on implicitHeight { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+    Behavior on implicitWidth { enabled: !root._resizing; NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+    Behavior on implicitHeight { enabled: !root._resizing; NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
 
     // Collapsed Pill Tab
     Rectangle {
@@ -126,30 +192,18 @@ Item {
                         width: 28
                         height: 18
                         radius: 3
-                        color: root.activeSensor === "RGB" ? CompanyTheme.djiBlue : CompanyTheme.bgCard
+                        color: root.activeSensor === "RGB" ? CompanyTheme.primary : CompanyTheme.bgCard
                         Text {
                             anchors.centerIn: parent
                             text: "EO"
-                            color: root.activeSensor === "RGB" ? "#FFFFFF" : CompanyTheme.textSecondary
+                            color: root.activeSensor === "RGB" ? CompanyTheme.textLight : CompanyTheme.textSecondary
                             font.pointSize: 7
                             font.bold: true
                         }
                         MouseArea {
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                root.activeSensor = "RGB"
-                                var vs = QGroundControl.settingsManager.videoSettings
-                                var net = (typeof CompanyNetworkSettings !== "undefined" && CompanyNetworkSettings) ? CompanyNetworkSettings : null
-                                if (net) net.selectedCameraFeed = "EO"
-                                if (vs) {
-                                    vs.rtspUrl.rawValue = (net ? net.eoVideoUrl : "rtsp://192.168.168.119:554/live/ch0")
-                                    if (vs.streamEnabled && vs.streamEnabled.rawValue) {
-                                        QGroundControl.videoManager.stopVideo()
-                                        QGroundControl.videoManager.startVideo()
-                                    }
-                                }
-                            }
+                            onClicked: root._selectSensor("RGB")
                         }
                     }
 
@@ -157,67 +211,18 @@ Item {
                         width: 28
                         height: 18
                         radius: 3
-                        color: root.activeSensor === "IR" ? CompanyTheme.djiBlue : CompanyTheme.bgCard
+                        color: root.activeSensor === "IR" ? CompanyTheme.primary : CompanyTheme.bgCard
                         Text {
                             anchors.centerIn: parent
                             text: "IR"
-                            color: root.activeSensor === "IR" ? "#FFFFFF" : CompanyTheme.textSecondary
+                            color: root.activeSensor === "IR" ? CompanyTheme.textLight : CompanyTheme.textSecondary
                             font.pointSize: 7
                             font.bold: true
                         }
                         MouseArea {
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                root.activeSensor = "IR"
-                                var vs = QGroundControl.settingsManager.videoSettings
-                                var net = (typeof CompanyNetworkSettings !== "undefined" && CompanyNetworkSettings) ? CompanyNetworkSettings : null
-                                if (net) net.selectedCameraFeed = "IR"
-                                if (vs) {
-                                    vs.rtspUrl.rawValue = (net ? net.irVideoUrl : "rtsp://192.168.168.119:554/live/ch1")
-                                    if (vs.streamEnabled && vs.streamEnabled.rawValue) {
-                                        QGroundControl.videoManager.stopVideo()
-                                        QGroundControl.videoManager.startVideo()
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 1-Click Viewport SWAP Button
-                Rectangle {
-                    Layout.preferredWidth: 46
-                    Layout.preferredHeight: 18
-                    radius: 3
-                    color: swapMouse.containsMouse ? CompanyTheme.djiBlueHover : CompanyTheme.djiBlueDim
-                    border.color: CompanyTheme.djiCyan
-                    border.width: 1
-
-                    RowLayout {
-                        anchors.centerIn: parent
-                        spacing: 2
-
-                        Text {
-                            text: "⛶"
-                            color: CompanyTheme.djiCyan
-                            font.pointSize: 8
-                        }
-                        Text {
-                            text: "SWAP"
-                            color: CompanyTheme.djiCyan
-                            font.pointSize: 7
-                            font.bold: true
-                        }
-                    }
-
-                    MouseArea {
-                        id: swapMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            root.swapRequested(root.activeSensor === "RGB" ? "RGB_CAM" : "IR_CAM")
+                            onClicked: root._selectSensor("IR")
                         }
                     }
                 }
@@ -257,6 +262,13 @@ Item {
             anchors.bottom: parent.bottom
             color: "#0A0D14"
 
+            VideoOutput {
+                id: pipVideoOutput
+                anchors.fill: parent
+                visible: root._vioUi
+                fillMode: VideoOutput.PreserveAspectFit
+            }
+
             // Crosshair overlay
             Item {
                 anchors.centerIn: parent
@@ -283,7 +295,7 @@ Item {
                 }
 
                 Text {
-                    text: root.activeSensor === "RGB" ? qsTr("OPTICAL SENSOR STANDBY") : qsTr("THERMAL SENSOR STANDBY")
+                    text: root.activeSensor === "RGB" ? qsTr("OPTICAL SENSOR STANDBY") : (root._vioUi ? qsTr("IR SENSOR STANDBY") : qsTr("THERMAL SENSOR STANDBY"))
                     color: CompanyTheme.textSecondary
                     font.pointSize: 7
                     font.bold: true
@@ -314,7 +326,13 @@ Item {
                     Text {
                         id: resText
                         anchors.centerIn: parent
-                        text: "1080P"
+                        text: {
+                            if (!root._vioUi) {
+                                return "1080P"
+                            }
+                            var sz = QGroundControl.videoManager.videoSize
+                            return (sz && sz.height > 0) ? (sz.height + "P") : "--"
+                        }
                         color: CompanyTheme.textSecondary
                         font.pointSize: 6
                         font.family: CompanyTheme.fontMono
@@ -323,6 +341,7 @@ Item {
                 }
 
                 Rectangle {
+                    visible: !root._vioUi
                     Layout.preferredHeight: 14
                     implicitWidth: fpsText.implicitWidth + 8
                     radius: 2
@@ -346,6 +365,58 @@ Item {
                 cursorShape: Qt.PointingHandCursor
                 onClicked: {
                     root.swapRequested(root.activeSensor === "RGB" ? "RGB_CAM" : "IR_CAM")
+                }
+            }
+        }
+    }
+    // Resize grip: the card is anchored top-right, so it grows towards the bottom-left
+    MouseArea {
+        id: resizeGrip
+        visible: !root.collapsed
+        anchors.left: parent.left
+        anchors.bottom: parent.bottom
+        width: 18
+        height: 18
+        z: 50
+        hoverEnabled: true
+        cursorShape: Qt.SizeBDiagCursor
+        preventStealing: true
+
+        property real _startX: 0
+        property real _startY: 0
+        property real _startWidth: 0
+
+        onPressed: (mouse) => {
+            var p = resizeGrip.mapToItem(null, mouse.x, mouse.y)
+            resizeGrip._startX = p.x
+            resizeGrip._startY = p.y
+            resizeGrip._startWidth = root._cardWidth
+            root._resizing = true
+        }
+        onPositionChanged: (mouse) => {
+            if (!resizeGrip.pressed) {
+                return
+            }
+            var p = resizeGrip.mapToItem(null, mouse.x, mouse.y)
+            var grow = Math.max(resizeGrip._startX - p.x, (p.y - resizeGrip._startY) / root._aspect)
+            pipSizeSettings.cardWidth = Math.min(Math.max(resizeGrip._startWidth + grow, root._minCardWidth), root._maxCardWidth)
+        }
+        onReleased: root._resizing = false
+        onCanceled: root._resizing = false
+
+        Canvas {
+            anchors.fill: parent
+            opacity: resizeGrip.containsMouse || resizeGrip.pressed ? 1.0 : 0.6
+            onPaint: {
+                var ctx = getContext("2d")
+                ctx.reset()
+                ctx.strokeStyle = CompanyTheme.djiCyan
+                ctx.lineWidth = 1.5
+                for (var i = 1; i <= 3; i++) {
+                    ctx.beginPath()
+                    ctx.moveTo(3, height - 3 - i * 4)
+                    ctx.lineTo(3 + i * 4, height - 3)
+                    ctx.stroke()
                 }
             }
         }

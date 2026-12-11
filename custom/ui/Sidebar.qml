@@ -27,6 +27,7 @@ Rectangle {
     readonly property bool _isArmed:            CompanyTelemetry.armed
     readonly property bool _isAirborne:         CompanyTelemetry.isAirborne
     readonly property bool _isGrounded:         CompanyTelemetry.isGrounded
+    readonly property bool _vioUi:              typeof iziVioCameraUi !== "undefined" && iziVioCameraUi === true
     readonly property bool _communicationValid: CompanyTelemetry.communicationValid
 
     width: isExpanded ? CompanyTheme.sidebarWidthExpanded : CompanyTheme.sidebarWidthCompact
@@ -38,14 +39,7 @@ Rectangle {
         NumberAnimation { duration: 150; easing.type: Easing.InOutQuad }
     }
 
-    // Right border line
-    Rectangle {
-        anchors.top: parent.top
-        anchors.bottom: parent.bottom
-        anchors.right: parent.right
-        width: 1
-        color: CompanyTheme.borderCard
-    }
+    WheelBlocker { }
 
     ColumnLayout {
         anchors.fill: parent
@@ -56,7 +50,7 @@ Rectangle {
         spacing: 4
 
         // --------------------------------------------------------------------
-        // Rail Header: Expand / Collapse Hamburger Toggle
+        // Rail Header: "NAVIGATION" title and close button (the header bar owns the hamburger toggle)
         // --------------------------------------------------------------------
         Rectangle {
             Layout.fillWidth: true
@@ -70,20 +64,6 @@ Rectangle {
                 anchors.leftMargin: root.isExpanded ? CompanyTheme.spacingSm : 0
                 anchors.rightMargin: root.isExpanded ? CompanyTheme.spacingSm : 0
                 spacing: CompanyTheme.spacingSm
-
-                Item {
-                    Layout.preferredWidth: root.isExpanded ? 22 : parent.width
-                    Layout.fillHeight: true
-
-                    // Hamburger lines icon
-                    Column {
-                        anchors.centerIn: parent
-                        spacing: 3
-                        Rectangle { width: 14; height: 2; radius: 1; color: toggleMouseArea.containsMouse ? CompanyTheme.textPrimary : CompanyTheme.textSecondary }
-                        Rectangle { width: 14; height: 2; radius: 1; color: toggleMouseArea.containsMouse ? CompanyTheme.textPrimary : CompanyTheme.textSecondary }
-                        Rectangle { width: 14; height: 2; radius: 1; color: toggleMouseArea.containsMouse ? CompanyTheme.textPrimary : CompanyTheme.textSecondary }
-                    }
-                }
 
                 Text {
                     visible: root.isExpanded
@@ -117,10 +97,7 @@ Rectangle {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            root.closeRequested()
-                            root.isExpanded = false
-                        }
+                        onClicked: root.closeRequested()
                     }
                 }
             }
@@ -130,20 +107,9 @@ Rectangle {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                // Only toggle if not clicking the close button area
-                onClicked: (mouse) => {
-                    if (root.isExpanded && mouse.x > width - 36) {
-                        root.closeRequested()
-                        root.isExpanded = false
-                    } else {
-                        root.isExpanded = !root.isExpanded
-                    }
-                }
+                onClicked: root.closeRequested()
             }
 
-            ToolTip.visible: toggleMouseArea.containsMouse && !root.isExpanded
-            ToolTip.delay: 400
-            ToolTip.text: qsTr("Toggle Sidebar")
         }
 
         // Section Divider
@@ -181,7 +147,7 @@ Rectangle {
                         { id: "IR_CAM",      title: qsTr("IR Camera"),         icon: "video" },
                         { id: "THERMAL_CAM", title: qsTr("Thermal Camera"),    icon: "video" },
                         { id: "SYSTEM",      title: qsTr("System"),            icon: "settings" }
-                    ]
+                    ].filter(item => !(root._vioUi && item.id === "THERMAL_CAM"))
 
                     delegate: Rectangle {
                         id: opItem
@@ -196,22 +162,9 @@ Rectangle {
                         readonly property bool isHovered: opMouseArea.containsMouse
 
                         color: {
-                            if (isSelected) return CompanyTheme.bgCardHover
-                            if (isHovered) return CompanyTheme.bgCard
+                            if (isSelected) return CompanyTheme.primary
+                            if (isHovered) return CompanyTheme.hoverRed
                             return "transparent"
-                        }
-                        border.color: isSelected ? CompanyTheme.borderActive : "transparent"
-                        border.width: 1
-
-                        // Left active indicator
-                        Rectangle {
-                            anchors.left: parent.left
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 3
-                            height: 18
-                            radius: 1.5
-                            color: CompanyTheme.textLight
-                            visible: opItem.isSelected
                         }
 
                         RowLayout {
@@ -272,7 +225,7 @@ Rectangle {
                 }
 
                 // ============================================================
-                // 2. FLIGHT CONTROL (ARM/DISARM, HOLD, RTL, LAND)
+                // 2. FLIGHT CONTROL (FLIGHT MODE, ARM/DISARM, HOLD, RTL, LAND)
                 // ============================================================
                 Text {
                     visible: root.isExpanded
@@ -284,6 +237,40 @@ Rectangle {
                     font.pointSize: 8
                     font.bold: true
                     font.letterSpacing: 0.8
+                }
+
+                // Flight Mode Selector (Wired to Vehicle.flightModes / Vehicle.flightMode)
+                ComboBox {
+                    id: sidebarFlightModeCombo
+                    visible: root.isExpanded && root._hasVehicle && CompanyTelemetry.activeVehicle && CompanyTelemetry.activeVehicle.flightModeSetAvailable
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 30
+                    model: (CompanyTelemetry.activeVehicle && CompanyTelemetry.activeVehicle.flightModes) ? CompanyTelemetry.activeVehicle.flightModes : []
+                    currentIndex: {
+                        if (!CompanyTelemetry.activeVehicle || !CompanyTelemetry.activeVehicle.flightModes) return -1
+                        return CompanyTelemetry.activeVehicle.flightModes.indexOf(CompanyTelemetry.flightMode)
+                    }
+                    onActivated: (index) => {
+                        if (CompanyTelemetry.activeVehicle && CompanyTelemetry.activeVehicle.flightModes && index >= 0 && index < CompanyTelemetry.activeVehicle.flightModes.length) {
+                            CompanyTelemetry.activeVehicle.flightMode = CompanyTelemetry.activeVehicle.flightModes[index]
+                        }
+                    }
+                    background: Rectangle {
+                        radius: CompanyTheme.radiusSm
+                        color: CompanyTheme.bgCardSecondary
+                        border.color: sidebarFlightModeCombo.pressed ? CompanyTheme.primary : CompanyTheme.borderCard
+                        border.width: 1
+                    }
+                    contentItem: Text {
+                        leftPadding: 8
+                        rightPadding: 22
+                        text: CompanyTelemetry.flightMode !== "" ? CompanyTelemetry.flightMode.toUpperCase() : qsTr("SELECT MODE")
+                        color: CompanyTheme.primary
+                        font.pointSize: 8
+                        font.bold: true
+                        verticalAlignment: Text.AlignVCenter
+                        elide: Text.ElideRight
+                    }
                 }
 
                 // Control 1: ARM / DISARM
@@ -721,20 +708,9 @@ Rectangle {
                         readonly property bool isHovered: vehicleMouseArea.containsMouse
 
                         color: {
-                            if (isSelected) return CompanyTheme.primaryDim
-                            if (isHovered) return CompanyTheme.bgCard
+                            if (isSelected) return CompanyTheme.primary
+                            if (isHovered) return CompanyTheme.hoverRed
                             return "transparent"
-                        }
-
-                        // Left active indicator
-                        Rectangle {
-                            anchors.left: parent.left
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 3
-                            height: 18
-                            radius: 1.5
-                            color: CompanyTheme.primary
-                            visible: vehicleItem.isSelected
                         }
 
                         RowLayout {
@@ -751,7 +727,7 @@ Rectangle {
                                     anchors.centerIn: parent
                                     name: vehicleItem.modelData.icon
                                     size: 15
-                                    color: vehicleItem.isSelected ? CompanyTheme.primary : (vehicleItem.isHovered ? CompanyTheme.textPrimary : CompanyTheme.textSecondary)
+                                    color: vehicleItem.isSelected ? CompanyTheme.textLight : (vehicleItem.isHovered ? CompanyTheme.textPrimary : CompanyTheme.textSecondary)
                                 }
                             }
 
@@ -831,20 +807,9 @@ Rectangle {
                         readonly property bool isHovered: toolMouseArea.containsMouse
 
                         color: {
-                            if (isSelected) return CompanyTheme.primaryDim
-                            if (isHovered) return CompanyTheme.bgCard
+                            if (isSelected) return CompanyTheme.primary
+                            if (isHovered) return CompanyTheme.hoverRed
                             return "transparent"
-                        }
-
-                        // Left active indicator
-                        Rectangle {
-                            anchors.left: parent.left
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 3
-                            height: 18
-                            radius: 1.5
-                            color: CompanyTheme.primary
-                            visible: toolItem.isSelected
                         }
 
                         RowLayout {
@@ -861,7 +826,7 @@ Rectangle {
                                     anchors.centerIn: parent
                                     name: toolItem.modelData.icon
                                     size: 15
-                                    color: toolItem.isSelected ? CompanyTheme.primary : (toolItem.isHovered ? CompanyTheme.textPrimary : CompanyTheme.textSecondary)
+                                    color: toolItem.isSelected ? CompanyTheme.textLight : (toolItem.isHovered ? CompanyTheme.textPrimary : CompanyTheme.textSecondary)
                                 }
                             }
 

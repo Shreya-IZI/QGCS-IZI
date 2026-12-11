@@ -60,6 +60,7 @@ private slots:
     void _initialConnectCompleted();
     void _mavlinkMessageReceived(const mavlink_message_t& message);
     void _rateSenderTimeout();
+    void _mountFallbackTimeout();
 
 private:
     struct GimbalPairId {
@@ -100,8 +101,14 @@ private:
     bool _yawInVehicleFrame(uint32_t flags);
 
     void _sendGimbalAttitudeRates(float pitch_rate_deg_s, float yaw_rate_deg_s);
+    void _sendMountFallbackAngle();
 
     QTimer _rateSenderTimer;
+    QTimer _mountFallbackTimer;
+    float _mountPitchDeg = 0.0f;
+    float _mountYawDeg = 0.0f;
+    int _mountPitchDir = 0;
+    int _mountYawDir = 0;
     Vehicle *_vehicle = nullptr;
     Gimbal *_activeGimbal = nullptr;
 

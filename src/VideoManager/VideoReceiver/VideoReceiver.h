@@ -30,6 +30,7 @@ public:
     QString name() const { return _name; }
     QString uri() const { return _uri; }
     bool started() const { return _started; }
+    bool decoding() const { return _decoding.load(); }
     bool lowLatency() const { return _lowLatency; }
     int rtpJitterLatencyMs() const { return _rtpJitterLatencyMs; }
     bool autoReconnect() const { return _autoReconnect; }
@@ -52,7 +53,8 @@ public:
         FILE_FORMAT_MKV = FILE_FORMAT_MIN,
         FILE_FORMAT_MOV,
         FILE_FORMAT_MP4,
-        FILE_FORMAT_MAX = FILE_FORMAT_MP4
+        FILE_FORMAT_AVI,
+        FILE_FORMAT_MAX = FILE_FORMAT_AVI
     };
     Q_ENUM(FILE_FORMAT)
     static bool isValidFileFormat(FILE_FORMAT format) { return ((format >= FILE_FORMAT_MIN) && (format <= FILE_FORMAT_MAX)); }

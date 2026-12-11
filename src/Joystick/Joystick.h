@@ -331,6 +331,7 @@ public:
 
     Q_INVOKABLE void startConfiguration(); ///< Tells the joystick that the configuration UI is being displayed so it can do any special processing required
     Q_INVOKABLE void stopConfiguration(); ///< Tells the joystick that the configuration UI is being closed so it can do any special processing required
+    Q_INVOKABLE void saveAllSettings(); ///< Persists joystick mode, axis settings, and button assignments to QSettings immediately
 
     void stop();
 

@@ -25,6 +25,9 @@ ApplicationWindow {
 
     readonly property bool _isNarrow: width < 1024 || ScreenTools.isMobile
 
+    // Primary Landing Navigation State (Home Screen vs Active Workspace)
+    property bool isHomeView: true
+
     // ------------------------------------------------------------------------
     // Persistent App Settings (QtCore.Settings)
     // ------------------------------------------------------------------------
@@ -172,6 +175,14 @@ ApplicationWindow {
         anchors.left: parent.left
         anchors.right: parent.right
         z: 10
+        visible: !mainWindow.isHomeView
+        drawerOpen: navDrawer.isOpen
+        onHomeRequested: () => {
+            mainWindow.isHomeView = true
+        }
+        onConnectVehicleRequested: () => {
+            connectVehicleCard.isOpen = true
+        }
         onTabRequested: (tabIndex) => {
             contentArea.switchTab(tabIndex)
         }
@@ -195,6 +206,10 @@ ApplicationWindow {
             contentArea.switchTab(5)
             settingsView.activeSubTab = "JOYSTICK"
         }
+        onOpenCommLinksRequested: () => {
+            contentArea.switchTab(5)
+            settingsView.activeSubTab = "NETWORK"
+        }
     }
 
     // ------------------------------------------------------------------------
@@ -202,10 +217,11 @@ ApplicationWindow {
     // ------------------------------------------------------------------------
     Item {
         id: workspaceRoot
-        anchors.top: topBar.bottom
+        anchors.top: mainWindow.isHomeView ? parent.top : topBar.bottom
         anchors.bottom: parent.bottom
         anchors.left: parent.left
         anchors.right: parent.right
+        visible: !mainWindow.isHomeView
 
         // Drawer controller state
         QtObject {
@@ -214,18 +230,17 @@ ApplicationWindow {
         }
 
         // --------------------------------------------------------------------
-        // Central Content Area
-        // On mobile/narrow: occupies full screen width.
-        // On desktop: positioned to the right of the docked sidebar.
+        // Central Content Area (full width; navigation opens as an overlay drawer)
         // --------------------------------------------------------------------
         Item {
             id: contentArea
             anchors.top: parent.top
             anchors.bottom: parent.bottom
-            anchors.left: mainWindow._isNarrow ? parent.left : sidebar.right
+            anchors.left: parent.left
             anchors.right: parent.right
 
             function switchTab(index) {
+                mainWindow.isHomeView = false
                 sidebar.currentTab = index
                 viewStack.currentIndex = index
                 if (index <= 1) {
@@ -349,13 +364,13 @@ ApplicationWindow {
         }
 
         // --------------------------------------------------------------------
-        // Dimming Backdrop (Tap outside to close drawer on mobile)
+        // Dimming Backdrop (click outside to close the drawer)
         // --------------------------------------------------------------------
         Rectangle {
             id: drawerBackdrop
-            visible: mainWindow._isNarrow && (navDrawer.isOpen || sidebar.x > -sidebar.width)
+            visible: navDrawer.isOpen || sidebar.x > -sidebar.width
             anchors.fill: parent
-            color: "#CC000000"
+            color: "#80000000"
             opacity: navDrawer.isOpen ? 1.0 : 0.0
             z: 180
 
@@ -367,33 +382,20 @@ ApplicationWindow {
                 anchors.fill: parent
                 onClicked: navDrawer.isOpen = false
             }
-
-            Text {
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                anchors.rightMargin: 16
-                text: "✕ TAP TO CLOSE"
-                color: "#80FFFFFF"
-                font.pointSize: 9
-                font.bold: true
-                font.letterSpacing: 1.2
-            }
         }
 
         // --------------------------------------------------------------------
-        // Unified Navigation Sidebar
-        // - Desktop mode: docked on left (x = 0, z = 1).
-        // - Mobile/Narrow mode: overlay Drawer (slides between -width and 0, z = 200).
+        // Unified Navigation Sidebar: overlay drawer, hidden until the top bar's menu button opens it
         // --------------------------------------------------------------------
         Sidebar {
             id: sidebar
             anchors.top: parent.top
             anchors.bottom: parent.bottom
             // Absolutely NO anchors.left here!
-            x: mainWindow._isNarrow ? (navDrawer.isOpen ? 0 : -sidebar.width) : 0
-            z: mainWindow._isNarrow ? 200 : 1
-            visible: !mainWindow._isNarrow || navDrawer.isOpen || x > -sidebar.width
-            isExpanded: mainWindow._isNarrow ? true : isExpanded
+            x: navDrawer.isOpen ? 0 : -sidebar.width
+            z: 200
+            visible: navDrawer.isOpen || x > -sidebar.width
+            isExpanded: true
 
             Behavior on x {
                 NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
@@ -407,31 +409,74 @@ ApplicationWindow {
             }
 
             onTabSelected: (index) => {
-                if (mainWindow._isNarrow) navDrawer.isOpen = false
+                navDrawer.isOpen = false
                 contentArea.switchTab(index)
             }
             onSubViewSelected: (viewId) => {
-                if (mainWindow._isNarrow) navDrawer.isOpen = false
+                navDrawer.isOpen = false
                 dashboardView.currentSubView = viewId
                 contentArea.switchTab(1)
             }
             onFlightActionRequested: (actionType) => {
-                if (mainWindow._isNarrow) navDrawer.isOpen = false
+                navDrawer.isOpen = false
                 contentArea.switchTab(1)
                 dashboardView.requestActionConfirmation(actionType)
             }
             onToolSelected: (tabIndex) => {
-                if (mainWindow._isNarrow) navDrawer.isOpen = false
+                navDrawer.isOpen = false
                 contentArea.switchTab(tabIndex)
             }
             onVehicleItemSelected: (tabIndex) => {
-                if (mainWindow._isNarrow) navDrawer.isOpen = false
+                navDrawer.isOpen = false
                 contentArea.switchTab(tabIndex)
             }
             onSafetyDashboardRequested: () => {
-                if (mainWindow._isNarrow) navDrawer.isOpen = false
+                navDrawer.isOpen = false
                 safetyModal.isOpen = true
             }
+        }
+    }
+
+    function _openMapView() {
+        contentArea.switchTab(1)
+        dashboardView.currentSubView = "MAP"
+    }
+
+    // A newly connected vehicle opens the Fly map view; switching between vehicles or a comm-loss does not.
+    // While the connect animation runs, it opens the map itself once "Connection established" has shown.
+    Connections {
+        target: CompanyTelemetry
+        function onHasVehicleChanged() {
+            if (CompanyTelemetry.hasVehicle && connectAnimation.phase === "idle") {
+                mainWindow._openMapView()
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // IZI GCS Dedicated Home Screen (Approved Brand Redesign)
+    // ------------------------------------------------------------------------
+    HomeScreen {
+        id: homeScreen
+        anchors.fill: parent
+        visible: mainWindow.isHomeView
+        z: 30
+        currentTabIndex: sidebar.currentTab
+        onNavigateToWorkspace: (tabIndex, subView) => {
+            contentArea.switchTab(tabIndex)
+            if (subView && subView !== "") {
+                dashboardView.currentSubView = subView
+            }
+        }
+        onOpenCommLinksRequested: () => {
+            contentArea.switchTab(5)
+            settingsView.activeSubTab = "NETWORK"
+        }
+        onConnectVehicleRequested: () => {
+            connectVehicleCard.isOpen = true
+        }
+        onOpenPreFlightChecklistRequested: () => {
+            preFlightModal.isOpen = true
         }
     }
 
@@ -462,6 +507,20 @@ ApplicationWindow {
         }
     }
 
+    ConnectVehicleCard {
+        id: connectVehicleCard
+        onConnectionStarted: connectAnimation.start()
+        onConnectionSucceeded: connectAnimation.succeed()
+        onConnectionFailed: (reason) => connectAnimation.fail(reason)
+    }
+
+    ConnectAnimationOverlay {
+        id: connectAnimation
+        linkOpen: connectVehicleCard.attemptLinkOpen
+        onRetryRequested: connectVehicleCard.retryLastConnection()
+        onSuccessFinished: mainWindow._openMapView()
+    }
+
     // ------------------------------------------------------------------------
     // First-Run / Field Onboarding Guide Overlay
     // ------------------------------------------------------------------------
@@ -477,6 +536,91 @@ ApplicationWindow {
         if (!appSettings.onboardingComplete) {
             onboardingLoader.active = true
         }
+        initDefaultLinks()
+    }
+
+    function initDefaultLinks() {
+        if (!QGroundControl.linkManager || !QGroundControl.linkManager.linkConfigurations) return
+
+        // 1. Ensure core auto-connect settings are active
+        if (QGroundControl.settingsManager && QGroundControl.settingsManager.autoConnectSettings) {
+            var ac = QGroundControl.settingsManager.autoConnectSettings
+            if (ac.autoConnectUDP && !ac.autoConnectUDP.rawValue) {
+                ac.autoConnectUDP.rawValue = true
+            }
+            if (ac.autoConnectPixhawk && !ac.autoConnectPixhawk.rawValue) {
+                ac.autoConnectPixhawk.rawValue = true
+            }
+            if (ac.autoConnectSiKRadio && !ac.autoConnectSiKRadio.rawValue) {
+                ac.autoConnectSiKRadio.rawValue = true
+            }
+        }
+        if (Qt.platform.os === "android" && QGroundControl.settingsManager && QGroundControl.settingsManager.appSettings) {
+            var app = QGroundControl.settingsManager.appSettings
+            // Hidden settings reset to default on every launch, so forcing one would raise the
+            // "restart required" popup at each start
+            if (app.androidUsePosixSerial && app.androidUsePosixSerial.userVisible
+                    && !app.androidUsePosixSerial.rawValue) {
+                app.androidUsePosixSerial.rawValue = true
+            }
+        }
+
+        _removeBrokenPresetLinks()
+        _ensureUdpLink("Standard MAVLink (UDP 14550)", 14550)
+    }
+
+    // Preset UDP links are named "... (UDP <port>)". Older builds saved them on port 14550 (autoConnect was set
+    // after localPort), duplicating them on every start; drop those so only correctly-ported links remain.
+    function _removeBrokenPresetLinks() {
+        var configs = QGroundControl.linkManager.linkConfigurations
+        var seen = {}
+        for (var i = configs.count - 1; i >= 0; i--) {
+            var cfg = configs.get(i)
+            if (!cfg || cfg.linkType !== LinkConfiguration.TypeUdp || cfg.dynamic) {
+                continue
+            }
+            var match = /\(UDP (\d+)\)$/.exec(cfg.name)
+            if (!match) {
+                continue
+            }
+            var namedPort = parseInt(match[1])
+            var key = cfg.name + "|" + cfg.localPort
+            if (cfg.localPort !== namedPort || seen[key]) {
+                QGroundControl.linkManager.removeConfiguration(cfg)
+            } else {
+                seen[key] = true
+            }
+        }
+    }
+
+    function _ensureUdpLink(name, port) {
+        var configs = QGroundControl.linkManager.linkConfigurations
+        for (var i = 0; i < configs.count; i++) {
+            var cfg = configs.get(i)
+            if (cfg && cfg.linkType === LinkConfiguration.TypeUdp && cfg.localPort === port) {
+                if (!cfg.linkActive) {
+                    QGroundControl.linkManager.createConnectedLink(cfg)
+                }
+                return
+            }
+        }
+        var created = QGroundControl.linkManager.createConfiguration(LinkConfiguration.TypeUdp, name)
+        if (created) {
+            // autoConnect first: UDPConfiguration::setAutoConnect resets localPort to the auto-connect port
+            created.autoConnect = true
+            created.localPort = port
+            created.dynamic = false
+            QGroundControl.linkManager.endCreateConfiguration(created)
+            QGroundControl.linkManager.createConnectedLink(created)
+        }
+    }
+
+    Timer {
+        id: linkRetryTimer
+        interval: 1500
+        running: true
+        repeat: false
+        onTriggered: initDefaultLinks()
     }
 
     Connections {

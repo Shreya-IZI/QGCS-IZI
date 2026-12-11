@@ -8,6 +8,7 @@
 #include "SettingsManager.h"
 #include "Vehicle.h"
 #include "VehicleLinkManager.h"
+#include <algorithm>
 #include <cmath>
 #include "Gimbal.h"
 #include "QGCCameraManager.h"
@@ -26,6 +27,9 @@ GimbalController::GimbalController(Vehicle *vehicle)
 
     _rateSenderTimer.setInterval(500);
     (void) connect(&_rateSenderTimer, &QTimer::timeout, this, &GimbalController::_rateSenderTimeout);
+
+    _mountFallbackTimer.setInterval(60);
+    (void) connect(&_mountFallbackTimer, &QTimer::timeout, this, &GimbalController::_mountFallbackTimeout);
 }
 
 GimbalController::~GimbalController()
@@ -377,7 +381,13 @@ bool GimbalController::_yawInVehicleFrame(uint32_t flags)
 void GimbalController::gimbalPitchStart(int direction)
 {
     if (!_activeGimbal) {
-        qCCritical(GimbalControllerLog) << "gimbalPitchStart: active gimbal is nullptr, returning";
+        _mountPitchDir = (direction > 0) ? 1 : (direction < 0 ? -1 : 0);
+        if (_mountPitchDir != 0) {
+            _mountFallbackTimeout();
+            if (!_mountFallbackTimer.isActive()) {
+                _mountFallbackTimer.start();
+            }
+        }
         return;
     }
 
@@ -390,7 +400,13 @@ void GimbalController::gimbalPitchStart(int direction)
 void GimbalController::gimbalYawStart(int direction)
 {
     if (!_activeGimbal) {
-        qCCritical(GimbalControllerLog) << "gimbalYawStart: active gimbal is nullptr, returning";
+        _mountYawDir = (direction > 0) ? 1 : (direction < 0 ? -1 : 0);
+        if (_mountYawDir != 0) {
+            _mountFallbackTimeout();
+            if (!_mountFallbackTimer.isActive()) {
+                _mountFallbackTimer.start();
+            }
+        }
         return;
     }
 
@@ -402,7 +418,10 @@ void GimbalController::gimbalYawStart(int direction)
 void GimbalController::gimbalPitchStop()
 {
     if (!_activeGimbal) {
-        qCCritical(GimbalControllerLog) << "gimbalPitchStop: active gimbal is nullptr, returning";
+        _mountPitchDir = 0;
+        if (_mountYawDir == 0) {
+            _mountFallbackTimer.stop();
+        }
         return;
     }
 
@@ -413,7 +432,10 @@ void GimbalController::gimbalPitchStop()
 void GimbalController::gimbalYawStop()
 {
     if (!_activeGimbal) {
-        qCCritical(GimbalControllerLog) << "gimbalYawStop: active gimbal is nullptr, returning";
+        _mountYawDir = 0;
+        if (_mountPitchDir == 0) {
+            _mountFallbackTimer.stop();
+        }
         return;
     }
 
@@ -424,10 +446,48 @@ void GimbalController::gimbalYawStop()
 void GimbalController::centerGimbal()
 {
     if (!_activeGimbal) {
-        qCCritical(GimbalControllerLog) << "gimbalYawStep: active gimbal is nullptr, returning";
+        _mountPitchDir = 0;
+        _mountYawDir = 0;
+        _mountFallbackTimer.stop();
+        _mountPitchDeg = 0.0f;
+        _mountYawDeg = 0.0f;
+        _sendMountFallbackAngle();
         return;
     }
     sendPitchBodyYaw(0.0, 0.0, true);
+}
+
+void GimbalController::_mountFallbackTimeout()
+{
+    if (!_vehicle || (_mountPitchDir == 0 && _mountYawDir == 0)) {
+        _mountFallbackTimer.stop();
+        return;
+    }
+    float speed = static_cast<float>(SettingsManager::instance()->gimbalControllerSettings()->joystickButtonsSpeed()->rawValue().toInt());
+    if (speed <= 0.1f) {
+        speed = 25.0f;
+    }
+    const float step = speed * 0.06f;
+    _mountPitchDeg = std::clamp(_mountPitchDeg + (_mountPitchDir * step), -90.0f, 45.0f);
+    _mountYawDeg = std::clamp(_mountYawDeg + (_mountYawDir * step), -180.0f, 180.0f);
+    _sendMountFallbackAngle();
+}
+
+void GimbalController::_sendMountFallbackAngle()
+{
+    if (!_vehicle) {
+        return;
+    }
+    _vehicle->sendMavCommand(_vehicle->defaultComponentId(),
+                             MAV_CMD_DO_MOUNT_CONTROL,
+                             false,
+                             _mountPitchDeg,
+                             0.0f,
+                             _mountYawDeg,
+                             0.0f,
+                             0.0f,
+                             0.0f,
+                             MAV_MOUNT_MODE_MAVLINK_TARGETING);
 }
 
 void GimbalController::gimbalOnScreenControl(float panPct, float tiltPct, bool clickAndPoint, bool clickAndDrag, bool /*rateControl*/, bool /*retract*/, bool /*neutral*/, bool /*yawlock*/)

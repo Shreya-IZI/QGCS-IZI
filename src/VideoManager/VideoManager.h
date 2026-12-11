@@ -29,6 +29,7 @@ class VideoManager : public QObject
 
     Q_PROPERTY(bool     autoStreamConfigured    READ autoStreamConfigured                       NOTIFY autoStreamConfiguredChanged)
     Q_PROPERTY(bool     decoding                READ decoding                                   NOTIFY decodingChanged)
+    Q_PROPERTY(bool     thermalDecoding         READ thermalDecoding                            NOTIFY thermalDecodingChanged)
     Q_PROPERTY(bool     fullScreen              READ fullScreen             WRITE setfullScreen NOTIFY fullScreenChanged)
     Q_PROPERTY(bool     hasThermal              READ hasThermal                                 NOTIFY decodingChanged)
     Q_PROPERTY(bool     hasVideo                READ hasVideo                                   NOTIFY hasVideoChanged)
@@ -42,6 +43,7 @@ class VideoManager : public QObject
     Q_PROPERTY(double   thermalHfov             READ thermalHfov                                NOTIFY aspectRatioChanged)
     Q_PROPERTY(QSize    videoSize               READ videoSize                                  NOTIFY videoSizeChanged)
     Q_PROPERTY(QString  imageFile               READ imageFile                                  NOTIFY imageFileChanged)
+    Q_PROPERTY(QString  thermalVideoUrl         READ thermalVideoUrl        WRITE setThermalVideoUrl NOTIFY thermalVideoUrlChanged)
     Q_PROPERTY(QString  uvcVideoSourceID        READ uvcVideoSourceID                           NOTIFY uvcVideoSourceIDChanged)
 
     friend class VideoManagerInitTest;
@@ -64,6 +66,7 @@ public:
     void cleanup();
     bool autoStreamConfigured() const;
     bool decoding() const { return _decoding; }
+    bool thermalDecoding() const { return _thermalDecoding; }
     bool fullScreen() const { return _fullScreen; }
     bool hasThermal() const;
     bool hasVideo() const;
@@ -77,17 +80,21 @@ public:
     double thermalHfov() const;
     QSize videoSize() const { return _videoSize; }
     QString imageFile() const { return _imageFile; }
+    QString thermalVideoUrl() const { return _thermalVideoUrl; }
     QString uvcVideoSourceID() const { return _uvcVideoSourceID; }
     void setfullScreen(bool on);
+    void setThermalVideoUrl(const QString &url);
 
 signals:
     void aspectRatioChanged();
     void autoStreamConfiguredChanged();
     void decodingChanged();
+    void thermalDecodingChanged();
     void fullScreenChanged();
     void hasVideoChanged();
     void imageFileChanged(const QString &filename);
     void isAutoStreamChanged();
+    void thermalVideoUrlChanged();
     void isStreamSourceChanged();
     void isUvcChanged();
     void recordingChanged(bool recording);
@@ -140,10 +147,12 @@ private:
     bool _fullScreen = false;
 
     QAtomicInteger<bool> _decoding = false;
+    QAtomicInteger<bool> _thermalDecoding = false;
     QAtomicInteger<bool> _recording = false;
     QAtomicInteger<bool> _streaming = false;
     QSize _videoSize;
     QString _imageFile;
+    QString _thermalVideoUrl;
     QString _uvcVideoSourceID;
 
 #ifdef QGC_UNITTEST_BUILD

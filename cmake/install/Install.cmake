@@ -238,17 +238,30 @@ elseif(WIN32)
     endforeach()
 
     # Pass variables to Windows installer creation script
+    if(NOT DEFINED QGC_WINDOWS_APP_NAME OR QGC_WINDOWS_APP_NAME STREQUAL "")
+        set(QGC_WINDOWS_APP_NAME "${CMAKE_PROJECT_NAME}")
+    endif()
+    if(NOT DEFINED QGC_WINDOWS_EXE_NAME OR QGC_WINDOWS_EXE_NAME STREQUAL "")
+        set(QGC_WINDOWS_EXE_NAME "${CMAKE_PROJECT_NAME}")
+    endif()
+    if(NOT DEFINED QGC_WINDOWS_INSTALLER_PREFIX OR QGC_WINDOWS_INSTALLER_PREFIX STREQUAL "")
+        set(QGC_WINDOWS_INSTALLER_PREFIX "${CMAKE_PROJECT_NAME}")
+    endif()
     if(CMAKE_CROSSCOMPILING)
-        string(CONCAT _win_installer_out "${CMAKE_BINARY_DIR}/${CMAKE_PROJECT_NAME}-installer-"
+        string(CONCAT _win_installer_out "${CMAKE_BINARY_DIR}/${QGC_WINDOWS_INSTALLER_PREFIX}-installer-"
                       "${CMAKE_HOST_SYSTEM_PROCESSOR}-${CMAKE_SYSTEM_PROCESSOR}.exe"
         )
     else()
-        set(_win_installer_out "${CMAKE_BINARY_DIR}/${CMAKE_PROJECT_NAME}-installer-${CMAKE_SYSTEM_PROCESSOR}.exe")
+        set(_win_installer_out
+            "${CMAKE_BINARY_DIR}/${QGC_WINDOWS_INSTALLER_PREFIX}-installer-${CMAKE_SYSTEM_PROCESSOR}.exe"
+        )
     endif()
     install(
         CODE "
         set(CMAKE_PROJECT_NAME \"${CMAKE_PROJECT_NAME}\")
         set(CMAKE_PROJECT_VERSION \"${CMAKE_PROJECT_VERSION}\")
+        set(QGC_WINDOWS_APP_NAME \"${QGC_WINDOWS_APP_NAME}\")
+        set(QGC_WINDOWS_EXE_NAME \"${QGC_WINDOWS_EXE_NAME}\")
         set(QGC_ORG_NAME \"${QGC_ORG_NAME}\")
         set(QGC_WINDOWS_ICON_PATH \"${QGC_WINDOWS_ICON_PATH}\")
         set(QGC_WINDOWS_INSTALL_HEADER_PATH \"${QGC_WINDOWS_INSTALL_HEADER_PATH}\")

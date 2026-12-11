@@ -37,7 +37,8 @@ QGC_LOGGING_CATEGORY(VideoManagerLog, "Video.VideoManager")
 static constexpr const char *kFileExtension[VideoReceiver::FILE_FORMAT_MAX + 1] = {
     "mkv",
     "mov",
-    "mp4"
+    "mp4",
+    "avi"
 };
 
 Q_APPLICATION_STATIC(VideoManager, _videoManagerInstance);
@@ -461,8 +462,11 @@ double VideoManager::thermalHfov() const
 bool VideoManager::hasThermal() const
 {
     for (VideoReceiver *receiver : _videoReceivers) {
+        if (!receiver->isThermal()) {
+            continue;
+        }
         QGCVideoStreamInfo *pInfo = receiver->videoStreamInfo();
-        if (receiver->isThermal() && pInfo && pInfo->isThermal()) {
+        if ((pInfo && pInfo->isThermal()) || (!_thermalVideoUrl.isEmpty() && _thermalDecoding)) {
             return true;
         }
     }
@@ -470,9 +474,18 @@ bool VideoManager::hasThermal() const
     return false;
 }
 
+void VideoManager::setThermalVideoUrl(const QString &url)
+{
+    if (_thermalVideoUrl != url) {
+        _thermalVideoUrl = url;
+        emit thermalVideoUrlChanged();
+        _videoSourceChanged();
+    }
+}
+
 bool VideoManager::hasVideo() const
 {
-    return (_videoSettings->streamEnabled()->rawValue().toBool() && _videoSettings->streamConfigured());
+    return (_videoSettings->streamEnabled()->rawValue().toBool() && (_videoSettings->streamConfigured() || !_thermalVideoUrl.isEmpty()));
 }
 
 bool VideoManager::isUvc() const
@@ -686,6 +699,9 @@ bool VideoManager::_updateSettings(VideoReceiver *receiver)
     }
 
     if (receiver->isThermal()) {
+        if (!receiver->videoStreamInfo() && !_thermalVideoUrl.isEmpty()) {
+            settingsChanged |= _updateVideoUri(receiver, _thermalVideoUrl);
+        }
         return settingsChanged;
     }
 
@@ -923,6 +939,10 @@ void VideoManager::_initVideoReceiver(VideoReceiver *receiver, QQuickWindow *win
         qCDebug(VideoManagerLog) << "Video" << receiver->name() << "decoding changed, active:" << (active ? "yes" : "no");
         if (!receiver->isThermal()) {
             _decoding = active;
+            emit decodingChanged();
+        } else {
+            _thermalDecoding = active;
+            emit thermalDecodingChanged();
             emit decodingChanged();
         }
     });
