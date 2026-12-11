@@ -206,6 +206,127 @@ Item {
                 }
             }
 
+            // Tactical 4-Subsystem GO / NO-GO Readiness Strip
+            GridLayout {
+                Layout.fillWidth: true
+                columns: (root.width > 760) ? 4 : 2
+                columnSpacing: CompanyTheme.spacingSm
+                rowSpacing: CompanyTheme.spacingSm
+
+                // 1. DATA LINK
+                Rectangle {
+                    readonly property bool _ok: root._hasVehicle && !(root._linkMgr && root._linkMgr.communicationLost)
+                    readonly property bool _fault: root._hasVehicle && (root._linkMgr && root._linkMgr.communicationLost)
+                    Layout.fillWidth: true
+                    implicitHeight: 46
+                    radius: CompanyTheme.radiusSm
+                    color: CompanyTheme.bgCardSecondary
+                    border.color: _fault ? CompanyTheme.danger : (_ok ? CompanyTheme.success : CompanyTheme.borderCard)
+                    border.width: 1
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        spacing: 8
+                        Rectangle { width: 8; height: 8; radius: 4; color: parent.parent._fault ? CompanyTheme.danger : (parent.parent._ok ? CompanyTheme.success : CompanyTheme.textMuted) }
+                        ColumnLayout {
+                            spacing: 1; Layout.fillWidth: true
+                            Text { text: qsTr("DATA LINK"); color: CompanyTheme.textMuted; font.pointSize: 8; font.bold: true; font.letterSpacing: 0.6 }
+                            Text {
+                                text: parent.parent.parent._fault ? qsTr("LOST") : (parent.parent.parent._ok ? (root._linkMgr ? root._linkMgr.primaryLinkName : qsTr("ONLINE")) : qsTr("STANDBY"))
+                                color: parent.parent.parent._fault ? CompanyTheme.danger : (parent.parent.parent._ok ? CompanyTheme.success : CompanyTheme.textSecondary)
+                                font.pointSize: 9.5; font.bold: true; font.family: CompanyTheme.fontMono; elide: Text.ElideRight; Layout.fillWidth: true
+                            }
+                        }
+                    }
+                }
+
+                // 2. GNSS / NAV
+                Rectangle {
+                    readonly property bool _ok: root._hasVehicle && root._gps && root._gps.lock.rawValue >= 3
+                    readonly property bool _warn: root._hasVehicle && (!root._gps || root._gps.lock.rawValue < 3)
+                    Layout.fillWidth: true
+                    implicitHeight: 46
+                    radius: CompanyTheme.radiusSm
+                    color: CompanyTheme.bgCardSecondary
+                    border.color: _ok ? CompanyTheme.success : (_warn ? CompanyTheme.warning : CompanyTheme.borderCard)
+                    border.width: 1
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        spacing: 8
+                        Rectangle { width: 8; height: 8; radius: 4; color: parent.parent._ok ? CompanyTheme.success : (parent.parent._warn ? CompanyTheme.warning : CompanyTheme.textMuted) }
+                        ColumnLayout {
+                            spacing: 1; Layout.fillWidth: true
+                            Text { text: qsTr("GNSS / NAV"); color: CompanyTheme.textMuted; font.pointSize: 8; font.bold: true; font.letterSpacing: 0.6 }
+                            Text {
+                                text: root._hasVehicle && root._gps ? (root._gps.lock.enumStringValue + " • " + root._gps.count.valueString + " SAT") : qsTr("NO FIX")
+                                color: parent.parent.parent._ok ? CompanyTheme.success : (parent.parent.parent._warn ? CompanyTheme.warning : CompanyTheme.textSecondary)
+                                font.pointSize: 9.5; font.bold: true; font.family: CompanyTheme.fontMono; elide: Text.ElideRight; Layout.fillWidth: true
+                            }
+                        }
+                    }
+                }
+
+                // 3. POWER / BATTERY
+                Rectangle {
+                    readonly property real _pct: (root._currentBattery && root._currentBattery.percentRemaining) ? root._currentBattery.percentRemaining.rawValue : -1
+                    readonly property bool _crit: root._hasVehicle && _pct >= 0 && _pct < 20
+                    readonly property bool _ok: root._hasVehicle && _pct >= 20
+                    Layout.fillWidth: true
+                    implicitHeight: 46
+                    radius: CompanyTheme.radiusSm
+                    color: CompanyTheme.bgCardSecondary
+                    border.color: _crit ? CompanyTheme.danger : (_ok ? CompanyTheme.success : CompanyTheme.borderCard)
+                    border.width: 1
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        spacing: 8
+                        Rectangle { width: 8; height: 8; radius: 4; color: parent.parent._crit ? CompanyTheme.danger : (parent.parent._ok ? CompanyTheme.success : CompanyTheme.textMuted) }
+                        ColumnLayout {
+                            spacing: 1; Layout.fillWidth: true
+                            Text { text: qsTr("POWER / BATT"); color: CompanyTheme.textMuted; font.pointSize: 8; font.bold: true; font.letterSpacing: 0.6 }
+                            Text {
+                                text: root._hasVehicle ? (CompanyTelemetry.batteryPercentStr + " • " + CompanyTelemetry.batteryVoltageStr) : qsTr("-- % • -- V")
+                                color: parent.parent.parent._crit ? CompanyTheme.danger : (parent.parent.parent._ok ? CompanyTheme.textPrimary : CompanyTheme.textSecondary)
+                                font.pointSize: 9.5; font.bold: true; font.family: CompanyTheme.fontMono; elide: Text.ElideRight; Layout.fillWidth: true
+                            }
+                        }
+                    }
+                }
+
+                // 4. AVIONICS / SENSORS
+                Rectangle {
+                    readonly property bool _ok: root._hasVehicle && root._activeVehicle && root._activeVehicle.allSensorsHealthy
+                    readonly property bool _warn: root._hasVehicle && root._activeVehicle && !root._activeVehicle.allSensorsHealthy
+                    Layout.fillWidth: true
+                    implicitHeight: 46
+                    radius: CompanyTheme.radiusSm
+                    color: CompanyTheme.bgCardSecondary
+                    border.color: _ok ? CompanyTheme.success : (_warn ? CompanyTheme.warning : CompanyTheme.borderCard)
+                    border.width: 1
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        spacing: 8
+                        Rectangle { width: 8; height: 8; radius: 4; color: parent.parent._ok ? CompanyTheme.success : (parent.parent._warn ? CompanyTheme.warning : CompanyTheme.textMuted) }
+                        ColumnLayout {
+                            spacing: 1; Layout.fillWidth: true
+                            Text { text: qsTr("AVIONICS / EKF"); color: CompanyTheme.textMuted; font.pointSize: 8; font.bold: true; font.letterSpacing: 0.6 }
+                            Text {
+                                text: parent.parent.parent._ok ? qsTr("ALL SYSTEMS GO") : (parent.parent.parent._warn ? qsTr("CHECK SENSORS") : qsTr("STANDBY"))
+                                color: parent.parent.parent._ok ? CompanyTheme.success : (parent.parent.parent._warn ? CompanyTheme.warning : CompanyTheme.textSecondary)
+                                font.pointSize: 9.5; font.bold: true; font.family: CompanyTheme.fontMono; elide: Text.ElideRight; Layout.fillWidth: true
+                            }
+                        }
+                    }
+                }
+            }
+
             // Pre-arm Error Warning Strip (Visible when prearm error is reported)
             Rectangle {
                 Layout.fillWidth: true
@@ -467,7 +588,7 @@ Item {
                     Layout.fillWidth: true
                     title: qsTr("Communications & Telemetry")
                     subtitle: qsTr("MAVLink link health & packet stats")
-                    headerAccent: (!root._hasVehicle || (root._linkMgr && root._linkMgr.communicationLost)) ? CompanyTheme.danger : CompanyTheme.info
+                    headerAccent: !root._hasVehicle ? CompanyTheme.borderCard : ((root._linkMgr && root._linkMgr.communicationLost) ? CompanyTheme.danger : CompanyTheme.info)
 
                     ColumnLayout {
                         anchors.left: parent.left
@@ -583,7 +704,7 @@ Item {
                     Layout.fillWidth: true
                     title: qsTr("GNSS & Navigation")
                     subtitle: qsTr("Constellation tracking & dilution of precision")
-                    headerAccent: (root._gps && root._gps.lock.rawValue >= 3) ? CompanyTheme.success : CompanyTheme.warning
+                    headerAccent: !root._hasVehicle ? CompanyTheme.borderCard : ((root._gps && root._gps.lock.rawValue >= 3) ? CompanyTheme.success : CompanyTheme.warning)
 
                     ColumnLayout {
                         anchors.left: parent.left
@@ -894,7 +1015,7 @@ Item {
                     Layout.fillWidth: true
                     title: qsTr("Sensors & Subsystems")
                     subtitle: qsTr("SYS_STATUS avionics health monitors")
-                    headerAccent: (root._hasVehicle && root._activeVehicle.allSensorsHealthy) ? CompanyTheme.success : CompanyTheme.warning
+                    headerAccent: !root._hasVehicle ? CompanyTheme.borderCard : ((root._hasVehicle && root._activeVehicle.allSensorsHealthy) ? CompanyTheme.success : CompanyTheme.warning)
 
                     ColumnLayout {
                         anchors.left: parent.left
