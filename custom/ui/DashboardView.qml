@@ -355,6 +355,8 @@ Item {
         color: CompanyTheme.bgGlass
         implicitWidth: switcherLayout.implicitWidth + 8
 
+        WheelBlocker { }
+
         RowLayout {
             id: switcherLayout
             anchors.fill: parent
@@ -399,7 +401,7 @@ Item {
                             text: switchBtn.modelData.label
                             color: switchBtn.isSelected ? "#FFFFFF" : (switchBtn.isHovered ? CompanyTheme.textPrimary : CompanyTheme.textSecondary)
                             font.pointSize: CompanyTheme.fontTiny
-                            font.bold: switchBtn.isSelected
+                            font.weight: switchBtn.isSelected ? Font.Bold : Font.DemiBold
                             font.letterSpacing: 0.5
                         }
                     }
@@ -426,6 +428,8 @@ Item {
         y: viewSwitcherPill.y + viewSwitcherPill.height + CompanyTheme.spacingMd
         z: 20
         visible: root.currentSubView === "MAP"
+
+        WheelBlocker { }
 
         DragHandler {
             target: attitudeHudOverlay
@@ -454,6 +458,8 @@ Item {
         onSwapRequested: (targetSubView) => {
             root.currentSubView = (targetSubView && targetSubView !== "") ? targetSubView : "EO_CAM"
         }
+
+        WheelBlocker { }
     }
 
     // ------------------------------------------------------------------------
@@ -480,9 +486,14 @@ Item {
         anchors.right: parent.right
         anchors.margins: CompanyTheme.spacingMd
         z: 25
+        // The camera view's own control bar has the gimbal toggle
+        visible: !primaryCameraView.visible
         collapsed: true
         expandable: false
         active: primaryCameraView.visible && primaryCameraView.showGimbalPad
+
+        WheelBlocker { }
+
         onToggleRequested: {
             if (!primaryCameraView.visible) {
                 // The gimbal panel lives in the camera view: switch there and open it
@@ -495,11 +506,11 @@ Item {
         }
     }
 
-    // MISSION button above GIMBAL: opens the Mission / Plan page
+    // MISSION button above GIMBAL (takes GIMBAL's slot when that is hidden): opens the Mission / Plan page
     Rectangle {
         id: missionPlannerBtn
-        anchors.bottom: gimbalControlWidget.top
-        anchors.bottomMargin: CompanyTheme.spacingSm
+        anchors.bottom: gimbalControlWidget.visible ? gimbalControlWidget.top : bottomTelemetryStrip.top
+        anchors.bottomMargin: gimbalControlWidget.visible ? CompanyTheme.spacingSm : CompanyTheme.spacingMd
         anchors.right: gimbalControlWidget.right
         z: 25
         width: gimbalControlWidget.width
@@ -508,6 +519,8 @@ Item {
         color: missionPlannerMouse.pressed ? CompanyTheme.primary : (missionPlannerMouse.containsMouse ? CompanyTheme.hoverRed : CompanyTheme.bgGlass)
 
         Behavior on color { ColorAnimation { duration: 120 } }
+
+        WheelBlocker { }
 
         ColumnLayout {
             anchors.centerIn: parent
@@ -557,6 +570,8 @@ Item {
         color: CompanyTheme.bgGlass
         border.color: CompanyTheme.borderGlass
         border.width: 1
+
+        WheelBlocker { }
 
         RowLayout {
             anchors.fill: parent
@@ -864,6 +879,7 @@ Item {
             hoverEnabled: true
             preventStealing: true
             onClicked: root.cancelActionConfirmation()
+            onWheel: (wheel) => wheel.accepted = true
         }
 
         Rectangle {
@@ -1088,6 +1104,8 @@ Item {
         border.width: 1.5
         z: 99999
         visible: root._safetyNotificationVisible
+
+        WheelBlocker { }
 
         RowLayout {
             id: toastRow

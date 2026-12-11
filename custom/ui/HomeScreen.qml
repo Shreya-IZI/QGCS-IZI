@@ -2,6 +2,7 @@
 
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Effects
 import QtQuick.Layouts
 import QGroundControl
 import QGroundControl.Controls
@@ -225,12 +226,8 @@ Rectangle {
                     smooth: true
                 }
 
-                Text {
-                    text: "GCS"
-                    color: CompanyTheme.textPrimary
-                    font.pointSize: 11.5
-                    font.bold: true
-                    font.letterSpacing: 0.4
+                GcsWordmark {
+                    Layout.alignment: Qt.AlignVCenter
                 }
 
                 Rectangle {
@@ -323,6 +320,46 @@ Rectangle {
                         }
                     }
                 }
+            }
+
+            // Light / dark theme toggle (same control as the workspace header)
+            Rectangle {
+                id: themeToggleBtn
+                Layout.preferredWidth: 34
+                Layout.preferredHeight: 34
+                Layout.alignment: Qt.AlignVCenter
+                radius: 9
+                color: {
+                    if (CompanyTheme.isSunlightMode) {
+                        return Qt.rgba(CompanyTheme.warning.r, CompanyTheme.warning.g, CompanyTheme.warning.b, 0.20)
+                    }
+                    return themeToggleMouse.containsMouse ? CompanyTheme.hoverRed : CompanyTheme.tintFaint
+                }
+
+                Behavior on color { ColorAnimation { duration: 120 } }
+
+                Text {
+                    anchors.centerIn: parent
+                    anchors.verticalCenterOffset: -1
+                    text: CompanyTheme.isSunlightMode ? "☀" : "☾"
+                    color: themeToggleMouse.containsMouse ? CompanyTheme.textPrimary
+                                                          : (CompanyTheme.isSunlightMode ? CompanyTheme.warning : CompanyTheme.textSecondary)
+                    font.pointSize: 13
+                    font.bold: true
+                }
+
+                MouseArea {
+                    id: themeToggleMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: CompanyTheme.isSunlightMode = !CompanyTheme.isSunlightMode
+                }
+
+                ToolTip.visible: themeToggleMouse.containsMouse
+                ToolTip.delay: 300
+                ToolTip.text: CompanyTheme.isSunlightMode ? qsTr("Sunlight Mode: ACTIVE (High-Contrast Outdoor)\nClick for Tactical Night Mode")
+                                                          : qsTr("Sunlight Mode: OFF (Tactical Dark)\nClick for High-Contrast Outdoor Sunlight Mode")
             }
 
             // Frameless window controls
@@ -442,7 +479,8 @@ Rectangle {
         Text {
             Layout.topMargin: Math.round(24 * root._heroK)
             text: qsTr("IZI Ground\nControl Station")
-            color: CompanyTheme.textPrimary
+            // Sits on the aerial photo in both themes, so it stays white
+            color: CompanyTheme.textLight
             font.pixelSize: Math.round(76 * root._heroK)
             font.bold: true
             lineHeight: 0.95
@@ -518,6 +556,13 @@ Rectangle {
                             fillMode: Image.PreserveAspectFit
                             mipmap: true
                             smooth: true
+
+                            // The artwork is white: recolour it to the text colour so it shows on light tiles
+                            layer.enabled: CompanyTheme.isSunlightMode
+                            layer.effect: MultiEffect {
+                                colorization: 1.0
+                                colorizationColor: CompanyTheme.textPrimary
+                            }
                         }
 
                         Text {
@@ -555,7 +600,7 @@ Rectangle {
         width: linkRow.implicitWidth + Math.round(12 * root._s)
         radius: height / 2
         color: root._panel
-        border.color: root._panelBorder
+        border.color: CompanyTheme.isSunlightMode ? "transparent" : root._panelBorder
         border.width: 1
 
         RowLayout {
@@ -569,8 +614,12 @@ Rectangle {
                 Layout.preferredHeight: Math.round(48 * root._s)
                 implicitWidth: connectBtnRow.implicitWidth + Math.round(44 * root._s)
                 radius: height / 2
-                color: connectMouse.pressed ? Qt.darker(root._accent, 1.15)
-                                            : (connectMouse.containsMouse ? root._accentHover : root._accent)
+                // Light mode: white button with red label, darkening on hover / press
+                color: CompanyTheme.isSunlightMode
+                       ? (connectMouse.pressed ? CompanyTheme.bgCardElevated
+                                               : (connectMouse.containsMouse ? CompanyTheme.bgCardSecondary : CompanyTheme.bgCard))
+                       : (connectMouse.pressed ? Qt.darker(root._accent, 1.15)
+                                               : (connectMouse.containsMouse ? root._accentHover : root._accent))
 
                 RowLayout {
                     id: connectBtnRow
@@ -580,12 +629,12 @@ Rectangle {
                     IconVector {
                         name: "chain_link"
                         size: Math.round(20 * root._s)
-                        color: "#FFFFFF"
+                        color: CompanyTheme.isSunlightMode ? root._accent : "#FFFFFF"
                     }
 
                     Text {
                         text: root._hasVehicle ? qsTr("Vehicle Connected") : qsTr("Connect Vehicle")
-                        color: "#FFFFFF"
+                        color: CompanyTheme.isSunlightMode ? root._accent : "#FFFFFF"
                         font.pixelSize: Math.max(11, Math.round(17 * root._s))
                         font.bold: true
                     }
