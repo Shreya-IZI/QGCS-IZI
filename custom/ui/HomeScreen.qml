@@ -12,18 +12,57 @@ Rectangle {
 
     color: CompanyTheme.bgApp
 
-    // Navigation and Action Signals
     signal navigateToWorkspace(int tabIndex, string subView)
-    signal openSettingsRequested()
     signal openCommLinksRequested()
     signal connectVehicleRequested()
     signal openPreFlightChecklistRequested()
 
     readonly property var _activeVehicle: QGroundControl.multiVehicleManager.activeVehicle
     readonly property bool _hasVehicle: _activeVehicle !== null && CompanyTelemetry.hasVehicle
-    readonly property bool _isNarrow: width < 760
+    readonly property bool _compactHeader: width < 900
 
-    // Tracks the currently selected workspace or card
+    // Page scale: 1.0 at 1536x864 logical px (1920x1080 at 125 % display scaling)
+    readonly property real _s: Math.max(0.6, Math.min(1.15, Math.min(width / 1536, height / 864)))
+    readonly property real _margin: Math.round(20 * _s)
+
+    // Landing-page accent (brand red); the rest of the app keeps the green theme
+    readonly property color _accent: CompanyTheme.brandRed
+    readonly property color _accentHover: CompanyTheme.brandRedHover
+    readonly property color _panel: CompanyTheme.glassPanel
+    readonly property color _panelBorder: CompanyTheme.glassBorder
+    readonly property color _chrome: CompanyTheme.isSunlightMode ? Qt.rgba(1, 1, 1, 0.94) : Qt.rgba(0.05, 0.06, 0.07, 0.94)
+
+    readonly property var _modules: [
+        { key: "fly",       label: qsTr("Fly"),       icon: "drone",    tab: 1, sub: "CAM", image: "qrc:/res/images/connect_drone.png" },
+        { key: "plan",      label: qsTr("Plan"),      icon: "plan",     tab: 2, sub: "" },
+        { key: "analyze",   label: qsTr("Analyze"),   icon: "chart",    tab: 4, sub: "" },
+        { key: "configure", label: qsTr("Configure"), icon: "sliders",  tab: 7, sub: "" },
+        { key: "fleet",     label: qsTr("Fleet"),     icon: "layers",   tab: 3, sub: "" },
+        { key: "settings",  label: qsTr("Settings"),  icon: "settings", tab: 5, sub: "" }
+    ]
+
+    readonly property real _tileGap: Math.round(12 * _s)
+    readonly property real _tileMax: 160 * _s
+    readonly property real _rowWidth: width - 2 * _margin
+    // The pill sits beside the tiles only while the tiles can stay at >= 80 % of full size
+    readonly property bool _pillInline: _rowWidth - linkPill.width - _margin - 5 * _tileGap >= 6 * _tileMax * 0.8
+    readonly property real _tileWidth: {
+        var avail = _rowWidth - 5 * _tileGap - (_pillInline ? linkPill.width + _margin : 0)
+        return Math.floor(Math.max(72, Math.min(_tileMax, avail / 6)))
+    }
+    readonly property real _tileHeight: Math.round(_tileWidth * 0.69)
+
+    // Hero (logo + title) shrinks further when needed to fit above the tiles / pill
+    readonly property real _heroBaseHeight: 94 + 24 + heroTitleMetrics.lineSpacing * 0.95 + heroTitleMetrics.height
+    readonly property real _heroSpace: (_pillInline ? modulesColumn.y : linkPill.y) - headerBar.height - 2 * _margin
+    readonly property real _heroK: Math.max(0.3, Math.min(_s, _heroSpace / _heroBaseHeight))
+
+    FontMetrics {
+        id: heroTitleMetrics
+        font.pixelSize: 76
+        font.bold: true
+    }
+
     property int currentTabIndex: 1
     property string activeCard: "fly"
 
@@ -51,67 +90,97 @@ Rectangle {
         }
     }
 
+    function _openModule(module) {
+        activeCard = module.key
+        navigateToWorkspace(module.tab, module.sub)
+    }
+
+    // closeVehicle() drops every link of the vehicle, including auto-connect links
+    // that are not in linkConfigurations; saved links are closed as well.
+    function _disconnectAllLinks() {
+        if (_activeVehicle) {
+            _activeVehicle.closeVehicle()
+        }
+        if (!QGroundControl.linkManager) {
+            return
+        }
+        var configs = QGroundControl.linkManager.linkConfigurations
+        if (!configs) {
+            return
+        }
+        for (var i = 0; i < configs.count; i++) {
+            var c = configs.get(i)
+            if (c && c.linkActive) {
+                QGroundControl.linkManager.disconnectLinkConfiguration(c)
+            }
+        }
+    }
+
     // ------------------------------------------------------------------------
-    // 1. AERIAL LANDSCAPE BACKDROP & TACTICAL VIGNETTE
+    // 1. BACKGROUND
     // ------------------------------------------------------------------------
     Image {
-        id: bgLandscape
+        id: bgHero
         anchors.fill: parent
-        source: "qrc:/res/images/home_aerial_bg.jpg"
+        source: "qrc:/res/images/home_hero_drone.png"
         fillMode: Image.PreserveAspectCrop
+        horizontalAlignment: Image.AlignRight
         asynchronous: true
-        opacity: 0.88
+        smooth: true
+        mipmap: true
     }
 
-    // Left card matrix darkened backdrop for maximum readability
+    // Overall dusk tint
+    Rectangle {
+        anchors.fill: parent
+        color: Qt.rgba(0.02, 0.03, 0.04, 0.38)
+    }
+
+    // Left-side shade for the hero text and module tiles
     Rectangle {
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         anchors.left: parent.left
-        width: root._isNarrow ? parent.width : Math.max(520, parent.width * 0.52)
+        width: parent.width * 0.6
         gradient: Gradient {
             orientation: Gradient.Horizontal
-            GradientStop { position: 0.0; color: Qt.rgba(0.043, 0.067, 0.094, 0.95) }
-            GradientStop { position: 0.75; color: Qt.rgba(0.043, 0.067, 0.094, 0.88) }
-            GradientStop { position: 1.0; color: Qt.rgba(0.043, 0.067, 0.094, 0.20) }
+            GradientStop { position: 0.0; color: Qt.rgba(0.02, 0.03, 0.04, 0.70) }
+            GradientStop { position: 0.55; color: Qt.rgba(0.02, 0.03, 0.04, 0.35) }
+            GradientStop { position: 1.0; color: Qt.rgba(0.02, 0.03, 0.04, 0.0) }
         }
     }
 
-    // Top Header Vignette Bar
+    // Bottom shade behind the module tiles
     Rectangle {
-        anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
-        height: 56
-        gradient: Gradient {
-            GradientStop { position: 0.0; color: Qt.rgba(0.043, 0.067, 0.094, 0.96) }
-            GradientStop { position: 1.0; color: Qt.rgba(0.043, 0.067, 0.094, 0.40) }
-        }
-    }
-
-    // Bottom Telemetry Strip Vignette Bar
-    Rectangle {
         anchors.bottom: parent.bottom
-        anchors.left: parent.left
-        anchors.right: parent.right
-        height: 72
+        height: parent.height * 0.35
         gradient: Gradient {
-            GradientStop { position: 0.0; color: Qt.rgba(0.043, 0.067, 0.094, 0.40) }
-            GradientStop { position: 1.0; color: Qt.rgba(0.043, 0.067, 0.094, 0.98) }
+            GradientStop { position: 0.0; color: Qt.rgba(0.02, 0.03, 0.04, 0.0) }
+            GradientStop { position: 1.0; color: Qt.rgba(0.02, 0.03, 0.04, 0.85) }
         }
     }
 
     // ------------------------------------------------------------------------
-    // 2. TOP HEADER BAR
+    // 2. HEADER BAR
     // ------------------------------------------------------------------------
     Rectangle {
         id: headerBar
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
-        height: 48
-        color: "transparent"
+        height: 52
+        color: root._chrome
         z: 20
+
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            height: 1
+            color: root._panelBorder
+        }
 
         // Window drag and double-click maximize area (Desktop Frameless Mode)
         MouseArea {
@@ -136,570 +205,336 @@ Rectangle {
         RowLayout {
             anchors.fill: parent
             anchors.leftMargin: CompanyTheme.spacingLg
-            anchors.rightMargin: CompanyTheme.spacingLg
+            anchors.rightMargin: CompanyTheme.spacingMd
             spacing: CompanyTheme.spacingMd
 
-            // Left Branding: Official IZI Wordmark + Arc + GCS Version
+            // Branding
             RowLayout {
                 spacing: 10
                 Layout.alignment: Qt.AlignVCenter
 
-                // Back arrow indicator (Subtle chevron)
-                Text {
-                    text: "‹"
-                    color: CompanyTheme.textSecondary
-                    font.pointSize: 18
-                    font.bold: true
-                    visible: false // Visible when returning from an active mission
+                // Original black-and-white IZI app icon
+                Image {
+                    Layout.preferredWidth: 32
+                    Layout.preferredHeight: 32
+                    source: "qrc:/res/icons/qgroundcontrol.png"
+                    fillMode: Image.PreserveAspectFit
+                    sourceSize.width: 64
+                    sourceSize.height: 64
+                    mipmap: true
+                    smooth: true
                 }
 
-                // Official IZI Brand Logo & Title
-                RowLayout {
-                    spacing: 8
-                    Layout.alignment: Qt.AlignVCenter
-
-                    IziLogo {
-                        Layout.preferredWidth: 24
-                        Layout.preferredHeight: 18
-                        color: "#FFFFFF"
-                    }
-
-                    Text {
-                        text: "IZI GCS"
-                        color: CompanyTheme.textPrimary
-                        font.pointSize: 11.5
-                        font.bold: true
-                        font.letterSpacing: 0.8
-                    }
+                Text {
+                    text: "GCS"
+                    color: CompanyTheme.textPrimary
+                    font.pointSize: 11.5
+                    font.bold: true
+                    font.letterSpacing: 0.4
                 }
 
                 Rectangle {
                     width: 1
-                    height: 14
-                    color: CompanyTheme.borderCard
+                    height: 16
+                    color: root._panelBorder
                     Layout.alignment: Qt.AlignVCenter
+                    Layout.leftMargin: 8
+                    Layout.rightMargin: 8
                 }
 
                 Text {
                     text: qsTr("Ground Control Station v1.0.0")
                     color: CompanyTheme.textSecondary
-                    font.pointSize: 9
+                    font.pointSize: 8.5
                     font.family: CompanyTheme.fontMono
-                    Layout.alignment: Qt.AlignVCenter
+                    visible: !root._compactHeader
                 }
             }
 
             Item { Layout.fillWidth: true }
 
-            // Right Status Indicators (Connected, Drone, Battery, RC, GPS, Settings)
-            RowLayout {
-                spacing: 14
+            // Status chip: drone / battery / RC / GPS
+            Rectangle {
+                Layout.preferredHeight: 28
                 Layout.alignment: Qt.AlignVCenter
+                implicitWidth: statusRow.implicitWidth + 24
+                radius: 14
+                color: CompanyTheme.tintFaint
+                border.color: root._panelBorder
+                border.width: 1
 
-                // Connection Status Chip (Interactive 1-Click Connect / Disconnect)
-                Rectangle {
-                    Layout.preferredHeight: 26
-                    implicitWidth: connRow.implicitWidth + 20
-                    radius: 13
-                    color: {
-                        if (connMouse.pressed) return root._hasVehicle ? Qt.rgba(0.545, 0.918, 0.408, 0.25) : Qt.rgba(0.937, 0.267, 0.267, 0.25)
-                        if (connMouse.containsMouse) return root._hasVehicle ? Qt.rgba(0.545, 0.918, 0.408, 0.20) : Qt.rgba(0.937, 0.267, 0.267, 0.20)
-                        return root._hasVehicle ? Qt.rgba(0.545, 0.918, 0.408, 0.15) : Qt.rgba(0.937, 0.267, 0.267, 0.15)
+                RowLayout {
+                    id: statusRow
+                    anchors.centerIn: parent
+                    spacing: 14
+
+                    IconVector {
+                        name: "drone"
+                        size: 14
+                        color: root._hasVehicle ? CompanyTheme.textPrimary : CompanyTheme.textSecondary
                     }
-                    border.color: root._hasVehicle ? CompanyTheme.success : CompanyTheme.danger
-                    border.width: 1.5
 
                     RowLayout {
-                        id: connRow
-                        anchors.centerIn: parent
-                        spacing: 6
-
-                        Rectangle {
-                            width: 7
-                            height: 7
-                            radius: 3.5
-                            color: root._hasVehicle ? CompanyTheme.success : CompanyTheme.danger
+                        spacing: 4
+                        IconVector {
+                            name: "battery"
+                            size: 13
+                            color: {
+                                if (!root._hasVehicle || !CompanyTelemetry.hasBattery) return CompanyTheme.textSecondary
+                                if (CompanyTelemetry.batteryPercent > 25) return CompanyTheme.success
+                                if (CompanyTelemetry.batteryPercent > 15) return CompanyTheme.warning
+                                return CompanyTheme.danger
+                            }
                         }
-
                         Text {
-                            text: root._hasVehicle ? qsTr("Connected") : qsTr("Disconnected")
-                            color: root._hasVehicle ? CompanyTheme.success : CompanyTheme.danger
-                            font.pointSize: 9
-                            font.bold: true
+                            text: (root._hasVehicle && CompanyTelemetry.hasBattery) ? CompanyTelemetry.batteryPercentStr : "--%"
+                            color: CompanyTheme.textSecondary
+                            font.pointSize: 8.5
+                            font.family: CompanyTheme.fontMono
                         }
+                    }
+
+                    RowLayout {
+                        spacing: 4
+                        IconVector {
+                            name: "rc"
+                            size: 13
+                            color: (root._hasVehicle && CompanyTelemetry.hasRcRSSI) ? CompanyTheme.success : CompanyTheme.textSecondary
+                        }
+                        Text {
+                            text: "RC"
+                            color: CompanyTheme.textSecondary
+                            font.pointSize: 8.5
+                        }
+                    }
+
+                    RowLayout {
+                        spacing: 4
+                        IconVector {
+                            name: "gps"
+                            size: 13
+                            color: (root._hasVehicle && CompanyTelemetry.is3DFix) ? CompanyTheme.success : CompanyTheme.textSecondary
+                        }
+                        Text {
+                            text: "GPS " + ((root._hasVehicle && CompanyTelemetry.gpsSatellites >= 0) ? String(CompanyTelemetry.gpsSatellites) : "--")
+                            color: CompanyTheme.textSecondary
+                            font.pointSize: 8.5
+                            font.family: CompanyTheme.fontMono
+                        }
+                    }
+                }
+            }
+
+            // Frameless window controls
+            RowLayout {
+                spacing: 2
+                Layout.alignment: Qt.AlignVCenter
+                Layout.leftMargin: 8
+
+                Rectangle {
+                    Layout.preferredWidth: 32
+                    Layout.preferredHeight: 30
+                    radius: CompanyTheme.radiusSm
+                    color: minMouse.containsMouse ? CompanyTheme.tintStrong : "transparent"
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: "—"
+                        color: minMouse.containsMouse ? CompanyTheme.textPrimary : CompanyTheme.textSecondary
+                        font.pointSize: 9
+                    }
+
+                    MouseArea {
+                        id: minMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            if (typeof mainWindow !== "undefined") {
+                                mainWindow.showMinimized()
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    Layout.preferredWidth: 32
+                    Layout.preferredHeight: 30
+                    radius: CompanyTheme.radiusSm
+                    color: maxMouse.containsMouse ? CompanyTheme.tintStrong : "transparent"
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: (typeof mainWindow !== "undefined" && mainWindow.visibility === Window.Maximized) ? "❐" : "□"
+                        color: maxMouse.containsMouse ? CompanyTheme.textPrimary : CompanyTheme.textSecondary
+                        font.pointSize: 10
+                    }
+
+                    MouseArea {
+                        id: maxMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            if (typeof mainWindow !== "undefined") {
+                                if (mainWindow.visibility === Window.Maximized) {
+                                    mainWindow.showNormal()
+                                } else {
+                                    mainWindow.showMaximized()
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    Layout.preferredWidth: 36
+                    Layout.preferredHeight: 30
+                    radius: CompanyTheme.radiusSm
+                    color: closeMouse.containsMouse ? root._accent : "transparent"
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: "✕"
+                        color: closeMouse.containsMouse ? CompanyTheme.textLight : CompanyTheme.textSecondary
+                        font.pointSize: 10
+                    }
+
+                    MouseArea {
+                        id: closeMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            if (typeof mainWindow !== "undefined" && mainWindow.attemptWindowClose) {
+                                mainWindow.attemptWindowClose()
+                            } else if (typeof mainWindow !== "undefined") {
+                                mainWindow.close()
+                            } else {
+                                Qt.quit()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // 3. HERO: LOGO AND TITLE
+    // ------------------------------------------------------------------------
+    ColumnLayout {
+        id: heroColumn
+        anchors.top: headerBar.bottom
+        anchors.left: parent.left
+        // Sit about a third of the way into the free space above the tiles
+        anchors.topMargin: root._margin + Math.max(0, (root._heroSpace - root._heroBaseHeight * root._heroK) / 3)
+        anchors.leftMargin: root._margin
+        spacing: 0
+
+        IziLogo {
+            Layout.preferredWidth: Math.round(170 * root._heroK)
+            Layout.preferredHeight: Math.round(94 * root._heroK)
+            color: "#FFFFFF"
+            accentColor: root._accent
+        }
+
+        Text {
+            Layout.topMargin: Math.round(24 * root._heroK)
+            text: qsTr("IZI Ground\nControl System")
+            color: CompanyTheme.textPrimary
+            font.pixelSize: Math.round(76 * root._heroK)
+            font.bold: true
+            lineHeight: 0.95
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // 4. COMMAND MODULES
+    // ------------------------------------------------------------------------
+
+    ColumnLayout {
+        id: modulesColumn
+        anchors.left: parent.left
+        anchors.bottom: bottomTelemetryStrip.top
+        anchors.leftMargin: root._margin
+        anchors.bottomMargin: root._margin
+        // +1 keeps a full row from wrapping on sub-pixel rounding
+        width: Math.min(root._tileWidth * 6 + root._tileGap * 5 + 1, root._rowWidth)
+        spacing: Math.round(12 * root._s)
+
+        Text {
+            text: qsTr("COMMAND MODULES")
+            color: CompanyTheme.textPrimary
+            font.pixelSize: Math.max(11, Math.round(14 * root._s))
+            font.bold: true
+            font.letterSpacing: 0.5
+        }
+
+        Flow {
+            id: modulesFlow
+            Layout.fillWidth: true
+            spacing: root._tileGap
+
+            Repeater {
+                model: root._modules
+
+                delegate: Rectangle {
+                    id: moduleTile
+
+                    required property var modelData
+
+                    width: root._tileWidth
+                    height: root._tileHeight
+                    radius: Math.round(8 * root._s)
+                    color: {
+                        if (tileMouse.pressed) return root._accent
+                        if (tileMouse.containsMouse) return CompanyTheme.hoverRed
+                        return root._panel
+                    }
+
+                    Behavior on color { ColorAnimation { duration: 120 } }
+
+                    ColumnLayout {
+                        anchors.centerIn: parent
+                        spacing: Math.round(root._tileWidth * 0.06)
 
                         IconVector {
-                            name: "chevron_down"
-                            size: 10
-                            color: root._hasVehicle ? CompanyTheme.success : CompanyTheme.danger
+                            Layout.alignment: Qt.AlignHCenter
+                            visible: !moduleTile.modelData.image
+                            name: moduleTile.modelData.icon
+                            size: Math.round(root._tileWidth * 0.19)
+                            color: CompanyTheme.textPrimary
+                        }
+
+                        Image {
+                            Layout.alignment: Qt.AlignHCenter
+                            visible: !!moduleTile.modelData.image
+                            Layout.preferredWidth: Math.round(root._tileWidth * 0.24)
+                            Layout.preferredHeight: Math.round(root._tileWidth * 0.24)
+                            source: moduleTile.modelData.image || ""
+                            sourceSize.width: 128
+                            sourceSize.height: 128
+                            fillMode: Image.PreserveAspectFit
+                            mipmap: true
+                            smooth: true
+                        }
+
+                        Text {
+                            Layout.alignment: Qt.AlignHCenter
+                            text: moduleTile.modelData.label
+                            color: CompanyTheme.textPrimary
+                            font.pixelSize: Math.max(11, Math.round(root._tileWidth * 0.1))
+                            font.bold: true
                         }
                     }
 
                     MouseArea {
-                        id: connMouse
+                        id: tileMouse
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: connMenuPopup.open()
-                    }
-
-                    // Direct Home-Screen TCP / UDP Quick Connect & Disconnect Popup
-                    Popup {
-                        id: connMenuPopup
-                        y: parent.height + 6
-                        x: Math.min(0, parent.width - width)
-                        width: 300
-                        padding: 12
-                        modal: true
-                        focus: true
-                        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-
-                        property string statusMsg: ""
-
-                        background: Rectangle {
-                            color: CompanyTheme.bgSidebar
-                            radius: CompanyTheme.radiusMd
-                            border.color: CompanyTheme.borderCard
-                            border.width: 1
-                        }
-
-                        contentItem: ColumnLayout {
-                            spacing: 10
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                Text {
-                                    text: root._hasVehicle ? qsTr("VEHICLE LINK ACTIVE") : qsTr("DIRECT LINK CONNECTION")
-                                    color: CompanyTheme.textPrimary
-                                    font.pointSize: CompanyTheme.fontSmall
-                                    font.bold: true
-                                    Layout.fillWidth: true
-                                }
-                                Text {
-                                    text: root._hasVehicle ? qsTr("UAS #%1").arg(CompanyTelemetry.vehicleId) : qsTr("OFFLINE")
-                                    color: root._hasVehicle ? CompanyTheme.success : CompanyTheme.danger
-                                    font.pointSize: CompanyTheme.fontTiny
-                                    font.bold: true
-                                    font.family: CompanyTheme.fontMono
-                                }
-                            }
-
-                            // Protocol Dropdown (UDP / TCP)
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 4
-
-                                Text {
-                                    text: qsTr("Protocol")
-                                    color: CompanyTheme.textSecondary
-                                    font.pointSize: CompanyTheme.fontTiny
-                                    font.bold: true
-                                }
-
-                                ComboBox {
-                                    id: homeProtoCombo
-                                    Layout.fillWidth: true
-                                    Layout.preferredHeight: 32
-                                    model: ["UDP", "TCP"]
-                                    currentIndex: 0
-                                    onCurrentIndexChanged: {
-                                        if (currentIndex === 0) {
-                                            if (homePortInput.text === "5760") homePortInput.text = "14550"
-                                        } else {
-                                            if (homeIpInput.text.trim() === "") homeIpInput.text = "192.168.168.11"
-                                            if (homePortInput.text === "14550" || homePortInput.text === "14551") homePortInput.text = "5760"
-                                        }
-                                    }
-                                    background: Rectangle {
-                                        radius: CompanyTheme.radiusSm
-                                        color: CompanyTheme.bgInput
-                                        border.color: homeProtoCombo.pressed ? CompanyTheme.primary : CompanyTheme.borderCard
-                                        border.width: 1
-                                    }
-                                    contentItem: Text {
-                                        leftPadding: 10
-                                        rightPadding: 24
-                                        text: homeProtoCombo.displayText
-                                        color: CompanyTheme.textPrimary
-                                        font.pointSize: CompanyTheme.fontSmall
-                                        font.bold: true
-                                        verticalAlignment: Text.AlignVCenter
-                                    }
-                                }
-                            }
-
-                            // IP Address & Port Row
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 8
-
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 4
-
-                                    Text {
-                                        text: homeProtoCombo.currentIndex === 1 ? qsTr("IP Address") : qsTr("IP (Optional)")
-                                        color: CompanyTheme.textSecondary
-                                        font.pointSize: CompanyTheme.fontTiny
-                                        font.bold: true
-                                    }
-
-                                    Rectangle {
-                                        Layout.fillWidth: true
-                                        implicitHeight: 32
-                                        radius: CompanyTheme.radiusSm
-                                        color: CompanyTheme.bgInput
-                                        border.color: homeIpInput.activeFocus ? CompanyTheme.primary : CompanyTheme.borderCard
-                                        border.width: 1
-
-                                        TextInput {
-                                            id: homeIpInput
-                                            anchors.fill: parent
-                                            anchors.margins: 8
-                                            verticalAlignment: TextInput.AlignVCenter
-                                            color: CompanyTheme.textPrimary
-                                            font.pointSize: CompanyTheme.fontSmall
-                                            font.family: CompanyTheme.fontMono
-                                            text: "192.168.168.11"
-                                            selectByMouse: true
-                                        }
-                                    }
-                                }
-
-                                ColumnLayout {
-                                    Layout.preferredWidth: 92
-                                    spacing: 4
-
-                                    Text {
-                                        text: homeProtoCombo.currentIndex === 1 ? qsTr("TCP Port") : qsTr("UDP Port")
-                                        color: CompanyTheme.textSecondary
-                                        font.pointSize: CompanyTheme.fontTiny
-                                        font.bold: true
-                                    }
-
-                                    Rectangle {
-                                        Layout.fillWidth: true
-                                        implicitHeight: 32
-                                        radius: CompanyTheme.radiusSm
-                                        color: CompanyTheme.bgInput
-                                        border.color: homePortInput.activeFocus ? CompanyTheme.primary : CompanyTheme.borderCard
-                                        border.width: 1
-
-                                        TextInput {
-                                            id: homePortInput
-                                            anchors.fill: parent
-                                            anchors.margins: 8
-                                            verticalAlignment: TextInput.AlignVCenter
-                                            color: CompanyTheme.textPrimary
-                                            font.pointSize: CompanyTheme.fontSmall
-                                            font.family: CompanyTheme.fontMono
-                                            font.bold: true
-                                            text: "14550"
-                                            selectByMouse: true
-                                        }
-                                    }
-                                }
-                            }
-
-                            Text {
-                                visible: connMenuPopup.statusMsg !== ""
-                                text: connMenuPopup.statusMsg
-                                color: CompanyTheme.primary
-                                font.pointSize: CompanyTheme.fontTiny
-                                wrapMode: Text.WordWrap
-                                Layout.fillWidth: true
-                            }
-
-                            // Connect & Disconnect Buttons
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 8
-
-                                CompanyButton {
-                                    text: qsTr("CONNECT")
-                                    isPrimary: true
-                                    Layout.fillWidth: true
-                                    onClicked: {
-                                        if (!QGroundControl.linkManager) return
-                                        var isTcp = (homeProtoCombo.currentIndex === 1)
-                                        var linkType = isTcp ? LinkConfiguration.TypeTcp : LinkConfiguration.TypeUdp
-                                        var host = homeIpInput.text.trim()
-                                        var port = parseInt(homePortInput.text.trim())
-
-                                        if (isNaN(port) || port < 1 || port > 65535) {
-                                            connMenuPopup.statusMsg = qsTr("Invalid port: %1").arg(homePortInput.text)
-                                            return
-                                        }
-                                        if (isTcp && host === "") {
-                                            connMenuPopup.statusMsg = qsTr("Enter target IP address for TCP")
-                                            return
-                                        }
-
-                                        var configs = QGroundControl.linkManager.linkConfigurations
-                                        if (configs) {
-                                            for (var i = 0; i < configs.count; i++) {
-                                                var existing = configs.get(i)
-                                                if (!existing || existing.linkType !== linkType) continue
-                                                if (!isTcp && existing.localPort === port) {
-                                                    QGroundControl.linkManager.createConnectedLink(existing)
-                                                    connMenuPopup.statusMsg = qsTr("Connecting UDP port %1...").arg(port)
-                                                    return
-                                                }
-                                                if (isTcp && existing.host === host && existing.port === port) {
-                                                    QGroundControl.linkManager.createConnectedLink(existing)
-                                                    connMenuPopup.statusMsg = qsTr("Connecting TCP %1:%2...").arg(host).arg(port)
-                                                    return
-                                                }
-                                            }
-                                        }
-
-                                        var linkName = isTcp ? ("TCP " + host + ":" + port) : ("UDP " + port)
-                                        var cfg = QGroundControl.linkManager.createConfiguration(linkType, linkName)
-                                        if (cfg) {
-                                            if (isTcp) {
-                                                cfg.host = host
-                                                cfg.port = port
-                                            } else {
-                                                cfg.localPort = port
-                                            }
-                                            cfg.autoConnect = true
-                                            cfg.dynamic = false
-                                            QGroundControl.linkManager.endCreateConfiguration(cfg)
-                                            QGroundControl.linkManager.createConnectedLink(cfg)
-                                            connMenuPopup.statusMsg = isTcp
-                                                ? qsTr("Connecting TCP %1:%2...").arg(host).arg(port)
-                                                : qsTr("Connecting UDP port %1...").arg(port)
-                                        }
-                                    }
-                                }
-
-                                CompanyButton {
-                                    text: qsTr("DISCONNECT")
-                                    isDanger: true
-                                    Layout.fillWidth: true
-                                    onClicked: {
-                                        if (QGroundControl.linkManager) {
-                                            var configs = QGroundControl.linkManager.linkConfigurations
-                                            if (configs) {
-                                                for (var i = 0; i < configs.count; i++) {
-                                                    var c = configs.get(i)
-                                                    if (c && c.linkActive) {
-                                                        QGroundControl.linkManager.disconnectLinkConfiguration(c)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        connMenuPopup.statusMsg = qsTr("Disconnected")
-                                    }
-                                }
-                            }
-
-                            CompanyButton {
-                                text: qsTr("ALL NETWORK & LINKS SETTINGS")
-                                isOutline: true
-                                Layout.fillWidth: true
-                                onClicked: {
-                                    connMenuPopup.close()
-                                    root.openCommLinksRequested()
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Aircraft Model Indicator Icon
-                IconVector {
-                    name: "drone"
-                    size: 16
-                    color: root._hasVehicle ? CompanyTheme.textPrimary : CompanyTheme.textMuted
-                }
-
-                // Battery Indicator
-                RowLayout {
-                    spacing: 5
-                    IconVector {
-                        name: "battery"
-                        size: 14
-                        color: {
-                            if (!root._hasVehicle || !CompanyTelemetry.hasBattery) return CompanyTheme.textMuted
-                            if (CompanyTelemetry.batteryPercent > 25) return CompanyTheme.success
-                            if (CompanyTelemetry.batteryPercent > 15) return CompanyTheme.warning
-                            return CompanyTheme.danger
-                        }
-                    }
-                    Text {
-                        text: (root._hasVehicle && CompanyTelemetry.hasBattery) ? CompanyTelemetry.batteryPercentStr : "--%"
-                        color: (root._hasVehicle && CompanyTelemetry.hasBattery) ? CompanyTheme.textPrimary : CompanyTheme.textMuted
-                        font.pointSize: 9
-                        font.bold: true
-                        font.family: CompanyTheme.fontMono
-                    }
-                }
-
-                // RC Signal Indicator
-                RowLayout {
-                    spacing: 5
-                    IconVector {
-                        name: "rc"
-                        size: 14
-                        color: (root._hasVehicle && CompanyTelemetry.hasRcRSSI) ? CompanyTheme.success : CompanyTheme.textMuted
-                    }
-                    Text {
-                        text: "RC"
-                        color: (root._hasVehicle && CompanyTelemetry.hasRcRSSI) ? CompanyTheme.textPrimary : CompanyTheme.textMuted
-                        font.pointSize: 9
-                        font.bold: true
-                    }
-                }
-
-                // GPS Satellites
-                RowLayout {
-                    spacing: 5
-                    IconVector {
-                        name: "gps"
-                        size: 14
-                        color: (root._hasVehicle && CompanyTelemetry.is3DFix) ? CompanyTheme.textPrimary : CompanyTheme.textMuted
-                    }
-                    Text {
-                        text: "GPS " + ((root._hasVehicle && CompanyTelemetry.gpsSatellites >= 0) ? String(CompanyTelemetry.gpsSatellites) : "--")
-                        color: (root._hasVehicle && CompanyTelemetry.is3DFix) ? CompanyTheme.textPrimary : CompanyTheme.textMuted
-                        font.pointSize: 9
-                        font.bold: true
-                        font.family: CompanyTheme.fontMono
-                    }
-                }
-
-                // Quick Settings Shortcut Button
-                Rectangle {
-                    width: 28
-                    height: 28
-                    radius: 14
-                    color: settingsBtnMouse.containsMouse ? CompanyTheme.bgCardHover : "transparent"
-
-                    IconVector {
-                        anchors.centerIn: parent
-                        name: "settings"
-                        size: 15
-                        color: CompanyTheme.textPrimary
-                    }
-
-                    MouseArea {
-                        id: settingsBtnMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.openSettingsRequested()
-                    }
-                }
-
-                // ------------------------------------------------------------
-                // Desktop / Tablet Frameless Window Controls (Minimize, Maximize, Close / Cut)
-                // ------------------------------------------------------------
-                RowLayout {
-                    spacing: 2
-                    Layout.fillHeight: true
-                    visible: true
-
-                    // Vertical Divider
-                    Rectangle {
-                        width: 1
-                        height: 14
-                        color: CompanyTheme.borderCard
-                        Layout.alignment: Qt.AlignVCenter
-                        Layout.leftMargin: 6
-                        Layout.rightMargin: 6
-                    }
-
-                    // Minimize Button
-                    Rectangle {
-                        Layout.preferredWidth: 32
-                        Layout.preferredHeight: 30
-                        radius: CompanyTheme.radiusSm
-                        color: minMouse.containsMouse ? CompanyTheme.bgCardHover : "transparent"
-
-                        Text {
-                            anchors.centerIn: parent
-                            text: "—"
-                            color: minMouse.containsMouse ? CompanyTheme.textPrimary : CompanyTheme.textSecondary
-                            font.pointSize: 10
-                            font.bold: true
-                        }
-
-                        MouseArea {
-                            id: minMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                if (typeof mainWindow !== "undefined") {
-                                    mainWindow.showMinimized()
-                                }
-                            }
-                        }
-                    }
-
-                    // Maximize / Restore Button
-                    Rectangle {
-                        Layout.preferredWidth: 32
-                        Layout.preferredHeight: 30
-                        radius: CompanyTheme.radiusSm
-                        color: maxMouse.containsMouse ? CompanyTheme.bgCardHover : "transparent"
-
-                        Text {
-                            anchors.centerIn: parent
-                            text: (typeof mainWindow !== "undefined" && mainWindow.visibility === Window.Maximized) ? "❐" : "□"
-                            color: maxMouse.containsMouse ? CompanyTheme.textPrimary : CompanyTheme.textSecondary
-                            font.pointSize: 10
-                            font.bold: true
-                        }
-
-                        MouseArea {
-                            id: maxMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                if (typeof mainWindow !== "undefined") {
-                                    if (mainWindow.visibility === Window.Maximized) {
-                                        mainWindow.showNormal()
-                                    } else {
-                                        mainWindow.showMaximized()
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Close / Cut Button
-                    Rectangle {
-                        Layout.preferredWidth: 36
-                        Layout.preferredHeight: 30
-                        radius: CompanyTheme.radiusSm
-                        color: closeMouse.containsMouse ? CompanyTheme.danger : "transparent"
-
-                        Text {
-                            anchors.centerIn: parent
-                            text: "✕"
-                            color: closeMouse.containsMouse ? CompanyTheme.textLight : CompanyTheme.textSecondary
-                            font.pointSize: 11
-                            font.bold: true
-                        }
-
-                        MouseArea {
-                            id: closeMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                if (typeof mainWindow !== "undefined" && mainWindow.attemptWindowClose) {
-                                    mainWindow.attemptWindowClose()
-                                } else if (typeof mainWindow !== "undefined") {
-                                    mainWindow.close()
-                                } else {
-                                    Qt.quit()
-                                }
-                            }
-                        }
+                        onClicked: root._openModule(moduleTile.modelData)
                     }
                 }
             }
@@ -707,517 +542,174 @@ Rectangle {
     }
 
     // ------------------------------------------------------------------------
-    // 3. MAIN WORKSPACE: 6 NAVIGATION CARDS & RIGHT HERO BRANDING
+    // 5. CONNECT ACTION (bottom-right, level with the tile row)
     // ------------------------------------------------------------------------
-    Item {
-        id: mainWorkspace
-        anchors.top: headerBar.bottom
-        anchors.bottom: bottomTelemetryStrip.top
-        anchors.left: parent.left
+    Rectangle {
+        id: linkPill
         anchors.right: parent.right
-        anchors.margins: CompanyTheme.spacingLg
+        anchors.rightMargin: root._margin
+        anchors.bottom: root._pillInline ? bottomTelemetryStrip.top : modulesColumn.top
+        anchors.bottomMargin: root._pillInline ? root._margin + (root._tileHeight - height) / 2
+                                               : Math.round(12 * root._s)
+        height: Math.round(60 * root._s)
+        width: linkRow.implicitWidth + Math.round(12 * root._s)
+        radius: height / 2
+        color: root._panel
+        border.color: root._panelBorder
+        border.width: 1
 
         RowLayout {
-            anchors.fill: parent
-            spacing: CompanyTheme.spacingXl
+            id: linkRow
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.left: parent.left
+            anchors.leftMargin: Math.round(6 * root._s)
+            spacing: Math.round(8 * root._s)
 
-            // Left Side: 2 Columns x 3 Rows Matrix of Touch Cards
-            Item {
-                Layout.fillHeight: true
-                Layout.preferredWidth: root._isNarrow ? parent.width : Math.min(500, parent.width * 0.48)
+            Rectangle {
+                Layout.preferredHeight: Math.round(48 * root._s)
+                implicitWidth: connectBtnRow.implicitWidth + Math.round(44 * root._s)
+                radius: height / 2
+                color: connectMouse.pressed ? Qt.darker(root._accent, 1.15)
+                                            : (connectMouse.containsMouse ? root._accentHover : root._accent)
 
-                GridLayout {
-                    id: cardsGrid
+                RowLayout {
+                    id: connectBtnRow
                     anchors.centerIn: parent
-                    columns: root._isNarrow ? 1 : 2
-                    columnSpacing: CompanyTheme.spacingMd
-                    rowSpacing: CompanyTheme.spacingMd
-                    width: parent.width
+                    spacing: Math.round(9 * root._s)
 
-                    // CARD 1: FLY (Live Flight & Control)
-                    Rectangle {
-                        id: flyCard
-                        readonly property bool isSelected: root.activeCard === "fly"
-                        readonly property bool isHighlighted: isSelected || flyMouse.containsMouse || flyMouse.pressed
-
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 84
-                        radius: CompanyTheme.radiusSm + 2
-                        color: isHighlighted ? CompanyTheme.bgCardHover : CompanyTheme.bgCard
-                        border.color: isHighlighted ? CompanyTheme.primary : CompanyTheme.borderCard
-                        border.width: isSelected ? 1.5 : (isHighlighted ? 1.5 : 1.0)
-
-                        // Subtle green ambient glow when active or pressed/hovered
-                        Rectangle {
-                            anchors.fill: parent
-                            radius: parent.radius
-                            color: "transparent"
-                            border.color: CompanyTheme.primary
-                            border.width: 1
-                            opacity: 0.35
-                            scale: 1.01
-                            visible: parent.isHighlighted
-                        }
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.margins: 12
-                            spacing: 12
-
-                            IconVector {
-                                name: "drone"
-                                size: 26
-                                color: "#FFFFFF"
-                                Layout.alignment: Qt.AlignVCenter
-                            }
-
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 2
-                                Layout.alignment: Qt.AlignVCenter
-
-                                Text {
-                                    text: qsTr("Fly")
-                                    color: CompanyTheme.textPrimary
-                                    font.pointSize: 13
-                                    font.bold: true
-                                }
-                                Text {
-                                    text: qsTr("Live flight & control")
-                                    color: CompanyTheme.textSecondary
-                                    font.pointSize: 8.5
-                                }
-                            }
-
-                            Text {
-                                text: "›"
-                                color: CompanyTheme.textSecondary
-                                font.pointSize: 18
-                                font.bold: true
-                                Layout.alignment: Qt.AlignVCenter
-                            }
-                        }
-
-                        MouseArea {
-                            id: flyMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                root.activeCard = "fly"
-                                root.navigateToWorkspace(1, "CAM")
-                            }
-                        }
+                    IconVector {
+                        name: "chain_link"
+                        size: Math.round(20 * root._s)
+                        color: "#FFFFFF"
                     }
 
-                    // CARD 2: PLAN (Create & Edit Missions)
-                    Rectangle {
-                        id: planCard
-                        readonly property bool isSelected: root.activeCard === "plan"
-                        readonly property bool isHighlighted: isSelected || planMouse.containsMouse || planMouse.pressed
-
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 84
-                        radius: CompanyTheme.radiusSm + 2
-                        color: isHighlighted ? CompanyTheme.bgCardHover : CompanyTheme.bgCard
-                        border.color: isHighlighted ? CompanyTheme.primary : CompanyTheme.borderCard
-                        border.width: isSelected ? 1.5 : (isHighlighted ? 1.5 : 1.0)
-
-                        // Subtle green ambient glow when active or pressed/hovered
-                        Rectangle {
-                            anchors.fill: parent
-                            radius: parent.radius
-                            color: "transparent"
-                            border.color: CompanyTheme.primary
-                            border.width: 1
-                            opacity: 0.35
-                            scale: 1.01
-                            visible: parent.isHighlighted
-                        }
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.margins: 12
-                            spacing: 12
-
-                            IconVector {
-                                name: "plan"
-                                size: 26
-                                color: "#FFFFFF"
-                                Layout.alignment: Qt.AlignVCenter
-                            }
-
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 2
-                                Layout.alignment: Qt.AlignVCenter
-
-                                Text {
-                                    text: qsTr("Plan")
-                                    color: CompanyTheme.textPrimary
-                                    font.pointSize: 13
-                                    font.bold: true
-                                }
-                                Text {
-                                    text: qsTr("Create & edit missions")
-                                    color: CompanyTheme.textSecondary
-                                    font.pointSize: 8.5
-                                }
-                            }
-
-                            Text {
-                                text: "›"
-                                color: CompanyTheme.textSecondary
-                                font.pointSize: 18
-                                font.bold: true
-                                Layout.alignment: Qt.AlignVCenter
-                            }
-                        }
-
-                        MouseArea {
-                            id: planMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                root.activeCard = "plan"
-                                root.navigateToWorkspace(2, "")
-                            }
-                        }
+                    Text {
+                        text: root._hasVehicle ? qsTr("Vehicle Connected") : qsTr("Connect Vehicle")
+                        color: "#FFFFFF"
+                        font.pixelSize: Math.max(11, Math.round(17 * root._s))
+                        font.bold: true
                     }
+                }
 
-                    // CARD 3: ANALYZE (Flight Data & Logs)
-                    Rectangle {
-                        id: analyzeCard
-                        readonly property bool isSelected: root.activeCard === "analyze"
-                        readonly property bool isHighlighted: isSelected || analyzeMouse.containsMouse || analyzeMouse.pressed
-
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 84
-                        radius: CompanyTheme.radiusSm + 2
-                        color: isHighlighted ? CompanyTheme.bgCardHover : CompanyTheme.bgCard
-                        border.color: isHighlighted ? CompanyTheme.primary : CompanyTheme.borderCard
-                        border.width: isSelected ? 1.5 : (isHighlighted ? 1.5 : 1.0)
-
-                        // Subtle green ambient glow when active or pressed/hovered
-                        Rectangle {
-                            anchors.fill: parent
-                            radius: parent.radius
-                            color: "transparent"
-                            border.color: CompanyTheme.primary
-                            border.width: 1
-                            opacity: 0.35
-                            scale: 1.01
-                            visible: parent.isHighlighted
-                        }
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.margins: 12
-                            spacing: 12
-
-                            IconVector {
-                                name: "chart"
-                                size: 26
-                                color: "#FFFFFF"
-                                Layout.alignment: Qt.AlignVCenter
-                            }
-
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 2
-                                Layout.alignment: Qt.AlignVCenter
-
-                                Text {
-                                    text: qsTr("Analyze")
-                                    color: CompanyTheme.textPrimary
-                                    font.pointSize: 13
-                                    font.bold: true
-                                }
-                                Text {
-                                    text: qsTr("Flight data & logs")
-                                    color: CompanyTheme.textSecondary
-                                    font.pointSize: 8.5
-                                }
-                            }
-
-                            Text {
-                                text: "›"
-                                color: CompanyTheme.textSecondary
-                                font.pointSize: 18
-                                font.bold: true
-                                Layout.alignment: Qt.AlignVCenter
-                            }
-                        }
-
-                        MouseArea {
-                            id: analyzeMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                root.activeCard = "analyze"
-                                root.navigateToWorkspace(4, "")
-                            }
-                        }
-                    }
-
-                    // CARD 4: CONFIGURE (Vehicle & Payload)
-                    Rectangle {
-                        id: configureCard
-                        readonly property bool isSelected: root.activeCard === "configure"
-                        readonly property bool isHighlighted: isSelected || configureMouse.containsMouse || configureMouse.pressed
-
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 84
-                        radius: CompanyTheme.radiusSm + 2
-                        color: isHighlighted ? CompanyTheme.bgCardHover : CompanyTheme.bgCard
-                        border.color: isHighlighted ? CompanyTheme.primary : CompanyTheme.borderCard
-                        border.width: isSelected ? 1.5 : (isHighlighted ? 1.5 : 1.0)
-
-                        // Subtle green ambient glow when active or pressed/hovered
-                        Rectangle {
-                            anchors.fill: parent
-                            radius: parent.radius
-                            color: "transparent"
-                            border.color: CompanyTheme.primary
-                            border.width: 1
-                            opacity: 0.35
-                            scale: 1.01
-                            visible: parent.isHighlighted
-                        }
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.margins: 12
-                            spacing: 12
-
-                            IconVector {
-                                name: "sliders"
-                                size: 26
-                                color: "#FFFFFF"
-                                Layout.alignment: Qt.AlignVCenter
-                            }
-
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 2
-                                Layout.alignment: Qt.AlignVCenter
-
-                                Text {
-                                    text: qsTr("Configure")
-                                    color: CompanyTheme.textPrimary
-                                    font.pointSize: 13
-                                    font.bold: true
-                                }
-                                Text {
-                                    text: qsTr("Vehicle & payload")
-                                    color: CompanyTheme.textSecondary
-                                    font.pointSize: 8.5
-                                }
-                            }
-
-                            Text {
-                                text: "›"
-                                color: CompanyTheme.textSecondary
-                                font.pointSize: 18
-                                font.bold: true
-                                Layout.alignment: Qt.AlignVCenter
-                            }
-                        }
-
-                        MouseArea {
-                            id: configureMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                root.activeCard = "configure"
-                                root.navigateToWorkspace(7, "")
-                            }
-                        }
-                    }
-
-                    // CARD 5: FLEET (Manage Vehicles)
-                    Rectangle {
-                        id: fleetCard
-                        readonly property bool isSelected: root.activeCard === "fleet"
-                        readonly property bool isHighlighted: isSelected || fleetMouse.containsMouse || fleetMouse.pressed
-
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 84
-                        radius: CompanyTheme.radiusSm + 2
-                        color: isHighlighted ? CompanyTheme.bgCardHover : CompanyTheme.bgCard
-                        border.color: isHighlighted ? CompanyTheme.primary : CompanyTheme.borderCard
-                        border.width: isSelected ? 1.5 : (isHighlighted ? 1.5 : 1.0)
-
-                        // Subtle green ambient glow when active or pressed/hovered
-                        Rectangle {
-                            anchors.fill: parent
-                            radius: parent.radius
-                            color: "transparent"
-                            border.color: CompanyTheme.primary
-                            border.width: 1
-                            opacity: 0.35
-                            scale: 1.01
-                            visible: parent.isHighlighted
-                        }
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.margins: 12
-                            spacing: 12
-
-                            IconVector {
-                                name: "layers"
-                                size: 26
-                                color: "#FFFFFF"
-                                Layout.alignment: Qt.AlignVCenter
-                            }
-
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 2
-                                Layout.alignment: Qt.AlignVCenter
-
-                                Text {
-                                    text: qsTr("Fleet")
-                                    color: CompanyTheme.textPrimary
-                                    font.pointSize: 13
-                                    font.bold: true
-                                }
-                                Text {
-                                    text: qsTr("Manage vehicles")
-                                    color: CompanyTheme.textSecondary
-                                    font.pointSize: 8.5
-                                }
-                            }
-
-                            Text {
-                                text: "›"
-                                color: CompanyTheme.textSecondary
-                                font.pointSize: 18
-                                font.bold: true
-                                Layout.alignment: Qt.AlignVCenter
-                            }
-                        }
-
-                        MouseArea {
-                            id: fleetMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                root.activeCard = "fleet"
-                                root.navigateToWorkspace(3, "")
-                            }
-                        }
-                    }
-
-                    // CARD 6: SETTINGS (System & Preferences)
-                    Rectangle {
-                        id: settingsCard
-                        readonly property bool isSelected: root.activeCard === "settings"
-                        readonly property bool isHighlighted: isSelected || settingsMouse.containsMouse || settingsMouse.pressed
-
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 84
-                        radius: CompanyTheme.radiusSm + 2
-                        color: isHighlighted ? CompanyTheme.bgCardHover : CompanyTheme.bgCard
-                        border.color: isHighlighted ? CompanyTheme.primary : CompanyTheme.borderCard
-                        border.width: isSelected ? 1.5 : (isHighlighted ? 1.5 : 1.0)
-
-                        // Subtle green ambient glow when active or pressed/hovered
-                        Rectangle {
-                            anchors.fill: parent
-                            radius: parent.radius
-                            color: "transparent"
-                            border.color: CompanyTheme.primary
-                            border.width: 1
-                            opacity: 0.35
-                            scale: 1.01
-                            visible: parent.isHighlighted
-                        }
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.margins: 12
-                            spacing: 12
-
-                            IconVector {
-                                name: "settings"
-                                size: 26
-                                color: "#FFFFFF"
-                                Layout.alignment: Qt.AlignVCenter
-                            }
-
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 2
-                                Layout.alignment: Qt.AlignVCenter
-
-                                Text {
-                                    text: qsTr("Settings")
-                                    color: CompanyTheme.textPrimary
-                                    font.pointSize: 13
-                                    font.bold: true
-                                }
-                                Text {
-                                    text: qsTr("System & preferences")
-                                    color: CompanyTheme.textSecondary
-                                    font.pointSize: 8.5
-                                }
-                            }
-
-                            Text {
-                                text: "›"
-                                color: CompanyTheme.textSecondary
-                                font.pointSize: 18
-                                font.bold: true
-                                Layout.alignment: Qt.AlignVCenter
-                            }
-                        }
-
-                        MouseArea {
-                            id: settingsMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                root.activeCard = "settings"
-                                root.navigateToWorkspace(5, "")
-                            }
+                MouseArea {
+                    id: connectMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        if (root._hasVehicle) {
+                            connMenuPopup.open()
+                        } else {
+                            root.connectVehicleRequested()
                         }
                     }
                 }
-            }
 
-            // Right Side: Clean Aerospace Brand Hero Display
-            Item {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                visible: !root._isNarrow
+                Popup {
+                    id: connMenuPopup
+                    y: -height - 10
+                    x: parent.width - width
+                    width: 280
+                    padding: 16
+                    modal: true
+                    focus: true
+                    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
-                ColumnLayout {
-                    anchors.centerIn: parent
-                    spacing: 16
-
-                    // Official IZI Aerospace Brand Mark
-                    IziLogo {
-                        Layout.preferredWidth: 161
-                        Layout.preferredHeight: 120
-                        color: "#FFFFFF"
-                        Layout.alignment: Qt.AlignHCenter
+                    background: Rectangle {
+                        color: root._panel
+                        radius: 14
                     }
 
-                    // Subtitle: GROUND CONTROL STATION
-                    Text {
-                        text: qsTr("GROUND CONTROL STATION")
-                        color: CompanyTheme.textPrimary
-                        font.pointSize: 11
-                        font.bold: true
-                        font.letterSpacing: 4.0
-                        Layout.alignment: Qt.AlignHCenter
+                    contentItem: ColumnLayout {
+                        spacing: 12
+
+                        RowLayout {
+                            spacing: 8
+
+                            Rectangle {
+                                width: 8
+                                height: 8
+                                radius: 4
+                                color: root._accent
+                            }
+
+                            Text {
+                                text: qsTr("Vehicle Connected")
+                                color: CompanyTheme.textPrimary
+                                font.pixelSize: 15
+                                font.bold: true
+                            }
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: qsTr("UAS #%1 · MAVLink telemetry").arg(CompanyTelemetry.vehicleId)
+                            color: CompanyTheme.textSecondary
+                            font.pixelSize: 12
+                            wrapMode: Text.WordWrap
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Layout.topMargin: 2
+                            spacing: 8
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 38
+                                radius: height / 2
+                                color: disconnectMouse.pressed ? Qt.darker(root._accent, 1.15)
+                                                               : (disconnectMouse.containsMouse ? root._accentHover : root._accent)
+                                Behavior on color { ColorAnimation { duration: 120 } }
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: qsTr("Disconnect")
+                                    color: "#FFFFFF"
+                                    font.pixelSize: 13
+                                    font.bold: true
+                                }
+
+                                MouseArea {
+                                    id: disconnectMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        connMenuPopup.close()
+                                        root._disconnectAllLinks()
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 38
+                                radius: height / 2
+                                color: manageMouse.pressed ? CompanyTheme.primary
+                                                           : (manageMouse.containsMouse ? CompanyTheme.hoverRed : CompanyTheme.tintSoft)
+                                Behavior on color { ColorAnimation { duration: 120 } }
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: qsTr("Manage")
+                                    color: CompanyTheme.textPrimary
+                                    font.pixelSize: 13
+                                    font.bold: true
+                                }
+
+                                MouseArea {
+                                    id: manageMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        connMenuPopup.close()
+                                        root.openCommLinksRequested()
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1225,60 +717,65 @@ Rectangle {
     }
 
     // ------------------------------------------------------------------------
-    // 4. BOTTOM REAL-TIME TELEMETRY STRIP
+    // 6. BOTTOM TELEMETRY STRIP
     // ------------------------------------------------------------------------
     Rectangle {
         id: bottomTelemetryStrip
         anchors.bottom: parent.bottom
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.margins: CompanyTheme.spacingMd
-        height: 52
-        radius: CompanyTheme.radiusSm + 2
-        color: CompanyTheme.bgCard
-        border.color: CompanyTheme.borderCard
-        border.width: 1
+        height: 50
+        color: root._chrome
         z: 20
+
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            height: 1
+            color: root._panelBorder
+        }
 
         RowLayout {
             anchors.fill: parent
-            anchors.leftMargin: CompanyTheme.spacingMd
-            anchors.rightMargin: CompanyTheme.spacingMd
+            anchors.leftMargin: CompanyTheme.spacingLg
+            anchors.rightMargin: CompanyTheme.spacingLg
             spacing: CompanyTheme.spacingLg
 
-            // Left Drone Selector Well
+            // Vehicle identity
             RowLayout {
                 spacing: 10
                 Layout.alignment: Qt.AlignVCenter
 
-                IconVector {
-                    name: "drone"
-                    size: 20
-                    color: root._hasVehicle ? CompanyTheme.success : CompanyTheme.textMuted
+                Rectangle {
+                    width: 28
+                    height: 28
+                    radius: 6
+                    color: CompanyTheme.tintFaint
+                    border.color: root._panelBorder
+                    border.width: 1
+
+                    IconVector {
+                        anchors.centerIn: parent
+                        name: "drone"
+                        size: 15
+                        color: root._hasVehicle ? CompanyTheme.success : CompanyTheme.textSecondary
+                    }
                 }
 
                 ColumnLayout {
                     spacing: 1
 
-                    RowLayout {
-                        spacing: 4
-                        Text {
-                            text: {
-                                if (root._hasVehicle && root._activeVehicle) {
-                                    return root._activeVehicle.id ? ("UAS #" + root._activeVehicle.id) : qsTr("VEHICLE CONNECTED")
-                                }
-                                return qsTr("NO VEHICLE CONNECTED")
+                    Text {
+                        text: {
+                            if (root._hasVehicle && root._activeVehicle) {
+                                return root._activeVehicle.id ? ("UAS #" + root._activeVehicle.id) : qsTr("VEHICLE CONNECTED")
                             }
-                            color: root._hasVehicle ? CompanyTheme.textPrimary : CompanyTheme.textMuted
-                            font.pointSize: 10.5
-                            font.bold: true
+                            return qsTr("NO VEHICLE CONNECTED")
                         }
-                        Text {
-                            text: "▾"
-                            color: root._hasVehicle ? CompanyTheme.textSecondary : CompanyTheme.textMuted
-                            font.pointSize: 9
-                            visible: root._hasVehicle
-                        }
+                        color: CompanyTheme.textPrimary
+                        font.pointSize: 9
+                        font.bold: true
                     }
 
                     Text {
@@ -1296,216 +793,54 @@ Rectangle {
                 }
             }
 
-            Rectangle {
-                width: 1
-                height: 24
-                color: CompanyTheme.borderCard
-                Layout.alignment: Qt.AlignVCenter
-            }
+            Item { Layout.fillWidth: true }
 
-            // Real-Time Telemetry Gauges
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: root._isNarrow ? CompanyTheme.spacingSm : CompanyTheme.spacingLg
-                Layout.alignment: Qt.AlignVCenter
+            // Telemetry readouts
+            Repeater {
+                model: [
+                    { label: qsTr("Alt"),     icon: "altitude",
+                      value: (root._hasVehicle && CompanyTelemetry.altitudeRelativeStr !== "--") ? CompanyTelemetry.altitudeRelativeStr : "-- m" },
+                    { label: qsTr("Speed"),   icon: "speedometer",
+                      value: (root._hasVehicle && CompanyTelemetry.groundSpeedStr !== "--") ? CompanyTelemetry.groundSpeedStr : "-- m/s" },
+                    { label: qsTr("V.Speed"), icon: "vspeed",
+                      value: (root._hasVehicle && CompanyTelemetry.climbRateStr !== "--") ? CompanyTelemetry.climbRateStr : "-- m/s" },
+                    { label: qsTr("Battery"), icon: "battery",
+                      value: (root._hasVehicle && CompanyTelemetry.hasBattery) ? CompanyTelemetry.batteryPercentStr : "--" },
+                    { label: qsTr("GPS"),     icon: "gps",
+                      value: (root._hasVehicle && CompanyTelemetry.gpsSatellites >= 0) ? String(CompanyTelemetry.gpsSatellites) : "--" },
+                    { label: qsTr("RC"),      icon: "signal",
+                      value: (root._hasVehicle && CompanyTelemetry.hasRcRSSI) ? CompanyTelemetry.rcRSSIStr : "--" }
+                ]
 
-                // Alt
-                RowLayout {
+                delegate: RowLayout {
+                    id: readout
+
+                    required property var modelData
+
                     spacing: 6
+                    Layout.alignment: Qt.AlignVCenter
+
                     IconVector {
-                        name: "altitude"
-                        size: 14
-                        color: root._hasVehicle ? CompanyTheme.textSecondary : CompanyTheme.textMuted
+                        name: readout.modelData.icon
+                        size: 12
+                        color: CompanyTheme.textSecondary
                     }
+
                     ColumnLayout {
-                        spacing: 1
-                        Text { text: qsTr("Alt"); color: CompanyTheme.textSecondary; font.pointSize: 7 }
+                        spacing: 0
+
                         Text {
-                            text: (root._hasVehicle && CompanyTelemetry.altitudeRelativeStr !== "--") ? CompanyTelemetry.altitudeRelativeStr : "-- m"
-                            color: root._hasVehicle ? CompanyTheme.textPrimary : CompanyTheme.textMuted
-                            font.pointSize: 9.5
+                            text: readout.modelData.label
+                            color: CompanyTheme.textSecondary
+                            font.pointSize: 7
+                        }
+
+                        Text {
+                            text: readout.modelData.value
+                            color: root._hasVehicle ? CompanyTheme.textPrimary : CompanyTheme.textSecondary
+                            font.pointSize: 9
                             font.bold: true
                             font.family: CompanyTheme.fontMono
-                        }
-                    }
-                }
-
-                // Speed
-                RowLayout {
-                    spacing: 6
-                    IconVector {
-                        name: "speedometer"
-                        size: 14
-                        color: root._hasVehicle ? CompanyTheme.textSecondary : CompanyTheme.textMuted
-                    }
-                    ColumnLayout {
-                        spacing: 1
-                        Text { text: qsTr("Speed"); color: CompanyTheme.textSecondary; font.pointSize: 7 }
-                        Text {
-                            text: (root._hasVehicle && CompanyTelemetry.groundSpeedStr !== "--") ? CompanyTelemetry.groundSpeedStr : "-- m/s"
-                            color: root._hasVehicle ? CompanyTheme.textPrimary : CompanyTheme.textMuted
-                            font.pointSize: 9.5
-                            font.bold: true
-                            font.family: CompanyTheme.fontMono
-                        }
-                    }
-                }
-
-                // V.Speed
-                RowLayout {
-                    spacing: 6
-                    IconVector {
-                        name: "vspeed"
-                        size: 14
-                        color: root._hasVehicle ? CompanyTheme.textSecondary : CompanyTheme.textMuted
-                    }
-                    ColumnLayout {
-                        spacing: 1
-                        Text { text: qsTr("V.Speed"); color: CompanyTheme.textSecondary; font.pointSize: 7 }
-                        Text {
-                            text: (root._hasVehicle && CompanyTelemetry.climbRateStr !== "--") ? CompanyTelemetry.climbRateStr : "-- m/s"
-                            color: root._hasVehicle ? CompanyTheme.textPrimary : CompanyTheme.textMuted
-                            font.pointSize: 9.5
-                            font.bold: true
-                            font.family: CompanyTheme.fontMono
-                        }
-                    }
-                }
-
-                // Battery
-                RowLayout {
-                    spacing: 6
-                    IconVector {
-                        name: "battery"
-                        size: 15
-                        color: (root._hasVehicle && CompanyTelemetry.hasBattery) ? CompanyTheme.success : CompanyTheme.textMuted
-                    }
-                    ColumnLayout {
-                        spacing: 1
-                        Text { text: qsTr("Battery"); color: CompanyTheme.textSecondary; font.pointSize: 7 }
-                        Text {
-                            text: (root._hasVehicle && CompanyTelemetry.hasBattery) ? CompanyTelemetry.batteryPercentStr : "--"
-                            color: (root._hasVehicle && CompanyTelemetry.hasBattery) ? CompanyTheme.textPrimary : CompanyTheme.textMuted
-                            font.pointSize: 9.5
-                            font.bold: true
-                            font.family: CompanyTheme.fontMono
-                        }
-                    }
-                }
-
-                // GPS
-                RowLayout {
-                    spacing: 6
-                    IconVector {
-                        name: "gps"
-                        size: 14
-                        color: root._hasVehicle ? CompanyTheme.textSecondary : CompanyTheme.textMuted
-                    }
-                    ColumnLayout {
-                        spacing: 1
-                        Text { text: qsTr("GPS"); color: CompanyTheme.textSecondary; font.pointSize: 7 }
-                        Text {
-                            text: (root._hasVehicle && CompanyTelemetry.gpsSatellites >= 0) ? String(CompanyTelemetry.gpsSatellites) : "--"
-                            color: root._hasVehicle ? CompanyTheme.textPrimary : CompanyTheme.textMuted
-                            font.pointSize: 9.5
-                            font.bold: true
-                            font.family: CompanyTheme.fontMono
-                        }
-                    }
-                }
-
-                // RC
-                RowLayout {
-                    spacing: 6
-                    IconVector {
-                        name: "signal"
-                        size: 14
-                        color: (root._hasVehicle && CompanyTelemetry.hasRcRSSI) ? CompanyTheme.success : CompanyTheme.textMuted
-                    }
-                    ColumnLayout {
-                        spacing: 1
-                        Text { text: qsTr("RC"); color: CompanyTheme.textSecondary; font.pointSize: 7 }
-                        Text {
-                            text: (root._hasVehicle && CompanyTelemetry.hasRcRSSI) ? CompanyTelemetry.rcRSSIStr : (root._hasVehicle ? qsTr("Good") : "--")
-                            color: (root._hasVehicle && CompanyTelemetry.hasRcRSSI) ? CompanyTheme.success : CompanyTheme.textMuted
-                            font.pointSize: 9.5
-                            font.bold: true
-                        }
-                    }
-                }
-            }
-
-            // Readiness Action Button (Right)
-            Rectangle {
-                Layout.preferredHeight: 30
-                implicitWidth: readyRow.implicitWidth + 24
-                radius: 15
-                color: {
-                    if (root._hasVehicle && root._activeVehicle && root._activeVehicle.armed) {
-                        return Qt.rgba(0.937, 0.267, 0.267, 0.20)
-                    }
-                    if (root._hasVehicle) {
-                        return Qt.rgba(0.545, 0.918, 0.408, 0.16)
-                    }
-                    return Qt.rgba(0.2, 0.24, 0.28, 0.35)
-                }
-                border.color: {
-                    if (root._hasVehicle && root._activeVehicle && root._activeVehicle.armed) {
-                        return CompanyTheme.danger
-                    }
-                    if (root._hasVehicle) {
-                        return CompanyTheme.primary
-                    }
-                    return CompanyTheme.borderCard
-                }
-                border.width: 1
-
-                RowLayout {
-                    id: readyRow
-                    anchors.centerIn: parent
-                    spacing: 6
-
-                    IconVector {
-                        name: {
-                            if (root._hasVehicle && root._activeVehicle && root._activeVehicle.armed) return "alert-triangle"
-                            if (root._hasVehicle) return "check_circle"
-                            return "radio"
-                        }
-                        size: 14
-                        color: {
-                            if (root._hasVehicle && root._activeVehicle && root._activeVehicle.armed) return CompanyTheme.danger
-                            if (root._hasVehicle) return CompanyTheme.primary
-                            return CompanyTheme.textMuted
-                        }
-                    }
-
-                    Text {
-                        text: {
-                            if (root._hasVehicle && root._activeVehicle) {
-                                if (root._activeVehicle.armed) return qsTr("Armed (In Flight)")
-                                if (root._activeVehicle.readyToFlyAvailable && root._activeVehicle.readyToFly) return qsTr("Ready to Fly")
-                                return qsTr("Standby (Ready)")
-                            }
-                            return qsTr("Disconnected")
-                        }
-                        color: {
-                            if (root._hasVehicle && root._activeVehicle && root._activeVehicle.armed) return CompanyTheme.danger
-                            if (root._hasVehicle) return CompanyTheme.primary
-                            return CompanyTheme.textMuted
-                        }
-                        font.pointSize: 9
-                        font.bold: true
-                    }
-                }
-
-                MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: {
-                        if (root._hasVehicle) {
-                            root.openPreFlightChecklistRequested()
-                        } else {
-                            connMenuPopup.open()
                         }
                     }
                 }

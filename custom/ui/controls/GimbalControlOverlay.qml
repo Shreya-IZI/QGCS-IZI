@@ -15,6 +15,12 @@ Item {
 
     property bool collapsed: false
     property string slewMode: "NORM" // "FINE", "NORM", "FAST"
+    // false: the collapsed button only emits toggleRequested() so the host can open its own gimbal panel
+    property bool expandable: true
+    // Highlights the collapsed button while the host's gimbal panel is open
+    property bool active: false
+
+    signal toggleRequested()
 
     readonly property var _activeVehicle: QGroundControl.multiVehicleManager.activeVehicle
     readonly property var _gimbalMgr: _activeVehicle ? _activeVehicle.gimbalController : null
@@ -49,10 +55,10 @@ Item {
         id: collapsedBtn
         anchors.fill: parent
         visible: root.collapsed
-        radius: CompanyTheme.radiusSm
-        color: CompanyTheme.bgOverlayDark
-        border.color: CompanyTheme.borderActive
-        border.width: 1
+        radius: 12
+        color: root.active ? CompanyTheme.primary : (collapsedMouse.containsMouse ? CompanyTheme.bgCardHover : CompanyTheme.bgGlass)
+
+        Behavior on color { ColorAnimation { duration: 120 } }
 
         ColumnLayout {
             anchors.centerIn: parent
@@ -61,7 +67,7 @@ Item {
             IconVector {
                 name: "sliders"
                 size: 15
-                color: CompanyTheme.primary
+                color: root.active ? CompanyTheme.textLight : CompanyTheme.textPrimary
                 Layout.alignment: Qt.AlignHCenter
             }
 
@@ -75,9 +81,17 @@ Item {
         }
 
         MouseArea {
+            id: collapsedMouse
             anchors.fill: parent
+            hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
-            onClicked: root.collapsed = false
+            onClicked: {
+                if (root.expandable) {
+                    root.collapsed = false
+                } else {
+                    root.toggleRequested()
+                }
+            }
         }
     }
 
@@ -426,7 +440,7 @@ Item {
                         Text {
                             anchors.centerIn: parent
                             text: slewBtn.modelData.label
-                            color: isCur ? "#000000" : CompanyTheme.textSecondary
+                            color: isCur ? CompanyTheme.textLight : CompanyTheme.textSecondary
                             font.pointSize: 6
                             font.bold: isCur
                         }

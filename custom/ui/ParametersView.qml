@@ -721,7 +721,7 @@ Rectangle {
 
             color: isSelected ? Qt.rgba(CompanyTheme.primary.r, CompanyTheme.primary.g, CompanyTheme.primary.b, 0.25)
                  : cellMouse.containsMouse ? CompanyTheme.bgCardHover
-                 : row % 2 === 0 ? "transparent" : Qt.rgba(1, 1, 1, 0.02)
+                 : row % 2 === 0 ? "transparent" : CompanyTheme.tintFaint
 
             // Bottom border line
             Rectangle {

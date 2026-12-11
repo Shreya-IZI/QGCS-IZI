@@ -552,7 +552,7 @@ Item {
                                         Text {
                                             anchors.centerIn: parent
                                             text: rateBtn.modelData + " Hz"
-                                            color: (root._rateHz === rateBtn.modelData) ? CompanyTheme.bgApp : CompanyTheme.textPrimary
+                                            color: (root._rateHz === rateBtn.modelData) ? CompanyTheme.textLight : CompanyTheme.textPrimary
                                             font.pointSize: CompanyTheme.fontSmall
                                             font.bold: root._rateHz === rateBtn.modelData
                                             font.family: CompanyTheme.fontMono
@@ -2277,7 +2277,7 @@ Item {
                                         id: adapterBtnText
                                         anchors.centerIn: parent
                                         text: adapterBtn.modelData.label
-                                        color: adapterBtn.isSelected ? "#000000" : CompanyTheme.textSecondary
+                                        color: adapterBtn.isSelected ? CompanyTheme.textLight : CompanyTheme.textSecondary
                                         font.pointSize: CompanyTheme.fontTiny
                                         font.bold: true
                                     }
@@ -2440,7 +2440,7 @@ Item {
                                         id: recSrcText
                                         anchors.centerIn: parent
                                         text: recSrcBtn.modelData.label
-                                        color: recSrcBtn.isSelected ? "#000000" : CompanyTheme.textSecondary
+                                        color: recSrcBtn.isSelected ? CompanyTheme.textLight : CompanyTheme.textSecondary
                                         font.pointSize: CompanyTheme.fontTiny
                                         font.bold: true
                                     }
@@ -2818,7 +2818,7 @@ Item {
                                             Text {
                                                 anchors.centerIn: parent
                                                 text: fwdRateBtn.modelData + " Hz"
-                                                color: (root._netSettings && root._netSettings.udpTelemetryRateHz === fwdRateBtn.modelData) ? CompanyTheme.bgApp : CompanyTheme.textPrimary
+                                                color: (root._netSettings && root._netSettings.udpTelemetryRateHz === fwdRateBtn.modelData) ? CompanyTheme.textLight : CompanyTheme.textPrimary
                                                 font.pointSize: CompanyTheme.fontSmall
                                                 font.bold: (root._netSettings && root._netSettings.udpTelemetryRateHz === fwdRateBtn.modelData)
                                                 font.family: CompanyTheme.fontMono
@@ -3402,7 +3402,7 @@ Item {
                                                 Text {
                                                     anchors.centerIn: parent
                                                     text: pmddlModeBtn.modelData
-                                                    color: (root._netSettings && root._netSettings.pmddlLinkMode === pmddlModeBtn.modelData) ? CompanyTheme.bgApp : CompanyTheme.textSecondary
+                                                    color: (root._netSettings && root._netSettings.pmddlLinkMode === pmddlModeBtn.modelData) ? CompanyTheme.textLight : CompanyTheme.textSecondary
                                                     font.pointSize: 9
                                                     font.bold: (root._netSettings && root._netSettings.pmddlLinkMode === pmddlModeBtn.modelData)
                                                 }

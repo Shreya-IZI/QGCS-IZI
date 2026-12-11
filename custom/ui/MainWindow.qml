@@ -176,6 +176,7 @@ ApplicationWindow {
         anchors.right: parent.right
         z: 10
         visible: !mainWindow.isHomeView
+        drawerOpen: navDrawer.isOpen
         onHomeRequested: () => {
             mainWindow.isHomeView = true
         }
@@ -229,15 +230,13 @@ ApplicationWindow {
         }
 
         // --------------------------------------------------------------------
-        // Central Content Area
-        // On mobile/narrow: occupies full screen width.
-        // On desktop: positioned to the right of the docked sidebar.
+        // Central Content Area (full width; navigation opens as an overlay drawer)
         // --------------------------------------------------------------------
         Item {
             id: contentArea
             anchors.top: parent.top
             anchors.bottom: parent.bottom
-            anchors.left: mainWindow._isNarrow ? parent.left : sidebar.right
+            anchors.left: parent.left
             anchors.right: parent.right
 
             function switchTab(index) {
@@ -365,13 +364,13 @@ ApplicationWindow {
         }
 
         // --------------------------------------------------------------------
-        // Dimming Backdrop (Tap outside to close drawer on mobile)
+        // Dimming Backdrop (click outside to close the drawer)
         // --------------------------------------------------------------------
         Rectangle {
             id: drawerBackdrop
-            visible: mainWindow._isNarrow && (navDrawer.isOpen || sidebar.x > -sidebar.width)
+            visible: navDrawer.isOpen || sidebar.x > -sidebar.width
             anchors.fill: parent
-            color: "#CC000000"
+            color: "#80000000"
             opacity: navDrawer.isOpen ? 1.0 : 0.0
             z: 180
 
@@ -383,33 +382,20 @@ ApplicationWindow {
                 anchors.fill: parent
                 onClicked: navDrawer.isOpen = false
             }
-
-            Text {
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                anchors.rightMargin: 16
-                text: "✕ TAP TO CLOSE"
-                color: "#80FFFFFF"
-                font.pointSize: 9
-                font.bold: true
-                font.letterSpacing: 1.2
-            }
         }
 
         // --------------------------------------------------------------------
-        // Unified Navigation Sidebar
-        // - Desktop mode: docked on left (x = 0, z = 1).
-        // - Mobile/Narrow mode: overlay Drawer (slides between -width and 0, z = 200).
+        // Unified Navigation Sidebar: overlay drawer, hidden until the top bar's menu button opens it
         // --------------------------------------------------------------------
         Sidebar {
             id: sidebar
             anchors.top: parent.top
             anchors.bottom: parent.bottom
             // Absolutely NO anchors.left here!
-            x: mainWindow._isNarrow ? (navDrawer.isOpen ? 0 : -sidebar.width) : 0
-            z: mainWindow._isNarrow ? 200 : 1
-            visible: !mainWindow._isNarrow || navDrawer.isOpen || x > -sidebar.width
-            isExpanded: mainWindow._isNarrow ? true : isExpanded
+            x: navDrawer.isOpen ? 0 : -sidebar.width
+            z: 200
+            visible: navDrawer.isOpen || x > -sidebar.width
+            isExpanded: true
 
             Behavior on x {
                 NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
@@ -423,30 +409,46 @@ ApplicationWindow {
             }
 
             onTabSelected: (index) => {
-                if (mainWindow._isNarrow) navDrawer.isOpen = false
+                navDrawer.isOpen = false
                 contentArea.switchTab(index)
             }
             onSubViewSelected: (viewId) => {
-                if (mainWindow._isNarrow) navDrawer.isOpen = false
+                navDrawer.isOpen = false
                 dashboardView.currentSubView = viewId
                 contentArea.switchTab(1)
             }
             onFlightActionRequested: (actionType) => {
-                if (mainWindow._isNarrow) navDrawer.isOpen = false
+                navDrawer.isOpen = false
                 contentArea.switchTab(1)
                 dashboardView.requestActionConfirmation(actionType)
             }
             onToolSelected: (tabIndex) => {
-                if (mainWindow._isNarrow) navDrawer.isOpen = false
+                navDrawer.isOpen = false
                 contentArea.switchTab(tabIndex)
             }
             onVehicleItemSelected: (tabIndex) => {
-                if (mainWindow._isNarrow) navDrawer.isOpen = false
+                navDrawer.isOpen = false
                 contentArea.switchTab(tabIndex)
             }
             onSafetyDashboardRequested: () => {
-                if (mainWindow._isNarrow) navDrawer.isOpen = false
+                navDrawer.isOpen = false
                 safetyModal.isOpen = true
+            }
+        }
+    }
+
+    function _openMapView() {
+        contentArea.switchTab(1)
+        dashboardView.currentSubView = "MAP"
+    }
+
+    // A newly connected vehicle opens the Fly map view; switching between vehicles or a comm-loss does not.
+    // While the connect animation runs, it opens the map itself once "Connection established" has shown.
+    Connections {
+        target: CompanyTelemetry
+        function onHasVehicleChanged() {
+            if (CompanyTelemetry.hasVehicle && connectAnimation.phase === "idle") {
+                mainWindow._openMapView()
             }
         }
     }
@@ -465,9 +467,6 @@ ApplicationWindow {
             if (subView && subView !== "") {
                 dashboardView.currentSubView = subView
             }
-        }
-        onOpenSettingsRequested: () => {
-            contentArea.switchTab(5)
         }
         onOpenCommLinksRequested: () => {
             contentArea.switchTab(5)
@@ -510,6 +509,16 @@ ApplicationWindow {
 
     ConnectVehicleCard {
         id: connectVehicleCard
+        onConnectionStarted: connectAnimation.start()
+        onConnectionSucceeded: connectAnimation.succeed()
+        onConnectionFailed: (reason) => connectAnimation.fail(reason)
+    }
+
+    ConnectAnimationOverlay {
+        id: connectAnimation
+        linkOpen: connectVehicleCard.attemptLinkOpen
+        onRetryRequested: connectVehicleCard.retryLastConnection()
+        onSuccessFinished: mainWindow._openMapView()
     }
 
     // ------------------------------------------------------------------------

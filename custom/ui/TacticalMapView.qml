@@ -639,12 +639,11 @@ Item {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.rightMargin: CompanyTheme.spacingMd
-        anchors.bottomMargin: 52
+        // Clears the bottom telemetry strip plus DashboardView's GIMBAL and MISSION buttons stacked above it
+        anchors.bottomMargin: 170
         z: 10
-        radius: CompanyTheme.radiusSm
-        color: CompanyTheme.bgOverlayDark
-        border.color: CompanyTheme.borderCard
-        border.width: 1
+        radius: 12
+        color: CompanyTheme.bgGlass
         width: 38
         implicitHeight: toolRailColumn.implicitHeight + 12
 
