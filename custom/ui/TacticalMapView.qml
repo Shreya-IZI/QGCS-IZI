@@ -313,6 +313,8 @@ Item {
         anchors.bottomMargin: 52
         mapControl: flightMap
         z: 10
+
+        WheelBlocker { }
     }
 
     // ------------------------------------------------------------------------
@@ -331,6 +333,8 @@ Item {
         border.width: 1
         implicitWidth: telemetryLayout.implicitWidth + CompanyTheme.spacingMd * 2
         implicitHeight: telemetryLayout.implicitHeight + CompanyTheme.spacingSm * 2
+
+        WheelBlocker { }
 
         ColumnLayout {
             id: telemetryLayout
@@ -476,6 +480,8 @@ Item {
         implicitWidth: rthBreachLayout.implicitWidth + 24
         implicitHeight: 32
 
+        WheelBlocker { }
+
         RowLayout {
             id: rthBreachLayout
             anchors.centerIn: parent
@@ -513,6 +519,8 @@ Item {
         border.width: 1
         implicitWidth: notifLayout.implicitWidth + CompanyTheme.spacingMd * 2
         implicitHeight: notifLayout.implicitHeight + 10
+
+        WheelBlocker { }
 
         RowLayout {
             id: notifLayout
@@ -559,6 +567,8 @@ Item {
         border.width: 1
         implicitHeight: 28
         implicitWidth: mapTypeLayout.implicitWidth + 8
+
+        WheelBlocker { }
 
         RowLayout {
             id: mapTypeLayout
@@ -646,6 +656,8 @@ Item {
         color: CompanyTheme.bgGlass
         width: 38
         implicitHeight: toolRailColumn.implicitHeight + 12
+
+        WheelBlocker { }
 
         ColumnLayout {
             id: toolRailColumn
@@ -814,39 +826,6 @@ Item {
                             flightMap.center = flightMap.gcsPosition
                             flightMap.zoomLevel = QGroundControl.flightMapInitialZoom
                             root.followVehicle = false
-                        }
-                    }
-                }
-            }
-
-            // Button 6: Toggle Follow Vehicle
-            Rectangle {
-                id: followToggleBtn
-                Layout.preferredWidth: 28
-                Layout.preferredHeight: 28
-                radius: CompanyTheme.radiusSm
-                color: root.followVehicle ? CompanyTheme.primaryDim : (followMouseArea.containsMouse ? CompanyTheme.bgCardHover : CompanyTheme.bgCardSecondary)
-                border.color: root.followVehicle ? CompanyTheme.primary : CompanyTheme.borderCard
-                border.width: 1
-                opacity: root._hasValidCoord ? 1.0 : 0.4
-
-                IconVector {
-                    anchors.centerIn: parent
-                    name: "missions"
-                    size: 13
-                    color: root.followVehicle ? CompanyTheme.primary : (root._hasValidCoord ? CompanyTheme.textSecondary : CompanyTheme.textMuted)
-                }
-
-                MouseArea {
-                    id: followMouseArea
-                    anchors.fill: parent
-                    enabled: root._hasValidCoord
-                    hoverEnabled: true
-                    cursorShape: root._hasValidCoord ? Qt.PointingHandCursor : Qt.ArrowCursor
-                    onClicked: {
-                        root.followVehicle = !root.followVehicle
-                        if (root.followVehicle && root._hasValidCoord) {
-                            flightMap.center = root._vehicleCoord
                         }
                     }
                 }

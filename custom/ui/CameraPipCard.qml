@@ -227,43 +227,6 @@ Item {
                     }
                 }
 
-                // 1-Click Viewport SWAP Button
-                Rectangle {
-                    Layout.preferredWidth: 46
-                    Layout.preferredHeight: 18
-                    radius: 3
-                    color: swapMouse.containsMouse ? CompanyTheme.djiBlueHover : CompanyTheme.djiBlueDim
-                    border.color: CompanyTheme.djiCyan
-                    border.width: 1
-
-                    RowLayout {
-                        anchors.centerIn: parent
-                        spacing: 2
-
-                        Text {
-                            text: "⛶"
-                            color: CompanyTheme.djiCyan
-                            font.pointSize: 8
-                        }
-                        Text {
-                            text: "SWAP"
-                            color: CompanyTheme.djiCyan
-                            font.pointSize: 7
-                            font.bold: true
-                        }
-                    }
-
-                    MouseArea {
-                        id: swapMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            root.swapRequested(root.activeSensor === "RGB" ? "RGB_CAM" : "IR_CAM")
-                        }
-                    }
-                }
-
                 // Collapse Button
                 Rectangle {
                     Layout.preferredWidth: 18

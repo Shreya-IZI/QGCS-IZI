@@ -557,7 +557,10 @@ ApplicationWindow {
         }
         if (QGroundControl.settingsManager && QGroundControl.settingsManager.appSettings) {
             var app = QGroundControl.settingsManager.appSettings
-            if (app.androidUsePosixSerial && !app.androidUsePosixSerial.rawValue) {
+            // Hidden settings reset to default on every launch, so forcing one would raise the
+            // "restart required" popup at each start
+            if (app.androidUsePosixSerial && app.androidUsePosixSerial.userVisible
+                    && !app.androidUsePosixSerial.rawValue) {
                 app.androidUsePosixSerial.rawValue = true
             }
         }

@@ -39,6 +39,8 @@ Rectangle {
         NumberAnimation { duration: 150; easing.type: Easing.InOutQuad }
     }
 
+    WheelBlocker { }
+
     ColumnLayout {
         anchors.fill: parent
         anchors.topMargin: CompanyTheme.spacingSm
@@ -48,7 +50,7 @@ Rectangle {
         spacing: 4
 
         // --------------------------------------------------------------------
-        // Rail Header: Expand / Collapse Hamburger Toggle
+        // Rail Header: "NAVIGATION" title and close button (the header bar owns the hamburger toggle)
         // --------------------------------------------------------------------
         Rectangle {
             Layout.fillWidth: true
@@ -62,20 +64,6 @@ Rectangle {
                 anchors.leftMargin: root.isExpanded ? CompanyTheme.spacingSm : 0
                 anchors.rightMargin: root.isExpanded ? CompanyTheme.spacingSm : 0
                 spacing: CompanyTheme.spacingSm
-
-                Item {
-                    Layout.preferredWidth: root.isExpanded ? 22 : parent.width
-                    Layout.fillHeight: true
-
-                    // Hamburger lines icon
-                    Column {
-                        anchors.centerIn: parent
-                        spacing: 3
-                        Rectangle { width: 14; height: 2; radius: 1; color: toggleMouseArea.containsMouse ? CompanyTheme.textPrimary : CompanyTheme.textSecondary }
-                        Rectangle { width: 14; height: 2; radius: 1; color: toggleMouseArea.containsMouse ? CompanyTheme.textPrimary : CompanyTheme.textSecondary }
-                        Rectangle { width: 14; height: 2; radius: 1; color: toggleMouseArea.containsMouse ? CompanyTheme.textPrimary : CompanyTheme.textSecondary }
-                    }
-                }
 
                 Text {
                     visible: root.isExpanded
