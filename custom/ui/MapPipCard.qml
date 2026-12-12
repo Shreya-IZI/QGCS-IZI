@@ -26,6 +26,33 @@ Item {
     readonly property bool _hasHomeCoord:    CompanyTelemetry.hasHomeCoord
     readonly property real _heading:         CompanyTelemetry.heading
 
+    property bool _userMoved: false
+
+    // Pulls a dragged card back inside the parent after a resize; before the first drag the parent's position
+    // bindings place the card
+    function _keepInsideParent() {
+        if (!root._userMoved || !root.parent || root.parent.width <= 0 || root.parent.height <= 0) {
+            return
+        }
+        const maxX = Math.max(0, root.parent.width - root.width)
+        const maxY = Math.max(0, root.parent.height - root.height)
+        if (root.x > maxX || root.x < 0) {
+            root.x = Math.min(Math.max(root.x, 0), maxX)
+        }
+        if (root.y > maxY || root.y < 0) {
+            root.y = Math.min(Math.max(root.y, 0), maxY)
+        }
+    }
+
+    onWidthChanged: root._keepInsideParent()
+    onHeightChanged: root._keepInsideParent()
+
+    Connections {
+        target: root.parent
+        function onWidthChanged() { root._keepInsideParent() }
+        function onHeightChanged() { root._keepInsideParent() }
+    }
+
     Behavior on implicitWidth { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
     Behavior on implicitHeight { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
 
@@ -90,6 +117,24 @@ Item {
             border.width: 1
             z: 10
 
+            // Drag handle: the card is moved by its header and kept inside the parent
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                drag.target: root
+                drag.axis: Drag.XAndYAxis
+                drag.minimumX: 0
+                drag.minimumY: 0
+                drag.maximumX: root.parent ? root.parent.width - root.width : 0
+                drag.maximumY: root.parent ? root.parent.height - root.height : 0
+                drag.threshold: 4
+                drag.onActiveChanged: {
+                    if (drag.active) {
+                        root._userMoved = true
+                    }
+                }
+            }
+
             RowLayout {
                 anchors.fill: parent
                 anchors.leftMargin: 8
@@ -110,41 +155,6 @@ Item {
                     font.bold: true
                     Layout.fillWidth: true
                     elide: Text.ElideRight
-                }
-
-                // 1-Click Viewport SWAP Button
-                Rectangle {
-                    Layout.preferredWidth: 46
-                    Layout.preferredHeight: 18
-                    radius: 3
-                    color: swapMouse.containsMouse ? CompanyTheme.djiBlueHover : CompanyTheme.djiBlueDim
-                    border.color: CompanyTheme.djiCyan
-                    border.width: 1
-
-                    RowLayout {
-                        anchors.centerIn: parent
-                        spacing: 2
-
-                        Text {
-                            text: "⛶"
-                            color: CompanyTheme.djiCyan
-                            font.pointSize: 8
-                        }
-                        Text {
-                            text: "SWAP"
-                            color: CompanyTheme.djiCyan
-                            font.pointSize: 7
-                            font.bold: true
-                        }
-                    }
-
-                    MouseArea {
-                        id: swapMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.swapRequested()
-                    }
                 }
 
                 // Collapse Button

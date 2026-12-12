@@ -64,6 +64,12 @@ set(COMPANY_UI_QML_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/controls/WheelBlocker.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/controls/GimbalControlOverlay.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/tether/TetherMonitorCard.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/settings/SettingsStyle.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/settings/SettingsSection.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/settings/SettingsSwitch.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/settings/SettingsSegment.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/settings/SettingsButton.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/settings/SettingsField.qml
 )
 
 # Set resource aliases to filename so they are cleanly accessible in QML and C++
@@ -73,6 +79,7 @@ qgc_set_qt_resource_alias(${COMPANY_UI_QML_FILES})
 set_source_files_properties(
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/CompanyTheme.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/CompanyTelemetry.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/settings/SettingsStyle.qml
     PROPERTIES
     QT_QML_SINGLETON_TYPE TRUE
 )
@@ -142,6 +149,20 @@ qt_add_resources(${CMAKE_PROJECT_NAME} custom_brand_icons
         "${CUSTOM_ICON_SVG}"
         "${CUSTOM_HERO_WORDMARK}"
         "${CUSTOM_HEADER_LOGO}"
+)
+
+# Settings page typefaces (SIL Open Font License 1.1, licence texts alongside)
+qt_add_resources(${CMAKE_PROJECT_NAME} custom_settings_fonts
+    PREFIX "/res/fonts"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/res/fonts"
+    FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/res/fonts/Inter-Regular.ttf"
+        "${CMAKE_CURRENT_SOURCE_DIR}/res/fonts/Inter-Medium.ttf"
+        "${CMAKE_CURRENT_SOURCE_DIR}/res/fonts/Inter-SemiBold.ttf"
+        "${CMAKE_CURRENT_SOURCE_DIR}/res/fonts/Inter-Bold.ttf"
+        "${CMAKE_CURRENT_SOURCE_DIR}/res/fonts/JetBrainsMono-Regular.ttf"
+        "${CMAKE_CURRENT_SOURCE_DIR}/res/fonts/JetBrainsMono-Medium.ttf"
+        "${CMAKE_CURRENT_SOURCE_DIR}/res/fonts/JetBrainsMono-Bold.ttf"
 )
 
 qt_add_resources(${CMAKE_PROJECT_NAME} custom_brand_images
