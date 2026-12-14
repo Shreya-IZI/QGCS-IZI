@@ -421,11 +421,12 @@ Item {
     // ------------------------------------------------------------------------
     // 2b. Tactical Attitude Horizon HUD Overlay (Collapsible Avionics Widget)
     // ------------------------------------------------------------------------
-    // Starts under the view switcher; the operator can drag it anywhere on screen (position is not persisted)
+    // Starts bottom-left above the telemetry strip; the operator can drag it anywhere on screen (position is not persisted)
     AttitudeHorizonHUD {
         id: attitudeHudOverlay
         x: CompanyTheme.spacingMd
-        y: viewSwitcherPill.y + viewSwitcherPill.height + CompanyTheme.spacingMd
+        // y: viewSwitcherPill.y + viewSwitcherPill.height + CompanyTheme.spacingMd
+        y: bottomTelemetryStrip.y - height - CompanyTheme.spacingMd
         z: 20
         visible: root.currentSubView === "MAP"
 
@@ -467,9 +468,12 @@ Item {
     // ------------------------------------------------------------------------
     MapPipCard {
         id: mapPipWidget
-        anchors.bottom: bottomTelemetryStrip.top
-        anchors.left: parent.left
-        anchors.margins: CompanyTheme.spacingMd
+        // Starts bottom-left above the telemetry strip; dragging replaces these bindings for the rest of the
+        // session (DashboardView lives for the whole app run, so the position survives page switches)
+        x: CompanyTheme.spacingMd
+        y: bottomTelemetryStrip.y - height - CompanyTheme.spacingMd
+        width: implicitWidth
+        height: implicitHeight
         z: 20
         visible: root.currentSubView === "RGB_CAM" || root.currentSubView === "EO_CAM" || root.currentSubView === "IR_CAM" || root.currentSubView === "THERMAL_CAM" || root.currentSubView === "CAM"
         onSwapRequested: {
