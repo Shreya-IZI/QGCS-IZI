@@ -275,6 +275,11 @@ Item {
             break
 
         case "EMERGENCY_STOP":
+            if (CompanyTelemetry.flying) {
+                showSafetyNotification(qsTr("E-STOP BLOCKED — Disabled while airborne. Use HOLD, LAND, or RTL."))
+                _isExecutingAction = false
+                return
+            }
             CompanyTelemetry.say("Emergency motor stop executed")
             vehicle.emergencyStop()
             showSafetyNotification(qsTr("EMERGENCY MOTOR STOP COMMAND SENT"))

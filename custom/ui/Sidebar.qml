@@ -547,10 +547,10 @@ Rectangle {
                     }
                 }
 
-                // Control 5: EMERGENCY MOTOR STOP (E-STOP)
+                // Control 5: EMERGENCY MOTOR STOP (E-STOP — ground/bench only, disabled while airborne)
                 Rectangle {
                     id: estopCtrl
-                    readonly property bool isActionAvailable: root._hasVehicle && root._isArmed
+                    readonly property bool isActionAvailable: root._hasVehicle && root._isArmed && !CompanyTelemetry.flying
 
                     Layout.fillWidth: true
                     Layout.preferredHeight: 32
@@ -595,7 +595,7 @@ Rectangle {
                     MouseArea {
                         id: estopMouseArea
                         anchors.fill: parent
-                        hoverEnabled: estopCtrl.isActionAvailable
+                        hoverEnabled: true
                         cursorShape: estopCtrl.isActionAvailable ? Qt.PointingHandCursor : Qt.ArrowCursor
                         onClicked: {
                             if (estopCtrl.isActionAvailable) {
@@ -609,6 +609,7 @@ Rectangle {
                     ToolTip.text: {
                         if (!root._hasVehicle) return qsTr("No vehicle connected")
                         if (!root._isArmed) return qsTr("Vehicle is disarmed")
+                        if (CompanyTelemetry.flying) return qsTr("Disabled while airborne (use HOLD, LAND, or RTL)")
                         return qsTr("EMERGENCY MOTOR KILL: Immediately cut motor power (Requires confirmation)")
                     }
                 }

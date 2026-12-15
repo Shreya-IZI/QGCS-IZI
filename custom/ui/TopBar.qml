@@ -873,10 +873,10 @@ Rectangle {
             }
         }
 
-        // Emergency Motor Kill (E-STOP) Button — Prominently visible when vehicle is Armed
+        // Emergency Motor Kill (E-STOP) Button — Only visible when Armed on the ground (!flying)
         Rectangle {
             id: topBarEstopBtn
-            visible: root._hasVehicle && root._isArmed
+            visible: root._hasVehicle && root._isArmed && !CompanyTelemetry.flying
             Layout.preferredHeight: 34
             implicitWidth: estopRow.implicitWidth + 24
             radius: 17
