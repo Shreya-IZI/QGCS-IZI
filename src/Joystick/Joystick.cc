@@ -133,6 +133,16 @@ Joystick::Joystick(const QString &name, int axisCount, int buttonCount, int hatC
     connect(_joystickSettings.enableManualControlRollExtension(), &Fact::rawValueChanged, this, [this]() {
         _joystickSettings.calibrated()->setRawValue(false);
     });
+    connect(_joystickSettings.transmitterMode(), &Fact::rawValueChanged, this, [this](const QVariant &value) {
+        const int mode = value.toInt();
+        if (mode >= 1 && mode <= 4) {
+            if (_joystickSettings.calibrated()->rawValue().toBool()) {
+                _saveAxisSettings(mode);
+            }
+            QSettings settings;
+            settings.sync();
+        }
+    });
     connect(_joystickSettings.enableAdditionalAxis1(), &Fact::rawValueChanged, this, [this]() {
         _joystickSettings.calibrated()->setRawValue(false);
     });
@@ -1877,6 +1887,17 @@ void Joystick::startConfiguration()
 void Joystick::stopConfiguration()
 {
     _stopPollingForConfiguration();
+}
+
+void Joystick::saveAllSettings()
+{
+    const int mode = _joystickSettings.transmitterMode()->rawValue().toInt();
+    if (_joystickSettings.calibrated()->rawValue().toBool()) {
+        _saveAxisSettings(mode);
+    }
+    _saveButtonSettings();
+    QSettings settings;
+    settings.sync();
 }
 
 Joystick::AxisFunction_t Joystick::_getAxisFunctionForJoystickAxis(int joystickAxis) const

@@ -4,8 +4,10 @@
 #include "QGCCorePlugin.h"
 
 class CustomOptions;
+class CompanyPayloadInterface;
+class GremsyVioPayloadAdapter;
 class QQmlApplicationEngine;
-class SimulatedPayloadAdapter;
+class VideoFrameMirror;
 
 Q_DECLARE_LOGGING_CATEGORY(CustomPluginLog)
 
@@ -26,5 +28,7 @@ public:
 
 private:
     CustomOptions *_options = nullptr;
-    SimulatedPayloadAdapter *_payloadAdapter = nullptr;
+    CompanyPayloadInterface *_payloadAdapter = nullptr;
+    GremsyVioPayloadAdapter *_vioAdapter = nullptr;
+    VideoFrameMirror *_pipVideoMirror = nullptr;
 };

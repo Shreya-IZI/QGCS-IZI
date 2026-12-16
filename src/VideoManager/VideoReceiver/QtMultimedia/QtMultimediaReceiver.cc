@@ -257,6 +257,9 @@ void QtMultimediaReceiver::startRecording(const QString& videoFile, FILE_FORMAT 
         case FILE_FORMAT_MP4:
             _mediaRecorder->setMediaFormat(QMediaFormat::FileFormat::MPEG4);
             break;
+        case FILE_FORMAT_AVI:
+            _mediaRecorder->setMediaFormat(QMediaFormat::FileFormat::AVI);
+            break;
         default:
             // QMediaFormat::AVI, WMV, Ogg, WebM
             _mediaRecorder->setMediaFormat(QMediaFormat::FileFormat::UnspecifiedFormat);

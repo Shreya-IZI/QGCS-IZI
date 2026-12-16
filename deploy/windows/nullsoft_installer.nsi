@@ -118,7 +118,7 @@ doInstall:
     ; WER dumps for crash triage
     WriteRegDWORD    HKLM "SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\${EXENAME}.exe" "DumpCount" 5
     WriteRegDWORD    HKLM "SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\${EXENAME}.exe" "DumpType" 1
-    WriteRegExpandStr HKLM "SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\${EXENAME}.exe" "DumpFolder" "%LOCALAPPDATA%\QGCCrashDumps"
+    WriteRegExpandStr HKLM "SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\${EXENAME}.exe" "DumpFolder" "%LOCALAPPDATA%\${EXENAME}CrashDumps"
 
 done:
     SetRegView lastused
@@ -132,6 +132,7 @@ Section "Uninstall"
 
     ; Remove files and shortcuts
     SetShellVarContext all
+    Delete "$DESKTOP\${APPNAME}.lnk"
     RMDir /r /REBOOTOK "$INSTDIR"
     RMDir /r /REBOOTOK "$SMPROGRAMS\$StartMenuFolder\"
     SetShellVarContext current
@@ -149,6 +150,7 @@ Section "Create Start Menu Shortcuts"
     SetRegView 64
     SetShellVarContext all
     CreateDirectory "$SMPROGRAMS\$StartMenuFolder"
+    CreateShortCut "$DESKTOP\${APPNAME}.lnk" "$INSTDIR\bin\${EXENAME}.exe" "" "$INSTDIR\bin\${EXENAME}.exe" 0
 
     !insertmacro MUI_STARTMENU_WRITE_BEGIN Application
         CreateShortCut "$SMPROGRAMS\$StartMenuFolder\${APPNAME}.lnk" "$INSTDIR\bin\${EXENAME}.exe" "" "$INSTDIR\bin\${EXENAME}.exe" 0

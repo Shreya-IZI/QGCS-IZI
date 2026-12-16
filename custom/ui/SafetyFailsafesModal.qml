@@ -656,6 +656,44 @@ Item {
                 }
             }
 
+            // High Wind Auto-RTL Failsafe Bar
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: 38
+                radius: CompanyTheme.radiusSm
+                color: CompanyTelemetry.isHighWind ? Qt.rgba(CompanyTheme.danger.r, CompanyTheme.danger.g, CompanyTheme.danger.b, 0.16) : CompanyTheme.bgCard
+                border.color: CompanyTelemetry.isHighWind ? CompanyTheme.danger : CompanyTheme.borderCard
+                border.width: 1
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: 12
+                    spacing: 10
+
+                    IconVector {
+                        name: "alert-triangle"
+                        size: 14
+                        color: CompanyTelemetry.isHighWind ? CompanyTheme.danger : CompanyTheme.info
+                    }
+
+                    Text {
+                        text: qsTr("HIGH WIND FAILSAFE: %1 (Limit: %2 m/s)").arg(CompanyTelemetry.windSpeedStr).arg(CompanyTelemetry.highWindThresholdMs.toFixed(0))
+                        color: CompanyTelemetry.isHighWind ? CompanyTheme.danger : CompanyTheme.textPrimary
+                        font.pointSize: 9.5
+                        font.bold: true
+                        font.family: CompanyTheme.fontMono
+                        Layout.fillWidth: true
+                    }
+
+                    CompanyButton {
+                        text: CompanyTelemetry.highWindAutoRtlEnabled ? qsTr("AUTO-RTL: ON") : qsTr("AUTO-RTL: OFF")
+                        isOutline: !CompanyTelemetry.highWindAutoRtlEnabled
+                        onClicked: CompanyTelemetry.highWindAutoRtlEnabled = !CompanyTelemetry.highWindAutoRtlEnabled
+                    }
+                }
+            }
+
             // Divider
             Rectangle {
                 Layout.fillWidth: true

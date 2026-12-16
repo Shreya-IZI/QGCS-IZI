@@ -39,6 +39,11 @@ class CompanyPayloadInterface : public QObject
     Q_PROPERTY(QString thermalPalette READ thermalPalette WRITE setThermalPalette NOTIFY thermalPaletteChanged)
     Q_PROPERTY(bool thermalStreamAvailable READ thermalStreamAvailable NOTIFY thermalStatusChanged)
 
+    // Camera View & Link Properties ("EO", "IR", "DUAL", "PIP", "PIP_IR")
+    Q_PROPERTY(QString cameraView READ cameraView NOTIFY cameraViewChanged)
+    Q_PROPERTY(bool cameraConnected READ cameraConnected NOTIFY cameraConnectedChanged)
+    Q_PROPERTY(QString cameraRecordSource READ cameraRecordSource NOTIFY cameraRecordSourceChanged)
+
     // Laser Rangefinder (LRF) Properties
     // (Notice: Read-only distance/validity telemetry. Laser firing commands are strictly omitted per safety rules)
     Q_PROPERTY(float lrfDistance READ lrfDistance NOTIFY lrfDistanceChanged)
@@ -76,6 +81,10 @@ public:
     Q_INVOKABLE virtual void setYaw(float yawDeg) = 0;
     Q_INVOKABLE virtual void setRoll(float rollDeg) = 0;
     Q_INVOKABLE virtual void setPitchYaw(float pitchDeg, float yawDeg);
+    /// Continuous slew in deg/s until a zero rate is sent; no-op for payloads without direct gimbal control
+    Q_INVOKABLE virtual void setGimbalRate(float pitchRateDegS, float yawRateDegS);
+    /// Stops any slew and returns the gimbal to pitch 0 / yaw 0 (forward)
+    Q_INVOKABLE virtual void resetGimbal();
     Q_INVOKABLE virtual void center() = 0;
 
     // --- Camera Interface ---
@@ -104,6 +113,13 @@ public:
     virtual QString thermalPalette() const = 0;
     virtual bool thermalStreamAvailable() const = 0;
     Q_INVOKABLE virtual void setThermalPalette(const QString &palette) = 0;
+
+    // --- Camera View & Link Interface (defaults suit payloads without view control) ---
+    virtual QString cameraView() const { return _cameraView; }
+    Q_INVOKABLE virtual void setCameraView(const QString &view);
+    virtual bool cameraConnected() const { return true; }
+    virtual QString cameraRecordSource() const { return _cameraRecordSource; }
+    Q_INVOKABLE virtual void setCameraRecordSource(const QString &source);
 
     // --- LRF Interface (Telemetry only; no laser fire command) ---
     virtual float lrfDistance() const = 0;
@@ -134,6 +150,9 @@ signals:
     void activeSensorChanged();
     void thermalStatusChanged();
     void thermalPaletteChanged();
+    void cameraViewChanged();
+    void cameraConnectedChanged();
+    void cameraRecordSourceChanged();
     void lrfDistanceChanged();
     void streamStatusChanged();
     void fovChanged();
@@ -141,4 +160,7 @@ signals:
 
 protected:
     static CompanyPayloadInterface *_instance;
+
+    QString _cameraView = QStringLiteral("EO");
+    QString _cameraRecordSource = QStringLiteral("BOTH");
 };

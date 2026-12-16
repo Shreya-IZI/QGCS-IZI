@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 // qmllint disable unqualified
 
+import QtCore
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -79,11 +80,225 @@ Item {
     readonly property var _videoSettings:       QGroundControl.settingsManager ? QGroundControl.settingsManager.videoSettings : null
     readonly property var _appSettings:         QGroundControl.settingsManager ? QGroundControl.settingsManager.appSettings : null
     readonly property var _netSettings:         (typeof CompanyNetworkSettings !== "undefined" && CompanyNetworkSettings) ? CompanyNetworkSettings : (typeof companyNetworkSettings !== "undefined" ? companyNetworkSettings : null)
+    // Chandipur build exposes iziVioCameraUi (true when the Gremsy VIO adapter is active); Tethered leaves it undefined
+    readonly property bool _isChandipurBuild:   typeof iziVioCameraUi !== "undefined"
+    readonly property bool _vioUi:              _isChandipurBuild && iziVioCameraUi === true
+    readonly property var _gremsyVio:           (typeof gremsyVio !== "undefined" && gremsyVio) ? gremsyVio : null
+    readonly property var _payload:             (typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface) ? CompanyPayloadInterface : (typeof companyPayload !== "undefined" ? companyPayload : null)
+
+    // Read by CustomPlugin at startup (GremsyVioPayloadAdapter::enabledInSettings)
+    Settings {
+        id: vioAdapterSettings
+        category: "Company_GremsyVio"
+        property bool enabled: true
+    }
+
     readonly property var _dataOutput:          (typeof CompanyDataOutput !== "undefined" && CompanyDataOutput) ? CompanyDataOutput : (typeof companyDataOutput !== "undefined" ? companyDataOutput : null)
+
+    // True when a saved link of this type/port (and host, for TCP) is currently connected
+    function _presetLinkActive(linkType, port, host) {
+        var lm = QGroundControl.linkManager
+        if (!lm || !lm.linkConfigurations) {
+            return false
+        }
+        var configs = lm.linkConfigurations
+        for (var i = 0; i < configs.count; i++) {
+            var c = configs.get(i)
+            if (!c || c.linkType !== linkType || !c.linkActive) {
+                continue
+            }
+            if (linkType === 1 && c.localPort === port) {
+                return true
+            }
+            if (linkType === 2 && c.port === port && (host === undefined || c.host === host)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // Collapsible sections: with "One at a time" on, opening a section closes the others in its tab
+    property bool _singleOpen: true
+
+    function _toggleSection(section) {
+        if (!section) {
+            return
+        }
+        if (section.expanded) {
+            section.expanded = false
+            return
+        }
+        if (_singleOpen && section.parent) {
+            var siblings = section.parent.children
+            for (var i = 0; i < siblings.length; i++) {
+                if (siblings[i] !== section && siblings[i].isSettingsSection) {
+                    siblings[i].expanded = false
+                }
+            }
+        }
+        section.expanded = true
+    }
+
+    component SectionToolbar: RowLayout {
+        property string title: ""
+        Layout.fillWidth: true
+        Layout.bottomMargin: 2
+        spacing: 8
+
+        Text {
+            text: parent.title
+            color: SettingsStyle.textMuted
+            font.family: SettingsStyle.fontUi
+            font.pixelSize: 10
+            font.weight: Font.Bold
+            font.letterSpacing: 0.8
+            Layout.fillWidth: true
+        }
+
+        Text {
+            text: qsTr("One at a time")
+            color: SettingsStyle.textSecondary
+            font.family: SettingsStyle.fontUi
+            font.pixelSize: 11
+        }
+
+        SettingsSwitch {
+            checked: root._singleOpen
+            onToggled: root._singleOpen = !root._singleOpen
+        }
+    }
+
+    // Small uppercase sub-heading inside a section
+    component SubHeading: Text {
+        color: SettingsStyle.textMuted
+        font.family: SettingsStyle.fontUi
+        font.pixelSize: 10
+        font.weight: Font.Bold
+        font.letterSpacing: 0.8
+    }
+
+    // Live read-out line for section footers
+    component FooterText: Text {
+        color: SettingsStyle.textSecondary
+        font.family: SettingsStyle.fontMono
+        font.pixelSize: 11
+    }
+
+    // Labelled on/off row inside a section
+    component SwitchRow: Rectangle {
+        id: switchRow
+        property string label: ""
+        property bool checked: false
+        signal toggled()
+        Layout.fillWidth: true
+        implicitHeight: 44
+        radius: 8
+        color: SettingsStyle.bgInput
+        border.width: 1
+        border.color: SettingsStyle.border
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 14
+            anchors.rightMargin: 14
+            spacing: 12
+
+            Text {
+                text: switchRow.label
+                color: SettingsStyle.textPrimary
+                font.family: SettingsStyle.fontUi
+                font.pixelSize: 12
+                font.weight: Font.DemiBold
+                elide: Text.ElideRight
+                Layout.fillWidth: true
+            }
+
+            SettingsSwitch {
+                checked: switchRow.checked
+                onToggled: switchRow.toggled()
+            }
+        }
+    }
+
+    // One-line notice with a coloured left edge (info / warn / error)
+    component Notice: Rectangle {
+        id: notice
+        property string text: ""
+        property string kind: "info"
+        Layout.fillWidth: true
+        implicitHeight: noticeText.implicitHeight + 16
+        color: Qt.rgba(1, 1, 1, 0.02)
+        radius: 6
+
+        Rectangle {
+            width: 2
+            height: parent.height
+            color: notice.kind === "warn" ? SettingsStyle.statusWarn : (notice.kind === "error" ? SettingsStyle.statusError : SettingsStyle.statusIdle)
+        }
+
+        Text {
+            id: noticeText
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.leftMargin: 12
+            anchors.rightMargin: 12
+            text: notice.text
+            wrapMode: Text.WordWrap
+            color: notice.kind === "warn" ? SettingsStyle.statusWarn : (notice.kind === "error" ? SettingsStyle.statusError : SettingsStyle.textSecondary)
+            font.family: SettingsStyle.fontUi
+            font.pixelSize: 11
+        }
+    }
+
+    // Outlined chip for one-tap presets
+    component PresetChip: Rectangle {
+        id: chip
+        property string text: ""
+        property bool active: false
+        signal clicked()
+        implicitWidth: chipText.implicitWidth + (active ? 34 : 22)
+        implicitHeight: 30
+        radius: SettingsStyle.radiusControl
+        color: (chipMouse.containsMouse || active) ? SettingsStyle.bgElevated : "transparent"
+        border.width: 1
+        border.color: SettingsStyle.borderStrong
+
+        Rectangle {
+            visible: chip.active
+            width: 6
+            height: 6
+            radius: 3
+            color: SettingsStyle.statusOk
+            anchors.left: parent.left
+            anchors.leftMargin: 11
+            anchors.verticalCenter: parent.verticalCenter
+        }
+
+        Text {
+            id: chipText
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.left: parent.left
+            anchors.leftMargin: chip.active ? 23 : 11
+            text: chip.text
+            color: (chipMouse.containsMouse || chip.active) ? SettingsStyle.textPrimary : SettingsStyle.textSecondary
+            font.family: SettingsStyle.fontUi
+            font.pixelSize: 11
+            font.weight: Font.Medium
+        }
+
+        MouseArea {
+            id: chipMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: chip.clicked()
+        }
+    }
 
     Rectangle {
         anchors.fill: parent
-        color: CompanyTheme.bgApp
+        color: SettingsStyle.bgPage
     }
 
     ColumnLayout {
@@ -104,30 +319,31 @@ Item {
 
                 Text {
                     text: qsTr("SYSTEM SETTINGS & TELEMETRY")
-                    color: CompanyTheme.textPrimary
-                    font.pointSize: root._isNarrow ? CompanyTheme.fontH2 : CompanyTheme.fontH1
-                    font.bold: true
-                    font.letterSpacing: 0.6
+                    color: SettingsStyle.textPrimary
+                    font.family: SettingsStyle.fontUi
+                    font.pixelSize: root._isNarrow ? 16 : 19
+                    font.weight: Font.Bold
+                    font.letterSpacing: 0.4
                     elide: Text.ElideRight
                     Layout.fillWidth: true
                 }
 
-                Text {
-                    text: qsTr("Configure telemetry data logging, vehicle comms, dual video streams and tactical data links")
-                    color: CompanyTheme.textSecondary
-                    font.pointSize: CompanyTheme.fontBody
-                    elide: Text.ElideRight
-                    Layout.fillWidth: true
-                    visible: !root._isNarrow
-                }
+                // Text {
+                //     text: qsTr("Configure telemetry data logging, vehicle comms, dual video streams and tactical data links")
+                //     color: CompanyTheme.textSecondary
+                //     font.pointSize: CompanyTheme.fontBody
+                //     elide: Text.ElideRight
+                //     Layout.fillWidth: true
+                //     visible: !root._isNarrow
+                // }
             }
 
             // High-Visibility Recording / Offline Status Badge
             Rectangle {
-                Layout.preferredHeight: 30
-                radius: CompanyTheme.radiusSm
-                color: CompanyTheme.bgCard
-                border.color: CompanyTheme.borderCard
+                Layout.preferredHeight: 26
+                radius: height / 2
+                color: "transparent"
+                border.color: SettingsStyle.borderStrong
                 border.width: 1
                 implicitWidth: statusBadgeLayout.implicitWidth + CompanyTheme.spacingMd * 2
 
@@ -142,9 +358,9 @@ Item {
                         radius: 3
                         color: {
                             if (root.activeSubTab === "OFFLINE_MAPS") {
-                                return root._currentlyImportOrExporting ? CompanyTheme.warning : CompanyTheme.success
+                                return root._currentlyImportOrExporting ? SettingsStyle.statusWarn : SettingsStyle.statusOk
                             }
-                            return root._logging ? CompanyTheme.success : CompanyTheme.textMuted
+                            return root._logging ? SettingsStyle.statusOk : SettingsStyle.statusIdle
                         }
                     }
 
@@ -158,13 +374,14 @@ Item {
                         }
                         color: {
                             if (root.activeSubTab === "OFFLINE_MAPS") {
-                                return root._currentlyImportOrExporting ? CompanyTheme.warning : CompanyTheme.success
+                                return root._currentlyImportOrExporting ? SettingsStyle.statusWarn : SettingsStyle.statusOk
                             }
-                            return root._logging ? CompanyTheme.success : CompanyTheme.textMuted
+                            return root._logging ? SettingsStyle.statusOk : SettingsStyle.textSecondary
                         }
-                        font.pointSize: CompanyTheme.fontSmall
-                        font.bold: true
-                        font.letterSpacing: 0.4
+                        font.family: SettingsStyle.fontUi
+                        font.pixelSize: 10
+                        font.weight: Font.Bold
+                        font.letterSpacing: 0.5
                     }
                 }
             }
@@ -186,18 +403,23 @@ Item {
 
             Row {
                 id: settingsTabsRow
-                spacing: 6
+                spacing: 14
                 anchors.verticalCenter: parent.verticalCenter
                 rightPadding: 8
 
                 Rectangle {
                     id: subTabLoggingBtn
                     implicitWidth: Math.max(120, subTabLoggingRow.implicitWidth + 24)
-                    implicitHeight: 30
-                    radius: CompanyTheme.radiusSm
-                    color: root.activeSubTab === "TELEMETRY" ? CompanyTheme.primary : CompanyTheme.bgCardSecondary
-                    border.color: root.activeSubTab === "TELEMETRY" ? CompanyTheme.primary : CompanyTheme.borderCard
-                    border.width: 1
+                    implicitHeight: 32
+                    color: "transparent"
+
+                    // Active tab: IZI red underline
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        width: parent.width
+                        height: 2
+                        color: root.activeSubTab === "TELEMETRY" ? SettingsStyle.accent : "transparent"
+                    }
 
                     RowLayout {
                         id: subTabLoggingRow
@@ -206,13 +428,14 @@ Item {
                         IconVector {
                             name: "logs"
                             size: 14
-                            color: root.activeSubTab === "TELEMETRY" ? CompanyTheme.textLight : CompanyTheme.textSecondary
+                            color: root.activeSubTab === "TELEMETRY" ? SettingsStyle.textPrimary : SettingsStyle.textSecondary
                         }
                         Text {
                             text: qsTr("DATA LOGGING")
-                            color: root.activeSubTab === "TELEMETRY" ? CompanyTheme.textLight : CompanyTheme.textSecondary
-                            font.pointSize: CompanyTheme.fontSmall
-                            font.bold: root.activeSubTab === "TELEMETRY"
+                            color: root.activeSubTab === "TELEMETRY" ? SettingsStyle.textPrimary : SettingsStyle.textSecondary
+                            font.family: SettingsStyle.fontUi
+                            font.pixelSize: 12
+                            font.weight: root.activeSubTab === "TELEMETRY" ? Font.DemiBold : Font.Medium
                         }
                     }
                     MouseArea {
@@ -225,11 +448,16 @@ Item {
                 Rectangle {
                     id: subTabNetworkBtn
                     implicitWidth: Math.max(140, subTabNetworkRow.implicitWidth + 24)
-                    implicitHeight: 30
-                    radius: CompanyTheme.radiusSm
-                    color: root.activeSubTab === "NETWORK" ? CompanyTheme.primary : CompanyTheme.bgCardSecondary
-                    border.color: root.activeSubTab === "NETWORK" ? CompanyTheme.primary : CompanyTheme.borderCard
-                    border.width: 1
+                    implicitHeight: 32
+                    color: "transparent"
+
+                    // Active tab: IZI red underline
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        width: parent.width
+                        height: 2
+                        color: root.activeSubTab === "NETWORK" ? SettingsStyle.accent : "transparent"
+                    }
 
                     RowLayout {
                         id: subTabNetworkRow
@@ -238,13 +466,14 @@ Item {
                         IconVector {
                             name: "radio"
                             size: 14
-                            color: root.activeSubTab === "NETWORK" ? CompanyTheme.textLight : CompanyTheme.textSecondary
+                            color: root.activeSubTab === "NETWORK" ? SettingsStyle.textPrimary : SettingsStyle.textSecondary
                         }
                         Text {
                             text: qsTr("NETWORK & LINKS")
-                            color: root.activeSubTab === "NETWORK" ? CompanyTheme.textLight : CompanyTheme.textSecondary
-                            font.pointSize: CompanyTheme.fontSmall
-                            font.bold: root.activeSubTab === "NETWORK"
+                            color: root.activeSubTab === "NETWORK" ? SettingsStyle.textPrimary : SettingsStyle.textSecondary
+                            font.family: SettingsStyle.fontUi
+                            font.pixelSize: 12
+                            font.weight: root.activeSubTab === "NETWORK" ? Font.DemiBold : Font.Medium
                         }
                     }
                     MouseArea {
@@ -258,11 +487,16 @@ Item {
                 Rectangle {
                     id: subTabJoystickBtn
                     implicitWidth: Math.max(140, subTabJoystickRow.implicitWidth + 24)
-                    implicitHeight: 30
-                    radius: CompanyTheme.radiusSm
-                    color: root.activeSubTab === "JOYSTICK" ? CompanyTheme.primary : CompanyTheme.bgCardSecondary
-                    border.color: root.activeSubTab === "JOYSTICK" ? CompanyTheme.primary : CompanyTheme.borderCard
-                    border.width: 1
+                    implicitHeight: 32
+                    color: "transparent"
+
+                    // Active tab: IZI red underline
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        width: parent.width
+                        height: 2
+                        color: root.activeSubTab === "JOYSTICK" ? SettingsStyle.accent : "transparent"
+                    }
 
                     RowLayout {
                         id: subTabJoystickRow
@@ -271,13 +505,14 @@ Item {
                         IconVector {
                             name: "joystick"
                             size: 14
-                            color: root.activeSubTab === "JOYSTICK" ? CompanyTheme.textLight : CompanyTheme.textSecondary
+                            color: root.activeSubTab === "JOYSTICK" ? SettingsStyle.textPrimary : SettingsStyle.textSecondary
                         }
                         Text {
                             text: qsTr("JOYSTICK & RC")
-                            color: root.activeSubTab === "JOYSTICK" ? CompanyTheme.textLight : CompanyTheme.textSecondary
-                            font.pointSize: CompanyTheme.fontSmall
-                            font.bold: root.activeSubTab === "JOYSTICK"
+                            color: root.activeSubTab === "JOYSTICK" ? SettingsStyle.textPrimary : SettingsStyle.textSecondary
+                            font.family: SettingsStyle.fontUi
+                            font.pixelSize: 12
+                            font.weight: root.activeSubTab === "JOYSTICK" ? Font.DemiBold : Font.Medium
                         }
                     }
                     MouseArea {
@@ -290,11 +525,16 @@ Item {
                 Rectangle {
                     id: subTabOfflineMapsBtn
                     implicitWidth: Math.max(120, subTabOfflineMapsRow.implicitWidth + 24)
-                    implicitHeight: 30
-                    radius: CompanyTheme.radiusSm
-                    color: root.activeSubTab === "OFFLINE_MAPS" ? CompanyTheme.primary : CompanyTheme.bgCardSecondary
-                    border.color: root.activeSubTab === "OFFLINE_MAPS" ? CompanyTheme.primary : CompanyTheme.borderCard
-                    border.width: 1
+                    implicitHeight: 32
+                    color: "transparent"
+
+                    // Active tab: IZI red underline
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        width: parent.width
+                        height: 2
+                        color: root.activeSubTab === "OFFLINE_MAPS" ? SettingsStyle.accent : "transparent"
+                    }
 
                     RowLayout {
                         id: subTabOfflineMapsRow
@@ -303,13 +543,14 @@ Item {
                         IconVector {
                             name: "map"
                             size: 14
-                            color: root.activeSubTab === "OFFLINE_MAPS" ? CompanyTheme.textLight : CompanyTheme.textSecondary
+                            color: root.activeSubTab === "OFFLINE_MAPS" ? SettingsStyle.textPrimary : SettingsStyle.textSecondary
                         }
                         Text {
                             text: qsTr("OFFLINE MAPS")
-                            color: root.activeSubTab === "OFFLINE_MAPS" ? CompanyTheme.textLight : CompanyTheme.textSecondary
-                            font.pointSize: CompanyTheme.fontSmall
-                            font.bold: root.activeSubTab === "OFFLINE_MAPS"
+                            color: root.activeSubTab === "OFFLINE_MAPS" ? SettingsStyle.textPrimary : SettingsStyle.textSecondary
+                            font.family: SettingsStyle.fontUi
+                            font.pixelSize: 12
+                            font.weight: root.activeSubTab === "OFFLINE_MAPS" ? Font.DemiBold : Font.Medium
                         }
                     }
                     MouseArea {
@@ -330,11 +571,16 @@ Item {
                     readonly property var _tether: (typeof SafeTManager !== "undefined" && SafeTManager) ? SafeTManager : (typeof safeTManager !== "undefined" ? safeTManager : null)
                     visible: _tether !== null
                     implicitWidth: Math.max(140, subTabTetherRow.implicitWidth + 24)
-                    implicitHeight: 30
-                    radius: CompanyTheme.radiusSm
-                    color: root.activeSubTab === "TETHER" ? CompanyTheme.primary : CompanyTheme.bgCardSecondary
-                    border.color: root.activeSubTab === "TETHER" ? CompanyTheme.primary : CompanyTheme.borderCard
-                    border.width: 1
+                    implicitHeight: 32
+                    color: "transparent"
+
+                    // Active tab: IZI red underline
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        width: parent.width
+                        height: 2
+                        color: root.activeSubTab === "TETHER" ? SettingsStyle.accent : "transparent"
+                    }
 
                     RowLayout {
                         id: subTabTetherRow
@@ -343,13 +589,14 @@ Item {
                         IconVector {
                             name: "activity"
                             size: 14
-                            color: root.activeSubTab === "TETHER" ? CompanyTheme.textLight : CompanyTheme.textSecondary
+                            color: root.activeSubTab === "TETHER" ? SettingsStyle.textPrimary : SettingsStyle.textSecondary
                         }
                         Text {
                             text: qsTr("TETHER STATION")
-                            color: root.activeSubTab === "TETHER" ? CompanyTheme.textLight : CompanyTheme.textSecondary
-                            font.pointSize: CompanyTheme.fontSmall
-                            font.bold: root.activeSubTab === "TETHER"
+                            color: root.activeSubTab === "TETHER" ? SettingsStyle.textPrimary : SettingsStyle.textSecondary
+                            font.family: SettingsStyle.fontUi
+                            font.pixelSize: 12
+                            font.weight: root.activeSubTab === "TETHER" ? Font.DemiBold : Font.Medium
                         }
                     }
                     MouseArea {
@@ -386,7 +633,7 @@ Item {
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: 1
-            color: CompanyTheme.borderCard
+            color: SettingsStyle.border
         }
 
             // ================================================================
@@ -410,76 +657,90 @@ Item {
                 spacing: CompanyTheme.spacingMd
                 visible: root.activeSubTab === "TELEMETRY"
 
+                SectionToolbar { title: qsTr("DATA LOGGING") }
+
                 // 2. MAIN CARD: TELEMETRY CSV LOGGING CONFIGURATION
-                Rectangle {
-                    Layout.fillWidth: true
-                    radius: CompanyTheme.radiusMd
-                    color: CompanyTheme.bgCard
-                    border.color: CompanyTheme.borderCard
-                    border.width: 1
-                    implicitHeight: csvCardCol.implicitHeight + CompanyTheme.spacingLg * 2
+                SettingsSection {
+                    id: csvSection
+                    title: qsTr("TELEMETRY CSV DATA LOGGING")
+                    iconName: "logs"
+                    statusText: root._logging ? qsTr("LOGGING: ON") : qsTr("LOGGING: OFF")
+                    statusKind: root._logging ? "ok" : "idle"
+                    expanded: true
+                    showActions: true
+                    onHeaderClicked: root._toggleSection(csvSection)
+                    onResetRequested: {
+                        // CompanyCsvLogger default sample rate
+                        csvSection.discard()
+                        csvSection.stage("csvRate", 1, function() {
+                            if (typeof CompanyCsvLogger !== "undefined" && CompanyCsvLogger) {
+                                CompanyCsvLogger.setLoggingRateHz(1)
+                            } else if (typeof companyCsvLogger !== "undefined" && companyCsvLogger) {
+                                companyCsvLogger.setLoggingRateHz(1)
+                            }
+                        })
+                    }
 
                     ColumnLayout {
                         id: csvCardCol
-                        anchors.fill: parent
-                        anchors.margins: CompanyTheme.spacingLg
-                        spacing: CompanyTheme.spacingMd
+                        Layout.fillWidth: true
+                        spacing: 14
 
-                        // Card Header
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: CompanyTheme.spacingSm
+                        // // Card Header
+                        // RowLayout {
+                            // Layout.fillWidth: true
+                            // spacing: CompanyTheme.spacingSm
 
-                            IconVector {
-                                name: "logs"
-                                size: 18
-                                color: CompanyTheme.primary
-                            }
+                            // IconVector {
+                                // name: "logs"
+                                // size: 18
+                                // color: CompanyTheme.primary
+                            // }
 
-                            Text {
-                                text: qsTr("TELEMETRY CSV DATA LOGGING")
-                                color: CompanyTheme.textPrimary
-                                font.pointSize: CompanyTheme.fontH2
-                                font.bold: true
-                                Layout.fillWidth: true
-                            }
-                        }
+                            // Text {
+                                // text: qsTr("TELEMETRY CSV DATA LOGGING")
+                                // color: CompanyTheme.textPrimary
+                                // font.pointSize: CompanyTheme.fontH2
+                                // font.bold: true
+                                // Layout.fillWidth: true
+                            // }
+                        // }
 
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 1
-                            color: CompanyTheme.borderSubtle
-                        }
+                        // Rectangle {
+                            // Layout.fillWidth: true
+                            // Layout.preferredHeight: 1
+                            // color: CompanyTheme.borderSubtle
+                        // }
 
                         // Row A: Master ON / OFF Toggle
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: CompanyTheme.spacingMd
 
-                            ColumnLayout {
-                                spacing: 2
-                                Layout.fillWidth: true
+                            // ColumnLayout {
+                                // spacing: 2
+                                // Layout.fillWidth: true
 
-                                Text {
-                                    text: qsTr("CSV Telemetry Recording")
-                                    color: CompanyTheme.textPrimary
-                                    font.pointSize: CompanyTheme.fontBody
-                                    font.bold: true
-                                }
+                                // Text {
+                                    // text: qsTr("CSV Telemetry Recording")
+                                    // color: CompanyTheme.textPrimary
+                                    // font.pointSize: CompanyTheme.fontBody
+                                    // font.bold: true
+                                // }
 
-                                Text {
-                                    text: qsTr("Record continuous flight telemetry, raw sensors (barometer, magnetometer, LRF) and payload FOV to CSV")
-                                    color: CompanyTheme.textSecondary
-                                    font.pointSize: CompanyTheme.fontSmall
-                                }
-                            }
+                                // Text {
+                                    // text: qsTr("Record continuous flight telemetry, raw sensors (barometer, magnetometer, LRF) and payload FOV to CSV")
+                                    // color: CompanyTheme.textSecondary
+                                    // font.pointSize: CompanyTheme.fontSmall
+                                // }
+                            // }
 
-                            // Toggle Button
-                            CompanyButton {
+                            // Toggle (starts / stops recording immediately)
+                            SwitchRow {
                                 id: toggleLoggingBtn
-                                text: root._logging ? qsTr("LOGGING: ON") : qsTr("LOGGING: OFF")
-                                isOutline: !root._logging
-                                onClicked: {
+                                label: qsTr("CSV Telemetry Recording")
+                                checked: root._logging
+                                onToggled: {
                                     if (typeof CompanyCsvLogger !== "undefined" && CompanyCsvLogger) {
                                         CompanyCsvLogger.setLoggingActive(!root._logging)
                                     } else if (typeof companyCsvLogger !== "undefined" && companyCsvLogger) {
@@ -489,34 +750,42 @@ Item {
                             }
                         }
 
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 1
-                            color: CompanyTheme.borderSubtle
-                        }
+                        // Rectangle {
+                            // Layout.fillWidth: true
+                            // Layout.preferredHeight: 1
+                            // color: CompanyTheme.borderSubtle
+                        // }
 
                         // Row B: Logging Rate Selector
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: CompanyTheme.spacingMd
 
-                            ColumnLayout {
-                                spacing: 2
+                            Text {
+                                text: qsTr("Telemetry Sample Rate")
+                                color: SettingsStyle.textPrimary
+                                font.family: SettingsStyle.fontUi
+                                font.pixelSize: 12
+                                font.weight: Font.DemiBold
                                 Layout.fillWidth: true
-
-                                Text {
-                                    text: qsTr("Telemetry Sample Rate")
-                                    color: CompanyTheme.textPrimary
-                                    font.pointSize: CompanyTheme.fontBody
-                                    font.bold: true
-                                }
-
-                                Text {
-                                    text: qsTr("Interval between periodic telemetry rows written to CSV (1 Hz recommended for standard flights)")
-                                    color: CompanyTheme.textSecondary
-                                    font.pointSize: CompanyTheme.fontSmall
-                                }
                             }
+                            // ColumnLayout {
+                                // spacing: 2
+                                // Layout.fillWidth: true
+
+                                // Text {
+                                    // text: qsTr("Telemetry Sample Rate")
+                                    // color: CompanyTheme.textPrimary
+                                    // font.pointSize: CompanyTheme.fontBody
+                                    // font.bold: true
+                                // }
+
+                                // Text {
+                                    // text: qsTr("Interval between periodic telemetry rows written to CSV (1 Hz recommended for standard flights)")
+                                    // color: CompanyTheme.textSecondary
+                                    // font.pointSize: CompanyTheme.fontSmall
+                                // }
+                            // }
 
                             // Rate Selector Segmented Buttons
                             RowLayout {
@@ -528,20 +797,21 @@ Item {
                                         id: rateBtn
                                         required property int modelData
 
+                                        readonly property bool isSelected: csvSection.value("csvRate", root._rateHz) === rateBtn.modelData
                                         implicitWidth: 54
                                         implicitHeight: 32
-                                        radius: CompanyTheme.radiusSm
-                                        color: (root._rateHz === rateBtn.modelData) ? CompanyTheme.primary : (rateMouseArea.containsMouse ? CompanyTheme.bgCardHover : CompanyTheme.bgCardSecondary)
-                                        border.color: (root._rateHz === rateBtn.modelData) ? CompanyTheme.primary : CompanyTheme.borderCard
+                                        radius: SettingsStyle.radiusControl
+                                        color: isSelected ? SettingsStyle.bgSelected : (rateMouseArea.containsMouse ? SettingsStyle.bgHover : SettingsStyle.bgInput)
+                                        border.color: isSelected ? Qt.rgba(1, 1, 1, 0.18) : SettingsStyle.border
                                         border.width: 1
 
                                         Text {
                                             anchors.centerIn: parent
                                             text: rateBtn.modelData + " Hz"
-                                            color: (root._rateHz === rateBtn.modelData) ? CompanyTheme.bgApp : CompanyTheme.textPrimary
-                                            font.pointSize: CompanyTheme.fontSmall
-                                            font.bold: root._rateHz === rateBtn.modelData
-                                            font.family: CompanyTheme.fontMono
+                                            color: rateBtn.isSelected ? SettingsStyle.textPrimary : SettingsStyle.textMuted
+                                            font.pixelSize: 11
+                                            font.weight: Font.DemiBold
+                                            font.family: SettingsStyle.fontUi
                                         }
 
                                         MouseArea {
@@ -549,24 +819,24 @@ Item {
                                             anchors.fill: parent
                                             hoverEnabled: true
                                             cursorShape: Qt.PointingHandCursor
-                                            onClicked: {
+                                            onClicked: csvSection.stage("csvRate", rateBtn.modelData, function() {
                                                 if (typeof CompanyCsvLogger !== "undefined" && CompanyCsvLogger) {
                                                     CompanyCsvLogger.setLoggingRateHz(rateBtn.modelData)
                                                 } else if (typeof companyCsvLogger !== "undefined" && companyCsvLogger) {
                                                     companyCsvLogger.setLoggingRateHz(rateBtn.modelData)
                                                 }
-                                            }
+                                            })
                                         }
                                     }
                                 }
                             }
                         }
 
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 1
-                            color: CompanyTheme.borderSubtle
-                        }
+                        // Rectangle {
+                            // Layout.fillWidth: true
+                            // Layout.preferredHeight: 1
+                            // color: CompanyTheme.borderSubtle
+                        // }
 
                         // Row C: Active File & Statistics
                         GridLayout {
@@ -589,7 +859,7 @@ Item {
 
                                 Text {
                                     text: root._fileName !== "" ? root._fileName : qsTr("No active file (logging idle)")
-                                    color: root._fileName !== "" ? CompanyTheme.primary : CompanyTheme.textSecondary
+                                    color: root._fileName !== "" ? SettingsStyle.textPrimary : SettingsStyle.textSecondary
                                     font.pointSize: CompanyTheme.fontSmall
                                     font.family: CompanyTheme.fontMono
                                     font.bold: root._fileName !== ""
@@ -641,11 +911,11 @@ Item {
                             }
                         }
 
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 1
-                            color: CompanyTheme.borderSubtle
-                        }
+                        // Rectangle {
+                            // Layout.fillWidth: true
+                            // Layout.preferredHeight: 1
+                            // color: CompanyTheme.borderSubtle
+                        // }
 
                         // Row D: Storage Directory & Open Button
                         RowLayout {
@@ -674,9 +944,8 @@ Item {
                                 }
                             }
 
-                            CompanyButton {
+                            SettingsButton {
                                 text: qsTr("Open Log Folder")
-                                isOutline: true
                                 onClicked: {
                                     if (CompanyCsvLogger) {
                                         CompanyCsvLogger.openLogFolder()
@@ -688,33 +957,30 @@ Item {
                 }
 
                 // 3. LIVE RAW SENSORS STREAM CARD
-                Rectangle {
-                    Layout.fillWidth: true
-                    radius: CompanyTheme.radiusMd
-                    color: CompanyTheme.bgCard
-                    border.color: CompanyTheme.borderCard
-                    border.width: 1
-                    implicitHeight: sensorsCardCol.implicitHeight + CompanyTheme.spacingLg * 2
+                SettingsSection {
+                    id: sensorsSection
+                    title: qsTr("LIVE SENSOR STREAMS")
+                    iconName: "chart"
+                    onHeaderClicked: root._toggleSection(sensorsSection)
 
                     ColumnLayout {
                         id: sensorsCardCol
-                        anchors.fill: parent
-                        anchors.margins: CompanyTheme.spacingLg
-                        spacing: CompanyTheme.spacingMd
+                        Layout.fillWidth: true
+                        spacing: 14
 
-                        // Header
-                        Text {
-                            text: qsTr("LIVE SENSOR STREAMS (CHANDIPUR REQUIREMENT MAPPING)")
-                            color: CompanyTheme.textPrimary
-                            font.pointSize: CompanyTheme.fontH2
-                            font.bold: true
-                        }
+                        // // Header
+                        // Text {
+                            // text: qsTr("LIVE SENSOR STREAMS (CHANDIPUR REQUIREMENT MAPPING)")
+                            // color: CompanyTheme.textPrimary
+                            // font.pointSize: CompanyTheme.fontH2
+                            // font.bold: true
+                        // }
 
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 1
-                            color: CompanyTheme.borderSubtle
-                        }
+                        // Rectangle {
+                            // Layout.fillWidth: true
+                            // Layout.preferredHeight: 1
+                            // color: CompanyTheme.borderSubtle
+                        // }
 
                         // Sensor Matrix Grid (4 columns)
                         GridLayout {
@@ -727,9 +993,9 @@ Item {
                             Rectangle {
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 64
-                                radius: CompanyTheme.radiusSm
-                                color: CompanyTheme.bgCardSecondary
-                                border.color: CompanyTheme.borderCard
+                                radius: 8
+                                color: SettingsStyle.bgInput
+                                border.color: SettingsStyle.border
                                 border.width: 1
 
                                 ColumnLayout {
@@ -747,7 +1013,7 @@ Item {
                                         text: CompanyTelemetry.gpsFixValid ?
                                               (CompanyTelemetry.latitude.toFixed(4) + "°, " + CompanyTelemetry.longitude.toFixed(4) + "°") :
                                               qsTr("No GPS Fix")
-                                        color: CompanyTelemetry.gpsFixValid ? CompanyTheme.success : CompanyTheme.warning
+                                        color: CompanyTelemetry.gpsFixValid ? SettingsStyle.statusOk : SettingsStyle.statusWarn
                                         font.pointSize: CompanyTheme.fontSmall
                                         font.bold: true
                                         font.family: CompanyTheme.fontMono
@@ -764,9 +1030,9 @@ Item {
                             Rectangle {
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 64
-                                radius: CompanyTheme.radiusSm
-                                color: CompanyTheme.bgCardSecondary
-                                border.color: CompanyTheme.borderCard
+                                radius: 8
+                                color: SettingsStyle.bgInput
+                                border.color: SettingsStyle.border
                                 border.width: 1
 
                                 ColumnLayout {
@@ -799,9 +1065,9 @@ Item {
                             Rectangle {
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 64
-                                radius: CompanyTheme.radiusSm
-                                color: CompanyTheme.bgCardSecondary
-                                border.color: CompanyTheme.borderCard
+                                radius: 8
+                                color: SettingsStyle.bgInput
+                                border.color: SettingsStyle.border
                                 border.width: 1
 
                                 ColumnLayout {
@@ -817,7 +1083,7 @@ Item {
                                     }
                                     Text {
                                         text: qsTr("P: %1  Y: %2").arg(CompanyTelemetry.gimbalPitchStr).arg(CompanyTelemetry.gimbalYawStr)
-                                        color: CompanyTelemetry.gimbalTelemetryAvailable ? CompanyTheme.info : CompanyTheme.textSecondary
+                                        color: CompanyTelemetry.gimbalTelemetryAvailable ? SettingsStyle.textPrimary : SettingsStyle.textSecondary
                                         font.pointSize: CompanyTheme.fontSmall
                                         font.bold: true
                                         font.family: CompanyTheme.fontMono
@@ -834,9 +1100,9 @@ Item {
                             Rectangle {
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 64
-                                radius: CompanyTheme.radiusSm
-                                color: CompanyTheme.bgCardSecondary
-                                border.color: CompanyTheme.borderCard
+                                radius: 8
+                                color: SettingsStyle.bgInput
+                                border.color: SettingsStyle.border
                                 border.width: 1
 
                                 ColumnLayout {
@@ -854,7 +1120,7 @@ Item {
                                         text: (CompanyCsvLogger && CompanyCsvLogger.hasLrfDistance) ?
                                               qsTr("%1 m").arg(CompanyCsvLogger.lastLrfDistance.toFixed(2)) :
                                               qsTr("N/A")
-                                        color: (CompanyCsvLogger && CompanyCsvLogger.hasLrfDistance) ? CompanyTheme.success : CompanyTheme.textSecondary
+                                        color: (CompanyCsvLogger && CompanyCsvLogger.hasLrfDistance) ? SettingsStyle.statusOk : SettingsStyle.textSecondary
                                         font.pointSize: CompanyTheme.fontSmall
                                         font.bold: true
                                         font.family: CompanyTheme.fontMono
@@ -871,9 +1137,9 @@ Item {
                             Rectangle {
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 64
-                                radius: CompanyTheme.radiusSm
-                                color: CompanyTheme.bgCardSecondary
-                                border.color: CompanyTheme.borderCard
+                                radius: 8
+                                color: SettingsStyle.bgInput
+                                border.color: SettingsStyle.border
                                 border.width: 1
 
                                 ColumnLayout {
@@ -891,7 +1157,7 @@ Item {
                                         text: (CompanyCsvLogger && CompanyCsvLogger.hasBaroPressure) ?
                                               qsTr("%1 hPa").arg(CompanyCsvLogger.lastBaroPressure.toFixed(1)) :
                                               qsTr("N/A")
-                                        color: (CompanyCsvLogger && CompanyCsvLogger.hasBaroPressure) ? CompanyTheme.success : CompanyTheme.textSecondary
+                                        color: (CompanyCsvLogger && CompanyCsvLogger.hasBaroPressure) ? SettingsStyle.statusOk : SettingsStyle.textSecondary
                                         font.pointSize: CompanyTheme.fontSmall
                                         font.bold: true
                                         font.family: CompanyTheme.fontMono
@@ -908,9 +1174,9 @@ Item {
                             Rectangle {
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 64
-                                radius: CompanyTheme.radiusSm
-                                color: CompanyTheme.bgCardSecondary
-                                border.color: CompanyTheme.borderCard
+                                radius: 8
+                                color: SettingsStyle.bgInput
+                                border.color: SettingsStyle.border
                                 border.width: 1
 
                                 ColumnLayout {
@@ -928,7 +1194,7 @@ Item {
                                         text: (CompanyCsvLogger && CompanyCsvLogger.hasMag) ?
                                               qsTr("%1, %2, %3").arg(CompanyCsvLogger.lastMagX.toFixed(0)).arg(CompanyCsvLogger.lastMagY.toFixed(0)).arg(CompanyCsvLogger.lastMagZ.toFixed(0)) :
                                               qsTr("N/A")
-                                        color: (CompanyCsvLogger && CompanyCsvLogger.hasMag) ? CompanyTheme.success : CompanyTheme.textSecondary
+                                        color: (CompanyCsvLogger && CompanyCsvLogger.hasMag) ? SettingsStyle.statusOk : SettingsStyle.textSecondary
                                         font.pointSize: CompanyTheme.fontSmall
                                         font.bold: true
                                         font.family: CompanyTheme.fontMono
@@ -945,9 +1211,9 @@ Item {
                             Rectangle {
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 64
-                                radius: CompanyTheme.radiusSm
-                                color: CompanyTheme.bgCardSecondary
-                                border.color: CompanyTheme.borderCard
+                                radius: 8
+                                color: SettingsStyle.bgInput
+                                border.color: SettingsStyle.border
                                 border.width: 1
 
                                 ColumnLayout {
@@ -963,7 +1229,7 @@ Item {
                                     }
                                     Text {
                                         text: CompanyTelemetry.rgbHfovStr !== "--" ? CompanyTelemetry.rgbHfovStr : qsTr("N/A")
-                                        color: CompanyTelemetry.rgbHfovStr !== "--" ? CompanyTheme.info : CompanyTheme.textSecondary
+                                        color: CompanyTelemetry.rgbHfovStr !== "--" ? SettingsStyle.textPrimary : SettingsStyle.textSecondary
                                         font.pointSize: CompanyTheme.fontSmall
                                         font.bold: true
                                         font.family: CompanyTheme.fontMono
@@ -980,9 +1246,9 @@ Item {
                             Rectangle {
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 64
-                                radius: CompanyTheme.radiusSm
-                                color: CompanyTheme.bgCardSecondary
-                                border.color: CompanyTheme.borderCard
+                                radius: 8
+                                color: SettingsStyle.bgInput
+                                border.color: SettingsStyle.border
                                 border.width: 1
 
                                 ColumnLayout {
@@ -998,7 +1264,7 @@ Item {
                                     }
                                     Text {
                                         text: qsTr("snapshots_metadata.csv")
-                                        color: CompanyTheme.primary
+                                        color: SettingsStyle.textPrimary
                                         font.pointSize: CompanyTheme.fontSmall
                                         font.bold: true
                                         font.family: CompanyTheme.fontMono
@@ -1023,381 +1289,890 @@ Item {
                 spacing: CompanyTheme.spacingMd
                 visible: root.activeSubTab === "NETWORK"
 
+                SectionToolbar { title: qsTr("NETWORK & LINKS") }
+
                 // ------------------------------------------------------------
-                // 1. VEHICLE / MAVLINK LINK CONFIGURATION
+                // 1. MAVLINK TELEMETRY & COMM LINKS ROUTER
                 // ------------------------------------------------------------
-                Rectangle {
-                    Layout.fillWidth: true
-                    radius: CompanyTheme.radiusMd
-                    color: CompanyTheme.bgCard
-                    border.color: CompanyTheme.borderCard
-                    border.width: 1
-                    implicitHeight: mavlinkCardCol.implicitHeight + CompanyTheme.spacingLg * 2
-
-                    ColumnLayout {
-                        id: mavlinkCardCol
-                        anchors.fill: parent
-                        anchors.margins: CompanyTheme.spacingLg
-                        spacing: CompanyTheme.spacingMd
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: CompanyTheme.spacingSm
-                            IconVector { name: "radio"; size: 18; color: CompanyTheme.primary }
-                            Text {
-                                text: qsTr("VEHICLE / MAVLINK LINK (ARDUPILOT / PX4)")
-                                color: CompanyTheme.textPrimary
-                                font.pointSize: CompanyTheme.fontH2
-                                font.bold: true
-                                Layout.fillWidth: true
-                            }
-                            StatusBadge {
-                                text: root._hasVehicle ? qsTr("CONNECTED") : qsTr("DISCONNECTED")
-                                badgeColor: root._hasVehicle ? CompanyTheme.success : CompanyTheme.warning
-                            }
+                SettingsSection {
+                    id: commLinksCard
+                    title: qsTr("MAVLINK TELEMETRY & COMM LINKS")
+                    iconName: "radio"
+                    statusText: root._hasVehicle ? qsTr("VEHICLE ONLINE") : qsTr("SCANNING / LISTENING")
+                    statusKind: root._hasVehicle ? "ok" : "warn"
+                    expanded: true
+                    showActions: true
+                    onHeaderClicked: root._toggleSection(commLinksCard)
+                    onResetRequested: {
+                        // Auto-connect switches back to their QGC defaults
+                        var ac = root._autoConnectSettings
+                        if (ac) {
+                            commLinksCard.stage("autoConnectUDP", ac.autoConnectUDP.defaultValue, function() { ac.autoConnectUDP.rawValue = ac.autoConnectUDP.defaultValue })
+                            commLinksCard.stage("autoConnectPixhawk", ac.autoConnectPixhawk.defaultValue, function() { ac.autoConnectPixhawk.rawValue = ac.autoConnectPixhawk.defaultValue })
+                            commLinksCard.stage("autoConnectSiKRadio", ac.autoConnectSiKRadio.defaultValue, function() { ac.autoConnectSiKRadio.rawValue = ac.autoConnectSiKRadio.defaultValue })
                         }
-
-                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: CompanyTheme.borderSubtle }
-
-                        GridLayout {
-                            Layout.fillWidth: true
-                            columns: 3
-                            columnSpacing: CompanyTheme.spacingMd
-                            rowSpacing: CompanyTheme.spacingSm
-
-                            // Inbound UDP Listen Port
-                            ColumnLayout {
-                                spacing: 4
-                                Layout.fillWidth: true
-                                Text { text: qsTr("Inbound UDP Listen Port"); color: CompanyTheme.textSecondary; font.pointSize: CompanyTheme.fontSmall }
-                                Rectangle {
-                                    Layout.fillWidth: true
-                                    implicitHeight: 34
-                                    radius: CompanyTheme.radiusSm
-                                    color: CompanyTheme.bgInput
-                                    border.color: CompanyTheme.borderCard
-                                    border.width: 1
-                                    TextInput {
-                                        id: udpListenPortInput
-                                        anchors.fill: parent
-                                        anchors.margins: 8
-                                        verticalAlignment: TextInput.AlignVCenter
-                                        color: CompanyTheme.textPrimary
-                                        font.pointSize: CompanyTheme.fontBody
-                                        font.family: CompanyTheme.fontMono
-                                        selectByMouse: true
-                                        text: root._autoConnectSettings ? root._autoConnectSettings.udpListenPort.rawValue : "14550"
-                                        onEditingFinished: {
-                                            var p = parseInt(text)
-                                            if (p >= 1024 && p <= 65535 && root._autoConnectSettings) {
-                                                root._autoConnectSettings.udpListenPort.rawValue = p
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // Outbound Target Vehicle IP
-                            ColumnLayout {
-                                spacing: 4
-                                Layout.fillWidth: true
-                                Text { text: qsTr("Target Vehicle IP (Unicast)"); color: CompanyTheme.textSecondary; font.pointSize: CompanyTheme.fontSmall }
-                                Rectangle {
-                                    Layout.fillWidth: true
-                                    implicitHeight: 34
-                                    radius: CompanyTheme.radiusSm
-                                    color: CompanyTheme.bgInput
-                                    border.color: (udpTargetIpInput.text === "" || (root._netSettings && root._netSettings.isValidIPv4(udpTargetIpInput.text))) ? CompanyTheme.borderCard : CompanyTheme.danger
-                                    border.width: 1
-                                    TextInput {
-                                        id: udpTargetIpInput
-                                        anchors.fill: parent
-                                        anchors.margins: 8
-                                        verticalAlignment: TextInput.AlignVCenter
-                                        color: CompanyTheme.textPrimary
-                                        font.pointSize: CompanyTheme.fontBody
-                                        font.family: CompanyTheme.fontMono
-                                        selectByMouse: true
-                                        text: root._autoConnectSettings ? root._autoConnectSettings.udpTargetHostIP.rawValue : ""
-                                        onEditingFinished: {
-                                            if (root._autoConnectSettings) {
-                                                root._autoConnectSettings.udpTargetHostIP.rawValue = text
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // Outbound Target Vehicle Port
-                            ColumnLayout {
-                                spacing: 4
-                                Layout.fillWidth: true
-                                Text { text: qsTr("Target Vehicle Port"); color: CompanyTheme.textSecondary; font.pointSize: CompanyTheme.fontSmall }
-                                Rectangle {
-                                    Layout.fillWidth: true
-                                    implicitHeight: 34
-                                    radius: CompanyTheme.radiusSm
-                                    color: CompanyTheme.bgInput
-                                    border.color: CompanyTheme.borderCard
-                                    border.width: 1
-                                    TextInput {
-                                        id: udpTargetPortInput
-                                        anchors.fill: parent
-                                        anchors.margins: 8
-                                        verticalAlignment: TextInput.AlignVCenter
-                                        color: CompanyTheme.textPrimary
-                                        font.pointSize: CompanyTheme.fontBody
-                                        font.family: CompanyTheme.fontMono
-                                        selectByMouse: true
-                                        text: root._autoConnectSettings ? root._autoConnectSettings.udpTargetHostPort.rawValue : "14550"
-                                        onEditingFinished: {
-                                            var p = parseInt(text)
-                                            if (p >= 1024 && p <= 65535 && root._autoConnectSettings) {
-                                                root._autoConnectSettings.udpTargetHostPort.rawValue = p
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // MAVLink Options Row
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: CompanyTheme.spacingMd
-
-                            ColumnLayout {
-                                spacing: 2
-                                Layout.fillWidth: true
-                                Text { text: qsTr("UDP Auto-Connect Service"); color: CompanyTheme.textPrimary; font.bold: true; font.pointSize: CompanyTheme.fontSmall }
-                                Text { text: qsTr("Automatically open and bind UDP listen port upon application startup"); color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny }
-                            }
-
-                            CompanyButton {
-                                id: autoConnectBtn
-                                text: (root._autoConnectSettings && root._autoConnectSettings.autoConnectUDP.rawValue) ? qsTr("UDP AUTOCONNECT: ON") : qsTr("UDP AUTOCONNECT: OFF")
-                                isOutline: !(root._autoConnectSettings && root._autoConnectSettings.autoConnectUDP.rawValue)
-                                onClicked: {
-                                    if (root._autoConnectSettings) {
-                                        root._autoConnectSettings.autoConnectUDP.rawValue = !root._autoConnectSettings.autoConnectUDP.rawValue
-                                    }
-                                }
-                            }
+                        var app = root._appSettings
+                        if (app && app.androidUsePosixSerial) {
+                            commLinksCard.stage("androidUsePosixSerial", app.androidUsePosixSerial.defaultValue, function() { app.androidUsePosixSerial.rawValue = app.androidUsePosixSerial.defaultValue })
                         }
                     }
-                }
 
-                // ------------------------------------------------------------
-                // 1B. TCP TELEMETRY LINK (HOST & PORT)
-                // ------------------------------------------------------------
-                Rectangle {
-                    id: tcpLinkCard
-                    Layout.fillWidth: true
-                    radius: CompanyTheme.radiusMd
-                    color: CompanyTheme.bgCard
-                    border.color: CompanyTheme.borderCard
-                    border.width: 1
-                    implicitHeight: tcpCardCol.implicitHeight + CompanyTheme.spacingLg * 2
+                    property string statusMessage: ""
+                    property var _pendingLink: null
 
-                    function getTcpConfig() {
-                        if (!QGroundControl.linkManager || !QGroundControl.linkManager.linkConfigurations) return null
-                        for (var i = 0; i < QGroundControl.linkManager.linkConfigurations.count; i++) {
-                            var cfg = QGroundControl.linkManager.linkConfigurations.get(i)
-                            if (cfg && cfg.type === 2) { // TypeTcp
-                                return cfg
-                            }
-                        }
-                        return null
+                    // Links open asynchronously, so the outcome is read shortly after the request
+                    function reportLinkResult(link) {
+                        commLinksCard._pendingLink = link
+                        commLinksCard.statusMessage = qsTr("Connecting %1...").arg(link.name)
+                        linkResultTimer.restart()
                     }
 
-                    property var _tcpConfig: getTcpConfig()
-                    readonly property bool _isTcpActive: _tcpConfig ? _tcpConfig.linkActive : false
-                    property string _statusMessage: ""
+                    Timer {
+                        id: linkResultTimer
+                        interval: 1500
+                        onTriggered: {
+                            var link = commLinksCard._pendingLink
+                            if (!link) {
+                                return
+                            }
+                            commLinksCard.statusMessage = link.linkActive
+                                    ? qsTr("Connected %1").arg(link.name)
+                                    : qsTr("Could not open %1 (check port / IP)").arg(link.name)
+                            commLinksCard._pendingLink = null
+                        }
+                    }
+                    property bool showAddCustomForm: false
 
                     ColumnLayout {
-                        id: tcpCardCol
-                        anchors.fill: parent
-                        anchors.margins: CompanyTheme.spacingLg
-                        spacing: CompanyTheme.spacingMd
+                        id: commLinksCardCol
+                        Layout.fillWidth: true
+                        spacing: 14
 
-                        RowLayout {
+                        // // Header & Status
+                        // RowLayout {
+                            // Layout.fillWidth: true
+                            // spacing: CompanyTheme.spacingSm
+
+                            // IconVector { name: "radio"; size: 18; color: CompanyTheme.primary }
+                            // Text {
+                                // text: qsTr("MAVLINK TELEMETRY & COMM LINKS ROUTER")
+                                // color: CompanyTheme.textPrimary
+                                // font.pointSize: CompanyTheme.fontH2
+                                // font.bold: true
+                                // Layout.fillWidth: true
+                            // }
+                            // StatusBadge {
+                                // text: root._hasVehicle ? qsTr("VEHICLE ONLINE") : qsTr("SCANNING / LISTENING")
+                                // badgeColor: root._hasVehicle ? CompanyTheme.success : CompanyTheme.warning
+                            // }
+                        // }
+
+                        Text {
+                            text: qsTr("Live telemetry routing for UDP network streams, direct TCP sockets, USB/SiK radios, and serial ports.")
+                            color: SettingsStyle.textMuted
+                            font.family: SettingsStyle.fontUi
+                            font.pixelSize: 11
+                            Layout.fillWidth: true
+                        }
+
+                        // Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: CompanyTheme.borderSubtle }
+
+                        // 1-Touch Quick Connect Presets
+                        ColumnLayout {
                             Layout.fillWidth: true
                             spacing: CompanyTheme.spacingSm
-                            IconVector { name: "radio"; size: 18; color: CompanyTheme.primary }
-                            Text {
-                                text: qsTr("TCP TELEMETRY LINK (HOST & PORT)")
-                                color: CompanyTheme.textPrimary
-                                font.pointSize: CompanyTheme.fontH2
-                                font.bold: true
-                                Layout.fillWidth: true
-                            }
-                            StatusBadge {
-                                text: tcpLinkCard._isTcpActive ? qsTr("CONNECTED") : qsTr("STANDBY")
-                                badgeColor: tcpLinkCard._isTcpActive ? CompanyTheme.success : CompanyTheme.textMuted
-                            }
-                        }
-
-                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: CompanyTheme.borderSubtle }
-
-                        GridLayout {
-                            Layout.fillWidth: true
-                            columns: 2
-                            columnSpacing: CompanyTheme.spacingMd
-                            rowSpacing: CompanyTheme.spacingSm
-
-                            // TCP Host IP
-                            ColumnLayout {
-                                spacing: 4
-                                Layout.fillWidth: true
-                                Text { text: qsTr("Target TCP Host IP"); color: CompanyTheme.textSecondary; font.pointSize: CompanyTheme.fontSmall }
-                                Rectangle {
-                                    Layout.fillWidth: true
-                                    implicitHeight: 34
-                                    radius: CompanyTheme.radiusSm
-                                    color: CompanyTheme.bgInput
-                                    border.color: CompanyTheme.borderCard
-                                    border.width: 1
-                                    TextInput {
-                                        id: tcpHostInput
-                                        anchors.fill: parent
-                                        anchors.margins: 8
-                                        verticalAlignment: TextInput.AlignVCenter
-                                        color: CompanyTheme.textPrimary
-                                        font.pointSize: CompanyTheme.fontBody
-                                        font.family: CompanyTheme.fontMono
-                                        selectByMouse: true
-                                        text: tcpLinkCard._tcpConfig ? tcpLinkCard._tcpConfig.host : "192.168.168.11"
-                                        onEditingFinished: {
-                                            if (tcpLinkCard._tcpConfig) {
-                                                tcpLinkCard._tcpConfig.host = text.trim()
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // TCP Port
-                            ColumnLayout {
-                                spacing: 4
-                                Layout.fillWidth: true
-                                Text { text: qsTr("Target TCP Port"); color: CompanyTheme.textSecondary; font.pointSize: CompanyTheme.fontSmall }
-                                Rectangle {
-                                    Layout.fillWidth: true
-                                    implicitHeight: 34
-                                    radius: CompanyTheme.radiusSm
-                                    color: CompanyTheme.bgInput
-                                    border.color: CompanyTheme.borderCard
-                                    border.width: 1
-                                    TextInput {
-                                        id: tcpPortInput
-                                        anchors.fill: parent
-                                        anchors.margins: 8
-                                        verticalAlignment: TextInput.AlignVCenter
-                                        color: CompanyTheme.textPrimary
-                                        font.pointSize: CompanyTheme.fontBody
-                                        font.family: CompanyTheme.fontMono
-                                        selectByMouse: true
-                                        text: tcpLinkCard._tcpConfig ? String(tcpLinkCard._tcpConfig.port) : "20002"
-                                        onEditingFinished: {
-                                            var p = parseInt(text)
-                                            if (p >= 1 && p <= 65535 && tcpLinkCard._tcpConfig) {
-                                                tcpLinkCard._tcpConfig.port = p
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // TCP Action Controls
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: CompanyTheme.spacingMd
-
-                            ColumnLayout {
-                                spacing: 2
-                                Layout.fillWidth: true
-                                Text { text: qsTr("Direct TCP Telemetry Client"); color: CompanyTheme.textPrimary; font.bold: true; font.pointSize: CompanyTheme.fontSmall }
-                                Text { text: qsTr("Connect directly to an onboard or ground station TCP telemetry server (e.g. 192.168.168.11:20002)"); color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny }
-                            }
-
-                            CompanyButton {
-                                id: tcpConnectBtn
-                                text: tcpLinkCard._isTcpActive ? qsTr("DISCONNECT TCP") : qsTr("CONNECT TCP")
-                                isOutline: !tcpLinkCard._isTcpActive
-                                onClicked: {
-                                    var host = tcpHostInput.text.trim()
-                                    var port = parseInt(tcpPortInput.text)
-                                    if (host === "") {
-                                        tcpLinkCard._statusMessage = qsTr("Please enter a valid target host IP address.")
-                                        return
-                                    }
-                                    if (isNaN(port) || port < 1 || port > 65535) {
-                                        tcpLinkCard._statusMessage = qsTr("Please enter a valid TCP port between 1 and 65535.")
-                                        return
-                                    }
-
-                                    var cfg = tcpLinkCard._tcpConfig
-                                    if (!cfg) {
-                                        cfg = QGroundControl.linkManager.createConfiguration(2, "GroundStation_TCP")
-                                        if (cfg) {
-                                            cfg.host = host
-                                            cfg.port = port
-                                            cfg.autoConnect = false
-                                            QGroundControl.linkManager.endCreateConfiguration(cfg)
-                                            tcpLinkCard._tcpConfig = cfg
-                                        }
-                                    } else {
-                                        cfg.host = host
-                                        cfg.port = port
-                                    }
-                                    if (cfg) {
-                                        if (cfg.linkActive) {
-                                            QGroundControl.linkManager.disconnectLinkConfiguration(cfg)
-                                            tcpLinkCard._statusMessage = qsTr("Disconnected.")
-                                        } else {
-                                            tcpLinkCard._statusMessage = qsTr("Connecting to %1:%2...").arg(host).arg(port)
-                                            QGroundControl.linkManager.createConnectedLink(cfg)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Guidance & Inline Status Notice
-                        Rectangle {
-                            Layout.fillWidth: true
-                            implicitHeight: inlineNoticeRow.implicitHeight + 16
-                            radius: CompanyTheme.radiusSm
-                            color: tcpLinkCard._isTcpActive ? Qt.rgba(CompanyTheme.success.r, CompanyTheme.success.g, CompanyTheme.success.b, 0.08) : CompanyTheme.bgCardElevated
-                            border.color: tcpLinkCard._isTcpActive ? Qt.rgba(CompanyTheme.success.r, CompanyTheme.success.g, CompanyTheme.success.b, 0.3) : CompanyTheme.borderSubtle
-                            border.width: 1
 
                             RowLayout {
-                                id: inlineNoticeRow
+                                Layout.fillWidth: true
+                                SubHeading {
+                                    text: qsTr("FAST PRESETS")
+                                    Layout.fillWidth: true
+                                }
+                                // Text {
+                                //     text: qsTr("Click to add & connect standard flight controller endpoints")
+                                //     color: CompanyTheme.textMuted
+                                //     font.pointSize: CompanyTheme.fontTiny
+                                // }
+                            }
+
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: CompanyTheme.spacingSm
+
+                                PresetChip {
+                                    text: qsTr("+ Standard UDP (14550)")
+                                    active: root._presetLinkActive(1, 14550)
+                                    onClicked: {
+                                        var configs = QGroundControl.linkManager.linkConfigurations
+                                        var existing = null
+                                        for (var i = 0; i < configs.count; i++) {
+                                            var c = configs.get(i)
+                                            if (c && c.linkType === LinkConfiguration.TypeUdp && c.localPort === 14550) {
+                                                existing = c
+                                                break
+                                            }
+                                        }
+                                        if (existing) {
+                                            QGroundControl.linkManager.createConnectedLink(existing)
+                                            commLinksCard.statusMessage = qsTr("Connected existing Standard UDP link (14550)")
+                                        } else {
+                                            var cfg = QGroundControl.linkManager.createConfiguration(LinkConfiguration.TypeUdp, "Standard MAVLink (UDP 14550)")
+                                            if (cfg) {
+                                                // autoConnect first: UDPConfiguration::setAutoConnect resets localPort to the auto-connect port
+                                                cfg.autoConnect = true
+                                                cfg.localPort = 14550
+                                                cfg.dynamic = false
+                                                QGroundControl.linkManager.endCreateConfiguration(cfg)
+                                                QGroundControl.linkManager.createConnectedLink(cfg)
+                                                commLinksCard.statusMessage = qsTr("Created & connected Standard UDP link on port 14550")
+                                            }
+                                        }
+                                    }
+                                }
+
+                                PresetChip {
+                                    text: qsTr("+ Telemetry UDP (14551)")
+                                    active: root._presetLinkActive(LinkConfiguration.TypeUdp, 14551)
+                                    onClicked: {
+                                        var configs = QGroundControl.linkManager.linkConfigurations
+                                        var existing = null
+                                        for (var i = 0; i < configs.count; i++) {
+                                            var c = configs.get(i)
+                                            if (c && c.linkType === LinkConfiguration.TypeUdp && c.localPort === 14551) {
+                                                existing = c
+                                                break
+                                            }
+                                        }
+                                        if (existing) {
+                                            QGroundControl.linkManager.createConnectedLink(existing)
+                                            commLinksCard.statusMessage = qsTr("Connected existing Telemetry UDP link (14551)")
+                                        } else {
+                                            var cfg = QGroundControl.linkManager.createConfiguration(LinkConfiguration.TypeUdp, "Telemetry (UDP 14551)")
+                                            if (cfg) {
+                                                cfg.localPort = 14551
+                                                cfg.autoConnect = true
+                                                cfg.dynamic = false
+                                                QGroundControl.linkManager.endCreateConfiguration(cfg)
+                                                QGroundControl.linkManager.createConnectedLink(cfg)
+                                                commLinksCard.statusMessage = qsTr("Created & connected Telemetry UDP link on port 14551")
+                                            }
+                                        }
+                                    }
+                                }
+
+                                PresetChip {
+                                    text: qsTr("+ Local TCP (127.0.0.1:5760)")
+                                    active: root._presetLinkActive(LinkConfiguration.TypeTcp, 5760, "127.0.0.1")
+                                    onClicked: {
+                                        var configs = QGroundControl.linkManager.linkConfigurations
+                                        var existing = null
+                                        for (var i = 0; i < configs.count; i++) {
+                                            var c = configs.get(i)
+                                            if (c && c.linkType === LinkConfiguration.TypeTcp && c.host === "127.0.0.1" && c.port === 5760) {
+                                                existing = c
+                                                break
+                                            }
+                                        }
+                                        if (existing) {
+                                            QGroundControl.linkManager.createConnectedLink(existing)
+                                            commLinksCard.statusMessage = qsTr("Connected existing Local TCP link (127.0.0.1:5760)")
+                                        } else {
+                                            var cfg = QGroundControl.linkManager.createConfiguration(LinkConfiguration.TypeTcp, "Local TCP (5760)")
+                                            if (cfg) {
+                                                cfg.host = "127.0.0.1"
+                                                cfg.port = 5760
+                                                cfg.autoConnect = true
+                                                cfg.dynamic = false
+                                                QGroundControl.linkManager.endCreateConfiguration(cfg)
+                                                QGroundControl.linkManager.createConnectedLink(cfg)
+                                                commLinksCard.statusMessage = qsTr("Created & connected Local TCP link on 127.0.0.1:5760")
+                                            }
+                                        }
+                                    }
+                                }
+
+                                PresetChip {
+                                    text: qsTr("+ Companion TCP (192.168.168.11:5760)")
+                                    active: root._presetLinkActive(LinkConfiguration.TypeTcp, 5760, "192.168.168.11")
+                                    onClicked: {
+                                        var configs = QGroundControl.linkManager.linkConfigurations
+                                        var existing = null
+                                        for (var i = 0; i < configs.count; i++) {
+                                            var c = configs.get(i)
+                                            if (c && c.linkType === LinkConfiguration.TypeTcp && c.host === "192.168.168.11" && (c.port === 5760 || c.port === 5762)) {
+                                                existing = c
+                                                break
+                                            }
+                                        }
+                                        if (existing) {
+                                            QGroundControl.linkManager.createConnectedLink(existing)
+                                            commLinksCard.statusMessage = qsTr("Connected existing TCP link (%1:%2)").arg(existing.host).arg(existing.port)
+                                        } else {
+                                            var cfg = QGroundControl.linkManager.createConfiguration(LinkConfiguration.TypeTcp, "Companion TCP (5760)")
+                                            if (cfg) {
+                                                cfg.host = "192.168.168.11"
+                                                cfg.port = 5760
+                                                cfg.autoConnect = true
+                                                cfg.dynamic = false
+                                                QGroundControl.linkManager.endCreateConfiguration(cfg)
+                                                QGroundControl.linkManager.createConnectedLink(cfg)
+                                                commLinksCard.statusMessage = qsTr("Created & connected TCP link to 192.168.168.11:5760")
+                                            }
+                                        }
+                                    }
+                                }
+
+                                PresetChip {
+                                    text: qsTr("+ Gremsy G1 (UDP 14565)")
+                                    visible: !root._vioUi
+                                    active: root._presetLinkActive(1, 14565)
+                                    onClicked: {
+                                        var configs = QGroundControl.linkManager.linkConfigurations
+                                        var existing = null
+                                        for (var i = 0; i < configs.count; i++) {
+                                            var c = configs.get(i)
+                                            if (c && c.linkType === LinkConfiguration.TypeUdp && c.localPort === 14565) {
+                                                existing = c
+                                                break
+                                            }
+                                        }
+                                        if (existing) {
+                                            QGroundControl.linkManager.createConnectedLink(existing)
+                                            commLinksCard.statusMessage = qsTr("Connected existing Gremsy G1 telemetry link (UDP 14565)")
+                                        } else {
+                                            var cfg = QGroundControl.linkManager.createConfiguration(LinkConfiguration.TypeUdp, "Gremsy VIO G1 (UDP 14565)")
+                                            if (cfg) {
+                                                // autoConnect first: UDPConfiguration::setAutoConnect resets localPort to the auto-connect port
+                                                cfg.autoConnect = true
+                                                cfg.localPort = 14565
+                                                cfg.dynamic = false
+                                                QGroundControl.linkManager.endCreateConfiguration(cfg)
+                                                QGroundControl.linkManager.createConnectedLink(cfg)
+                                                commLinksCard.statusMessage = qsTr("Created & connected Gremsy VIO G1 telemetry on UDP 14565")
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingsButton {
+                                    text: qsTr("CONNECT ALL LINKS")
+                                    onClicked: {
+                                        var configs = QGroundControl.linkManager.linkConfigurations
+                                        var connectedCount = 0
+                                        for (var i = 0; i < configs.count; i++) {
+                                            var c = configs.get(i)
+                                            if (c && !c.linkActive) {
+                                                QGroundControl.linkManager.createConnectedLink(c)
+                                                connectedCount++
+                                            }
+                                        }
+                                        commLinksCard.statusMessage = qsTr("Triggered connection on %1 link(s)").arg(connectedCount)
+                                    }
+                                }
+                            }
+                        }
+
+                        // Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: CompanyTheme.borderSubtle }
+
+                        // Configured Link Configurations List
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: CompanyTheme.spacingSm
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                SubHeading {
+                                    text: qsTr("ACTIVE COMM LINK CONFIGURATIONS")
+                                    Layout.fillWidth: true
+                                }
+                                SettingsButton {
+                                    text: commLinksCard.showAddCustomForm ? qsTr("CLOSE ADD FORM") : qsTr("+ ADD CUSTOM LINK")
+                                    primary: !commLinksCard.showAddCustomForm
+                                    onClicked: commLinksCard.showAddCustomForm = !commLinksCard.showAddCustomForm
+                                }
+                            }
+
+                            // Empty state notice
+                            Rectangle {
+                                Layout.fillWidth: true
+                                implicitHeight: 40
+                                radius: 8
+                                color: SettingsStyle.bgInput
+                                border.color: SettingsStyle.border
+                                border.width: 1
+                                visible: !QGroundControl.linkManager || !QGroundControl.linkManager.linkConfigurations || QGroundControl.linkManager.linkConfigurations.count === 0
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.margins: 10
+                                    spacing: 8
+                                    IconVector { name: "info"; size: 14; color: SettingsStyle.textMuted }
+                                    Text {
+                                        text: qsTr("No communication links configured. Use the fast presets above or add a custom link.")
+                                        color: SettingsStyle.textSecondary
+                                        font.family: SettingsStyle.fontUi
+                                        font.pixelSize: 11
+                                    }
+                                }
+                            }
+
+                            // Link cards list
+                            Repeater {
+                                model: QGroundControl.linkManager ? QGroundControl.linkManager.linkConfigurations : null
+
+                                Rectangle {
+                                    id: linkCardItem
+                                    required property var object
+                                    readonly property var linkObj: object
+
+                                    Layout.fillWidth: true
+                                    implicitHeight: linkRowLayout.implicitHeight + 16
+                                    radius: 8
+                                    color: SettingsStyle.bgInput
+                                    border.color: SettingsStyle.border
+                                    border.width: 1
+                                    readonly property string _autoKey: "linkAuto_" + (linkObj ? linkObj.name : "")
+
+                                    RowLayout {
+                                        id: linkRowLayout
+                                        anchors.fill: parent
+                                        anchors.margins: 8
+                                        spacing: CompanyTheme.spacingMd
+
+                                        // Status Dot
+                                        Rectangle {
+                                            width: 8
+                                            height: 8
+                                            radius: 4
+                                            color: (linkCardItem.linkObj && linkCardItem.linkObj.linkActive) ? SettingsStyle.statusOk : SettingsStyle.statusIdle
+                                        }
+
+                                        // Link Name & Details
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 2
+
+                                            RowLayout {
+                                                spacing: 8
+                                                Text {
+                                                    text: linkCardItem.linkObj ? linkCardItem.linkObj.name : ""
+                                                    color: SettingsStyle.textPrimary
+                                                    font.family: SettingsStyle.fontUi
+                                                    font.pixelSize: 13
+                                                    font.weight: Font.DemiBold
+                                                }
+
+                                                // Type badge
+                                                Rectangle {
+                                                    radius: 4
+                                                    color: "transparent"
+                                                    border.color: SettingsStyle.borderStrong
+                                                    border.width: 1
+                                                    implicitWidth: typeText.implicitWidth + 12
+                                                    implicitHeight: typeText.implicitHeight + 4
+                                                    Text {
+                                                        id: typeText
+                                                        anchors.centerIn: parent
+                                                        text: {
+                                                            if (!linkCardItem.linkObj) return "LINK"
+                                                            if (linkCardItem.linkObj.linkType === LinkConfiguration.TypeUdp) return "UDP"
+                                                            if (linkCardItem.linkObj.linkType === LinkConfiguration.TypeTcp) return "TCP"
+                                                            if (ScreenTools.isSerialAvailable && linkCardItem.linkObj.linkType === LinkConfiguration.TypeSerial) return "SERIAL"
+                                                            return "LINK"
+                                                        }
+                                                        color: SettingsStyle.textSecondary
+                                                        font.pixelSize: 9
+                                                        font.weight: Font.Bold
+                                                        font.family: SettingsStyle.fontUi
+                                                        font.letterSpacing: 0.4
+                                                    }
+                                                }
+
+                                                // Per-link auto-connect, applied on Save
+                                                RowLayout {
+                                                    spacing: 6
+                                                    Text {
+                                                        text: qsTr("AUTOCONNECT")
+                                                        color: SettingsStyle.textMuted
+                                                        font.family: SettingsStyle.fontUi
+                                                        font.pixelSize: 9
+                                                        font.weight: Font.Bold
+                                                        font.letterSpacing: 0.5
+                                                    }
+                                                    SettingsSwitch {
+                                                        checked: commLinksCard.value(linkCardItem._autoKey, linkCardItem.linkObj ? linkCardItem.linkObj.autoConnect : false)
+                                                        onToggled: {
+                                                            var link = linkCardItem.linkObj
+                                                            if (!link) {
+                                                                return
+                                                            }
+                                                            var newValue = !checked
+                                                            commLinksCard.stage(linkCardItem._autoKey, newValue, function() { link.autoConnect = newValue })
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            // Sub-detail text
+                                            Text {
+                                                color: SettingsStyle.textSecondary
+                                                font.pixelSize: 11
+                                                font.family: SettingsStyle.fontMono
+                                                text: {
+                                                    if (!linkCardItem.linkObj) return ""
+                                                    if (linkCardItem.linkObj.linkType === LinkConfiguration.TypeUdp) {
+                                                        return qsTr("Listening Port: %1").arg(linkCardItem.linkObj.localPort)
+                                                    } else if (linkCardItem.linkObj.linkType === LinkConfiguration.TypeTcp) {
+                                                        return qsTr("Host: %1:%2").arg(linkCardItem.linkObj.host).arg(linkCardItem.linkObj.port)
+                                                    } else if (ScreenTools.isSerialAvailable && linkCardItem.linkObj.linkType === LinkConfiguration.TypeSerial) {
+                                                        return qsTr("Port: %1 | Baud: %2").arg(linkCardItem.linkObj.portDisplayName || linkCardItem.linkObj.portName || "Serial").arg(linkCardItem.linkObj.baud)
+                                                    }
+                                                    return qsTr("Active: %1").arg(linkCardItem.linkObj.linkActive ? "Yes" : "No")
+                                                }
+                                            }
+                                        }
+
+                                        // Connect / Disconnect Action
+                                        SettingsButton {
+                                            text: (linkCardItem.linkObj && linkCardItem.linkObj.linkActive) ? qsTr("DISCONNECT") : qsTr("CONNECT")
+                                            primary: !(linkCardItem.linkObj && linkCardItem.linkObj.linkActive)
+                                            onClicked: {
+                                                if (!linkCardItem.linkObj) return
+                                                if (linkCardItem.linkObj.linkActive) {
+                                                    QGroundControl.linkManager.disconnectLinkConfiguration(linkCardItem.linkObj)
+                                                    commLinksCard.statusMessage = qsTr("Disconnected %1").arg(linkCardItem.linkObj.name)
+                                                } else {
+                                                    QGroundControl.linkManager.createConnectedLink(linkCardItem.linkObj)
+                                                    commLinksCard.reportLinkResult(linkCardItem.linkObj)
+                                                }
+                                            }
+                                        }
+
+                                        // Delete Action
+                                        SettingsButton {
+                                            text: qsTr("DELETE")
+                                            danger: true
+                                            visible: linkCardItem.linkObj ? !linkCardItem.linkObj.dynamic : true
+                                            onClicked: {
+                                                if (!linkCardItem.linkObj) return
+                                                var n = linkCardItem.linkObj.name
+                                                var countBefore = QGroundControl.linkManager.linkConfigurations.count
+                                                QGroundControl.linkManager.removeConfiguration(linkCardItem.linkObj)
+                                                commLinksCard.statusMessage = (QGroundControl.linkManager.linkConfigurations.count < countBefore)
+                                                        ? qsTr("Removed configuration: %1").arg(n)
+                                                        : qsTr("Could not remove %1").arg(n)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Inline Custom Link Creator Form
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: customFormCol.implicitHeight + 28
+                            radius: 8
+                            color: SettingsStyle.bgInput
+                            border.color: SettingsStyle.borderStrong
+                            border.width: 1
+                            visible: commLinksCard.showAddCustomForm
+
+                            ColumnLayout {
+                                id: customFormCol
+                                anchors.fill: parent
+                                anchors.margins: 14
+                                spacing: 12
+
+                                SubHeading {
+                                    text: qsTr("CREATE NEW CUSTOM LINK")
+                                }
+
+                                // Mobile & Tablet friendly responsive layout
+                                Flow {
+                                    Layout.fillWidth: true
+                                    spacing: 12
+
+                                    // 1. Link Type Toggle (UDP vs TCP)
+                                    ColumnLayout {
+                                        spacing: 4
+                                        width: 150
+
+                                        Text {
+                                            text: qsTr("Connection Protocol")
+                                            color: SettingsStyle.textSecondary
+                                            font.family: SettingsStyle.fontUi
+                                            font.pixelSize: 11
+                                            font.weight: Font.Medium
+                                        }
+
+                                        RowLayout {
+                                            spacing: 4
+                                            property int selectedType: LinkConfiguration.TypeUdp
+                                            id: typeSelectorGroup
+
+                                            SettingsButton {
+                                                text: "UDP"
+                                                primary: typeSelectorGroup.selectedType === LinkConfiguration.TypeUdp
+                                                onClicked: {
+                                                    typeSelectorGroup.selectedType = LinkConfiguration.TypeUdp
+                                                    if (newLinkNameInput.text === "Custom TCP" || newLinkNameInput.text === "") newLinkNameInput.text = "Custom UDP"
+                                                    if (newLinkPortInput.text === "5760") newLinkPortInput.text = "14550"
+                                                }
+                                            }
+
+                                            SettingsButton {
+                                                text: "TCP"
+                                                primary: typeSelectorGroup.selectedType === LinkConfiguration.TypeTcp
+                                                onClicked: {
+                                                    typeSelectorGroup.selectedType = LinkConfiguration.TypeTcp
+                                                    if (newLinkNameInput.text === "Custom UDP" || newLinkNameInput.text === "") newLinkNameInput.text = "Custom TCP"
+                                                    if (newLinkPortInput.text === "14551" || newLinkPortInput.text === "14550") newLinkPortInput.text = "5760"
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // 2. Link Name
+                                    ColumnLayout {
+                                        spacing: 4
+                                        width: Math.max(180, (commLinksCardCol.width - 40) * 0.28)
+
+                                        Text {
+                                            text: qsTr("Link Display Name")
+                                            color: SettingsStyle.textSecondary
+                                            font.family: SettingsStyle.fontUi
+                                            font.pixelSize: 11
+                                            font.weight: Font.Medium
+                                        }
+
+                                        Rectangle {
+                                            Layout.fillWidth: true
+                                            implicitHeight: 36
+                                            radius: SettingsStyle.radiusControl
+                                            color: SettingsStyle.bgPage
+                                            border.color: SettingsStyle.borderStrong
+                                            border.width: 1
+
+                                            TextInput {
+                                                id: newLinkNameInput
+                                                anchors.fill: parent
+                                                anchors.margins: 8
+                                                verticalAlignment: TextInput.AlignVCenter
+                                                color: SettingsStyle.textPrimary
+                                                font.family: SettingsStyle.fontUi
+                                                font.pixelSize: 13
+                                                text: "Custom UDP"
+                                            }
+                                        }
+                                    }
+
+                                    // 3. Target Host (TCP Only)
+                                    ColumnLayout {
+                                        spacing: 4
+                                        width: Math.max(160, (commLinksCardCol.width - 40) * 0.28)
+                                        visible: typeSelectorGroup.selectedType === LinkConfiguration.TypeTcp
+
+                                        Text {
+                                            text: qsTr("Target Host IP / Domain")
+                                            color: SettingsStyle.textSecondary
+                                            font.family: SettingsStyle.fontUi
+                                            font.pixelSize: 11
+                                            font.weight: Font.Medium
+                                        }
+
+                                        Rectangle {
+                                            Layout.fillWidth: true
+                                            implicitHeight: 36
+                                            radius: SettingsStyle.radiusControl
+                                            color: SettingsStyle.bgPage
+                                            border.color: SettingsStyle.borderStrong
+                                            border.width: 1
+
+                                            TextInput {
+                                                id: newLinkHostInput
+                                                anchors.fill: parent
+                                                anchors.margins: 8
+                                                verticalAlignment: TextInput.AlignVCenter
+                                                color: SettingsStyle.textPrimary
+                                                font.pixelSize: 13
+                                                font.family: SettingsStyle.fontMono
+                                                text: "192.168.168.11"
+                                            }
+                                        }
+                                    }
+
+                                    // 4. Port Input (UDP Listen Port or TCP Target Port)
+                                    ColumnLayout {
+                                        spacing: 4
+                                        width: 130
+
+                                        Text {
+                                            text: typeSelectorGroup.selectedType === LinkConfiguration.TypeUdp ? qsTr("UDP Listen Port") : qsTr("TCP Server Port")
+                                            color: SettingsStyle.textSecondary
+                                            font.family: SettingsStyle.fontUi
+                                            font.pixelSize: 11
+                                            font.weight: Font.Medium
+                                        }
+
+                                        Rectangle {
+                                            Layout.fillWidth: true
+                                            implicitHeight: 36
+                                            radius: SettingsStyle.radiusControl
+                                            color: SettingsStyle.bgPage
+                                            border.color: SettingsStyle.borderStrong
+                                            border.width: 1
+
+                                            TextInput {
+                                                id: newLinkPortInput
+                                                anchors.fill: parent
+                                                anchors.margins: 8
+                                                verticalAlignment: TextInput.AlignVCenter
+                                                color: SettingsStyle.textPrimary
+                                                font.pixelSize: 13
+                                                font.family: SettingsStyle.fontMono
+                                                font.bold: true
+                                                text: typeSelectorGroup.selectedType === LinkConfiguration.TypeUdp ? "14550" : "5760"
+                                            }
+                                        }
+                                    }
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: CompanyTheme.spacingMd
+
+                                    SettingsButton {
+                                        text: qsTr("ADD & CONNECT LINK")
+                                        primary: true
+                                        onClicked: {
+                                            var name = newLinkNameInput.text.trim()
+                                            var type = typeSelectorGroup.selectedType
+                                            var port = parseInt(newLinkPortInput.text)
+                                            var host = newLinkHostInput.text.trim()
+                                            if (name === "") name = (type === LinkConfiguration.TypeUdp) ? "Custom UDP " + port : "Custom TCP " + port
+                                            if (isNaN(port) || port < 1 || port > 65535) {
+                                                commLinksCard.statusMessage = qsTr("Invalid port number: %1").arg(newLinkPortInput.text)
+                                                return
+                                            }
+                                            if (type === LinkConfiguration.TypeTcp && host === "") {
+                                                commLinksCard.statusMessage = qsTr("Target Host IP / Domain is required for TCP")
+                                                return
+                                            }
+
+                                            // Reuse existing link if same protocol + endpoint already exists
+                                            var configs = QGroundControl.linkManager.linkConfigurations
+                                            for (var i = 0; i < configs.count; i++) {
+                                                var existing = configs.get(i)
+                                                if (!existing || existing.linkType !== type) continue
+                                                if (type === LinkConfiguration.TypeUdp && existing.localPort === port) {
+                                                    QGroundControl.linkManager.createConnectedLink(existing)
+                                                    commLinksCard.statusMessage = qsTr("Connected existing UDP link on port %1").arg(port)
+                                                    commLinksCard.showAddCustomForm = false
+                                                    return
+                                                }
+                                                if (type === LinkConfiguration.TypeTcp && existing.host === host && existing.port === port) {
+                                                    QGroundControl.linkManager.createConnectedLink(existing)
+                                                    commLinksCard.statusMessage = qsTr("Connected existing TCP link (%1:%2)").arg(host).arg(port)
+                                                    commLinksCard.showAddCustomForm = false
+                                                    return
+                                                }
+                                            }
+
+                                            var cfg = QGroundControl.linkManager.createConfiguration(type, name)
+                                            if (cfg) {
+                                                if (type === LinkConfiguration.TypeUdp) {
+                                                    cfg.localPort = port
+                                                } else if (type === LinkConfiguration.TypeTcp) {
+                                                    cfg.host = host
+                                                    cfg.port = port
+                                                }
+                                                cfg.autoConnect = true
+                                                cfg.dynamic = false
+                                                QGroundControl.linkManager.endCreateConfiguration(cfg)
+                                                QGroundControl.linkManager.createConnectedLink(cfg)
+                                                commLinksCard.statusMessage = qsTr("Created and connected %1").arg(name)
+                                                commLinksCard.showAddCustomForm = false
+                                            }
+                                        }
+                                    }
+
+                                    SettingsButton {
+                                        text: qsTr("CANCEL")
+                                        onClicked: commLinksCard.showAddCustomForm = false
+                                    }
+                                }
+                            }
+                        }
+
+                        // Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: CompanyTheme.borderSubtle }
+
+                        // Hardware Subsystems & Auto-Connect Controls
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: CompanyTheme.spacingSm
+
+                            SubHeading {
+                                text: qsTr("HARDWARE ADAPTERS & AUTOCONNECT DAEMONS")
+                            }
+
+                            GridLayout {
+                                Layout.fillWidth: true
+                                columns: 2
+                                columnSpacing: 10
+                                rowSpacing: 10
+
+                                // UDP AutoConnect
+                                // RowLayout {
+                                    // Layout.fillWidth: true
+                                    // spacing: CompanyTheme.spacingMd
+                                    // ColumnLayout {
+                                        // Layout.fillWidth: true; spacing: 2
+                                        // Text { text: qsTr("UDP Daemon AutoConnect"); color: CompanyTheme.textPrimary; font.pointSize: CompanyTheme.fontSmall; font.bold: true }
+                                        // Text { text: qsTr("Automatically binds default telemetry sockets upon launch"); color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny }
+                                    // }
+                                    // CompanyButton {
+                                        // text: (root._autoConnectSettings && root._autoConnectSettings.autoConnectUDP.rawValue) ? qsTr("UDP: ON") : qsTr("UDP: OFF")
+                                        // isOutline: !(root._autoConnectSettings && root._autoConnectSettings.autoConnectUDP.rawValue)
+                                        // onClicked: {
+                                            // if (root._autoConnectSettings) {
+                                                // root._autoConnectSettings.autoConnectUDP.rawValue = !root._autoConnectSettings.autoConnectUDP.rawValue
+                                            // }
+                                        // }
+                                    // }
+                                // }
+                                SwitchRow {
+                                    label: qsTr("UDP Daemon AutoConnect")
+                                    checked: commLinksCard.value("autoConnectUDP", root._autoConnectSettings ? root._autoConnectSettings.autoConnectUDP.rawValue : false)
+                                    onToggled: {
+                                        if (root._autoConnectSettings) {
+                                            var newValue = !checked
+                                            commLinksCard.stage("autoConnectUDP", newValue, function() {
+                                                root._autoConnectSettings.autoConnectUDP.rawValue = newValue
+                                            })
+                                        }
+                                    }
+                                }
+
+                                // Android POSIX Serial (/dev/tty*)
+                                SwitchRow {
+                                    label: qsTr("Android POSIX Serial (/dev/tty*)")
+                                    checked: commLinksCard.value("androidUsePosixSerial", (root._appSettings && root._appSettings.androidUsePosixSerial) ? root._appSettings.androidUsePosixSerial.rawValue : false)
+                                    onToggled: {
+                                        if (root._appSettings && root._appSettings.androidUsePosixSerial) {
+                                            var newValue = !checked
+                                            commLinksCard.stage("androidUsePosixSerial", newValue, function() {
+                                                root._appSettings.androidUsePosixSerial.rawValue = newValue
+                                                commLinksCard.statusMessage = qsTr("POSIX Serial set to: %1 (Restart app if needed)").arg(root._appSettings.androidUsePosixSerial.rawValue ? "ON" : "OFF")
+                                            })
+                                        }
+                                    }
+                                }
+
+                                // Pixhawk USB
+                                // RowLayout {
+                                    // Layout.fillWidth: true
+                                    // spacing: CompanyTheme.spacingMd
+                                    // ColumnLayout {
+                                        // Layout.fillWidth: true; spacing: 2
+                                        // Text { text: qsTr("Pixhawk USB Auto-Connect"); color: CompanyTheme.textPrimary; font.pointSize: CompanyTheme.fontSmall; font.bold: true }
+                                        // Text { text: qsTr("Scans for direct USB OTG flight controllers"); color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny }
+                                    // }
+                                    // CompanyButton {
+                                        // text: (root._autoConnectSettings && root._autoConnectSettings.autoConnectPixhawk.rawValue) ? qsTr("USB: ON") : qsTr("USB: OFF")
+                                        // isOutline: !(root._autoConnectSettings && root._autoConnectSettings.autoConnectPixhawk.rawValue)
+                                        // onClicked: {
+                                            // if (root._autoConnectSettings) {
+                                                // root._autoConnectSettings.autoConnectPixhawk.rawValue = !root._autoConnectSettings.autoConnectPixhawk.rawValue
+                                            // }
+                                        // }
+                                    // }
+                                // }
+                                SwitchRow {
+                                    label: qsTr("Pixhawk USB Auto-Connect")
+                                    checked: commLinksCard.value("autoConnectPixhawk", root._autoConnectSettings ? root._autoConnectSettings.autoConnectPixhawk.rawValue : false)
+                                    onToggled: {
+                                        if (root._autoConnectSettings) {
+                                            var newValue = !checked
+                                            commLinksCard.stage("autoConnectPixhawk", newValue, function() {
+                                                root._autoConnectSettings.autoConnectPixhawk.rawValue = newValue
+                                            })
+                                        }
+                                    }
+                                }
+
+                                // SiK Radio
+                                // RowLayout {
+                                    // Layout.fillWidth: true
+                                    // spacing: CompanyTheme.spacingMd
+                                    // ColumnLayout {
+                                        // Layout.fillWidth: true; spacing: 2
+                                        // Text { text: qsTr("SiK Radio Auto-Connect"); color: CompanyTheme.textPrimary; font.pointSize: CompanyTheme.fontSmall; font.bold: true }
+                                        // Text { text: qsTr("Scans for 433MHz/915MHz telemetry transceivers"); color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny }
+                                    // }
+                                    // CompanyButton {
+                                        // text: (root._autoConnectSettings && root._autoConnectSettings.autoConnectSiKRadio.rawValue) ? qsTr("RADIO: ON") : qsTr("RADIO: OFF")
+                                        // isOutline: !(root._autoConnectSettings && root._autoConnectSettings.autoConnectSiKRadio.rawValue)
+                                        // onClicked: {
+                                            // if (root._autoConnectSettings) {
+                                                // root._autoConnectSettings.autoConnectSiKRadio.rawValue = !root._autoConnectSettings.autoConnectSiKRadio.rawValue
+                                            // }
+                                        // }
+                                    // }
+                                // }
+                                SwitchRow {
+                                    label: qsTr("SiK Radio Auto-Connect")
+                                    checked: commLinksCard.value("autoConnectSiKRadio", root._autoConnectSettings ? root._autoConnectSettings.autoConnectSiKRadio.rawValue : false)
+                                    onToggled: {
+                                        if (root._autoConnectSettings) {
+                                            var newValue = !checked
+                                            commLinksCard.stage("autoConnectSiKRadio", newValue, function() {
+                                                root._autoConnectSettings.autoConnectSiKRadio.rawValue = newValue
+                                            })
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Guidance Notice & Status feedback
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: routerNoticeRow.implicitHeight + 16
+                            radius: 6
+                            color: SettingsStyle.bgInput
+                            border.color: SettingsStyle.border
+                            border.width: 1
+                            visible: routerNoticeText.text !== ""
+
+                            RowLayout {
+                                id: routerNoticeRow
                                 anchors.fill: parent
                                 anchors.margins: 8
                                 spacing: 8
 
-                                IconVector {
-                                    name: "info"
-                                    size: 14
-                                    color: tcpLinkCard._isTcpActive ? CompanyTheme.success : (tcpLinkCard._statusMessage.indexOf(qsTr("Please")) !== -1 ? CompanyTheme.warning : CompanyTheme.textMuted)
+                                Rectangle {
+                                    Layout.preferredWidth: 7
+                                    Layout.preferredHeight: 7
+                                    radius: 3.5
+                                    color: root._hasVehicle ? SettingsStyle.statusOk : SettingsStyle.statusIdle
                                 }
 
                                 Text {
+                                    id: routerNoticeText
                                     Layout.fillWidth: true
                                     wrapMode: Text.WordWrap
-                                    font.pointSize: CompanyTheme.fontTiny
-                                    color: tcpLinkCard._isTcpActive ? CompanyTheme.success : (tcpLinkCard._statusMessage.indexOf(qsTr("Please")) !== -1 ? CompanyTheme.warning : CompanyTheme.textSecondary)
+                                    font.family: SettingsStyle.fontMono
+                                    font.pixelSize: 11
+                                    color: SettingsStyle.textSecondary
                                     text: {
-                                        if (tcpLinkCard._isTcpActive) {
-                                            return qsTr("Active TCP connection established with telemetry host %1:%2").arg(tcpHostInput.text.trim()).arg(tcpPortInput.text.trim())
+                                        if (root._hasVehicle) {
+                                            return qsTr("Vehicle telemetry link is active and communicating in real-time.")
                                         }
-                                        if (tcpLinkCard._statusMessage !== "") {
-                                            return tcpLinkCard._statusMessage
+                                        if (commLinksCard.statusMessage !== "") {
+                                            return commLinksCard.statusMessage
                                         }
-                                        return qsTr("Automatic Link Discovery: USB Comms and UDP Broadcast (port 14550) connect automatically upon vehicle detection. Manual TCP client configuration is only required when routing via a companion computer proxy.")
+                                        return qsTr("Connection Guide: Select a quick preset above or click '+ ADD CUSTOM LINK' for UDP (e.g. 14550 / 14551) or TCP (e.g. 192.168.168.11:5760). USB/SiK radios connect automatically when Auto-Connect is ON.")
                                     }
                                 }
                             }
@@ -1408,47 +2183,70 @@ Item {
                 // ------------------------------------------------------------
                 // 2. RGB PAYLOAD VIDEO STREAM
                 // ------------------------------------------------------------
-                Rectangle {
-                    Layout.fillWidth: true
-                    radius: CompanyTheme.radiusMd
-                    color: CompanyTheme.bgCard
-                    border.color: CompanyTheme.borderCard
-                    border.width: 1
-                    implicitHeight: rgbCardCol.implicitHeight + CompanyTheme.spacingLg * 2
+                SettingsSection {
+                    id: rgbVideoSection
+                    title: qsTr("RGB OPTICAL PAYLOAD STREAM")
+                    iconName: "video"
+                    statusText: QGroundControl.videoManager.decoding ? qsTr("DECODING (%1)").arg(CompanyTelemetry.resolutionStr) : qsTr("STANDBY")
+                    statusKind: QGroundControl.videoManager.decoding ? "ok" : "idle"
+                    showActions: true
+                    onHeaderClicked: root._toggleSection(rgbVideoSection)
+                    onResetRequested: {
+                        var vs = root._videoSettings
+                        if (!vs) {
+                            return
+                        }
+                        // Chandipur camera address for the URL; QGC defaults for the rest
+                        var defaultRtsp = "rtsp://192.168.168.119:554/live/ch0"
+                        rgbVideoSection.discard()
+                        rgbVideoSection.setDraft("videoSource", "RTSP Video Stream")
+                        rgbVideoSection.setDraft("rtspUrl", defaultRtsp)
+                        rgbVideoSection.setDraft("udpUrl", vs.udpUrl.defaultValue)
+                        rgbVideoSection.setDraft("streamEnabled", vs.streamEnabled.defaultValue)
+                        rgbVideoSection.stage("rgbDefaults", "", function() {
+                            vs.videoSource.rawValue = "RTSP Video Stream"
+                            vs.rtspUrl.rawValue = defaultRtsp
+                            vs.udpUrl.rawValue = vs.udpUrl.defaultValue
+                            vs.streamEnabled.rawValue = vs.streamEnabled.defaultValue
+                            QGroundControl.videoManager.stopVideo()
+                            if (vs.streamEnabled.rawValue) {
+                                QGroundControl.videoManager.startVideo()
+                            }
+                        })
+                    }
 
                     ColumnLayout {
                         id: rgbCardCol
-                        anchors.fill: parent
-                        anchors.margins: CompanyTheme.spacingLg
-                        spacing: CompanyTheme.spacingMd
+                        Layout.fillWidth: true
+                        spacing: 14
 
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: CompanyTheme.spacingSm
-                            IconVector { name: "video"; size: 18; color: CompanyTheme.primary }
-                            Text {
-                                text: qsTr("RGB OPTICAL PAYLOAD STREAM")
-                                color: CompanyTheme.textPrimary
-                                font.pointSize: CompanyTheme.fontH2
-                                font.bold: true
-                                Layout.fillWidth: true
-                            }
-                            Text {
-                                text: QGroundControl.videoManager.decoding ? qsTr("DECODING (%1)").arg(CompanyTelemetry.resolutionStr) : qsTr("STANDBY")
-                                color: QGroundControl.videoManager.decoding ? CompanyTheme.success : CompanyTheme.warning
-                                font.pointSize: CompanyTheme.fontSmall
-                                font.bold: true
-                            }
-                        }
+                        // RowLayout {
+                            // Layout.fillWidth: true
+                            // spacing: CompanyTheme.spacingSm
+                            // IconVector { name: "video"; size: 18; color: CompanyTheme.primary }
+                            // Text {
+                                // text: qsTr("RGB OPTICAL PAYLOAD STREAM")
+                                // color: CompanyTheme.textPrimary
+                                // font.pointSize: CompanyTheme.fontH2
+                                // font.bold: true
+                                // Layout.fillWidth: true
+                            // }
+                            // Text {
+                                // text: QGroundControl.videoManager.decoding ? qsTr("DECODING (%1)").arg(CompanyTelemetry.resolutionStr) : qsTr("STANDBY")
+                                // color: QGroundControl.videoManager.decoding ? CompanyTheme.success : CompanyTheme.warning
+                                // font.pointSize: CompanyTheme.fontSmall
+                                // font.bold: true
+                            // }
+                        // }
 
-                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: CompanyTheme.borderSubtle }
+                        // Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: CompanyTheme.borderSubtle }
 
                         // Video Stream Source Protocol Selection
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 4
 
-                            Text { text: qsTr("Video Source Protocol"); color: CompanyTheme.textSecondary; font.pointSize: CompanyTheme.fontSmall }
+                            Text { text: qsTr("Video Source Protocol"); color: SettingsStyle.textSecondary; font.family: SettingsStyle.fontUi; font.pixelSize: 11; font.weight: Font.Medium }
 
                             RowLayout {
                                 Layout.fillWidth: true
@@ -1464,26 +2262,27 @@ Item {
                                     ]
                                     delegate: Rectangle {
                                         required property var modelData
-                                        readonly property bool isSelected: root._videoSettings && root._videoSettings.videoSource.rawValue === modelData.val
+                                        readonly property bool isSelected: root._videoSettings && rgbVideoSection.value("videoSource", root._videoSettings.videoSource.rawValue) === modelData.val
                                         Layout.fillWidth: true
                                         height: 32
-                                        radius: CompanyTheme.radiusSm
-                                        color: isSelected ? CompanyTheme.primaryDim : CompanyTheme.bgInput
-                                        border.color: isSelected ? CompanyTheme.primary : CompanyTheme.borderCard
+                                        radius: SettingsStyle.radiusControl
+                                        color: isSelected ? SettingsStyle.bgSelected : SettingsStyle.bgInput
+                                        border.color: isSelected ? Qt.rgba(1, 1, 1, 0.18) : SettingsStyle.border
                                         border.width: 1
 
                                         Text {
                                             anchors.centerIn: parent
                                             text: modelData.label
-                                            color: isSelected ? CompanyTheme.primary : CompanyTheme.textSecondary
-                                            font.bold: isSelected
-                                            font.pointSize: CompanyTheme.fontSmall
+                                            color: isSelected ? SettingsStyle.textPrimary : SettingsStyle.textMuted
+                                            font.family: SettingsStyle.fontUi
+                                            font.weight: Font.DemiBold
+                                            font.pixelSize: 11
                                         }
 
                                         MouseArea {
                                             anchors.fill: parent
                                             cursorShape: Qt.PointingHandCursor
-                                            onClicked: {
+                                            onClicked: rgbVideoSection.stage("videoSource", modelData.val, function() {
                                                 if (root._videoSettings) {
                                                     root._videoSettings.videoSource.rawValue = modelData.val
                                                     if (modelData.val !== "Video Stream Disabled") {
@@ -1494,7 +2293,7 @@ Item {
                                                         QGroundControl.videoManager.stopVideo()
                                                     }
                                                 }
-                                            }
+                                            })
                                         }
                                     }
                                 }
@@ -1511,25 +2310,25 @@ Item {
                             ColumnLayout {
                                 spacing: 4
                                 Layout.fillWidth: true
-                                Text { text: qsTr("RTSP Stream URL"); color: CompanyTheme.textSecondary; font.pointSize: CompanyTheme.fontSmall }
+                                Text { text: qsTr("RTSP Stream URL"); color: SettingsStyle.textSecondary; font.family: SettingsStyle.fontUi; font.pixelSize: 11; font.weight: Font.Medium }
                                 Rectangle {
                                     Layout.fillWidth: true
-                                    implicitHeight: 34
-                                    radius: CompanyTheme.radiusSm
-                                    color: CompanyTheme.bgInput
-                                    border.color: CompanyTheme.borderCard
+                                    implicitHeight: 36
+                                    radius: SettingsStyle.radiusControl
+                                    color: SettingsStyle.bgInput
+                                    border.color: SettingsStyle.borderStrong
                                     border.width: 1
                                     TextInput {
                                         id: rgbRtspUrlInput
                                         anchors.fill: parent
                                         anchors.margins: 8
                                         verticalAlignment: TextInput.AlignVCenter
-                                        color: CompanyTheme.textPrimary
-                                        font.pointSize: CompanyTheme.fontBody
-                                        font.family: CompanyTheme.fontMono
+                                        color: SettingsStyle.textPrimary
+                                        font.pixelSize: 13
+                                        font.family: SettingsStyle.fontMono
                                         selectByMouse: true
-                                        text: root._videoSettings ? root._videoSettings.rtspUrl.rawValue : "rtsp://127.0.0.1:8554/live"
-                                        onEditingFinished: {
+                                        text: rgbVideoSection.value("rtspUrl", root._videoSettings ? root._videoSettings.rtspUrl.rawValue : "rtsp://127.0.0.1:8554/live")
+                                        onTextEdited: rgbVideoSection.stage("rtspUrl", text, function() {
                                             if (root._videoSettings) {
                                                 root._videoSettings.rtspUrl.rawValue = text
                                                 if (root._videoSettings.videoSource.rawValue === "Video Stream Disabled" || root._videoSettings.videoSource.rawValue === "") {
@@ -1538,7 +2337,7 @@ Item {
                                                 QGroundControl.videoManager.stopVideo()
                                                 QGroundControl.videoManager.startVideo()
                                             }
-                                        }
+                                        })
                                     }
                                 }
                             }
@@ -1547,25 +2346,25 @@ Item {
                             ColumnLayout {
                                 spacing: 4
                                 Layout.preferredWidth: 200
-                                Text { text: qsTr("UDP Port (H.264 / H.265)"); color: CompanyTheme.textSecondary; font.pointSize: CompanyTheme.fontSmall }
+                                Text { text: qsTr("UDP Port (H.264 / H.265)"); color: SettingsStyle.textSecondary; font.family: SettingsStyle.fontUi; font.pixelSize: 11; font.weight: Font.Medium }
                                 Rectangle {
                                     Layout.fillWidth: true
-                                    implicitHeight: 34
-                                    radius: CompanyTheme.radiusSm
-                                    color: CompanyTheme.bgInput
-                                    border.color: CompanyTheme.borderCard
+                                    implicitHeight: 36
+                                    radius: SettingsStyle.radiusControl
+                                    color: SettingsStyle.bgInput
+                                    border.color: SettingsStyle.borderStrong
                                     border.width: 1
                                     TextInput {
                                         id: rgbUdpPortInput
                                         anchors.fill: parent
                                         anchors.margins: 8
                                         verticalAlignment: TextInput.AlignVCenter
-                                        color: CompanyTheme.textPrimary
-                                        font.pointSize: CompanyTheme.fontBody
-                                        font.family: CompanyTheme.fontMono
+                                        color: SettingsStyle.textPrimary
+                                        font.pixelSize: 13
+                                        font.family: SettingsStyle.fontMono
                                         selectByMouse: true
-                                        text: root._videoSettings ? root._videoSettings.udpUrl.rawValue : "5600"
-                                        onEditingFinished: {
+                                        text: rgbVideoSection.value("udpUrl", root._videoSettings ? root._videoSettings.udpUrl.rawValue : "5600")
+                                        onTextEdited: rgbVideoSection.stage("udpUrl", text, function() {
                                             if (root._videoSettings) {
                                                 root._videoSettings.udpUrl.rawValue = text
                                                 if (root._videoSettings.videoSource.rawValue === "Video Stream Disabled" || root._videoSettings.videoSource.rawValue === "") {
@@ -1574,42 +2373,49 @@ Item {
                                                 QGroundControl.videoManager.stopVideo()
                                                 QGroundControl.videoManager.startVideo()
                                             }
-                                        }
+                                        })
                                     }
                                 }
                             }
                         }
 
-                        // Quick Presets Row for Field Testing (Skydroid G30 / Ethernet)
+                        // Quick Presets Row for Field Testing (UDP / Ethernet / RTSP)
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 8
 
                             Text {
                                 text: qsTr("Quick Presets:")
-                                color: CompanyTheme.textSecondary
-                                font.pointSize: CompanyTheme.fontTiny
-                                font.bold: true
+                                color: SettingsStyle.textSecondary
+                                font.family: SettingsStyle.fontUi
+                                font.pixelSize: 11
+                                font.weight: Font.Medium
                             }
 
                             Rectangle {
-                                implicitWidth: skyUdpText.implicitWidth + 16
-                                height: 26
-                                radius: CompanyTheme.radiusSm
-                                color: CompanyTheme.bgCardSecondary
-                                border.color: CompanyTheme.borderCard
+                                implicitWidth: skyUdpText.implicitWidth + 22
+                                height: 30
+                                radius: SettingsStyle.radiusControl
+                                color: "transparent"
+                                border.color: SettingsStyle.borderStrong
                                 border.width: 1
                                 Text {
                                     id: skyUdpText
                                     anchors.centerIn: parent
-                                    text: qsTr("Skydroid G30 (UDP 5600)")
-                                    color: CompanyTheme.primary
-                                    font.pointSize: CompanyTheme.fontTiny
+                                    text: qsTr("UDP Stream (Port 5600)")
+                                    color: SettingsStyle.textSecondary
+                                    font.family: SettingsStyle.fontUi
+                                    font.pixelSize: 11
+                                    font.weight: Font.Medium
                                 }
                                 MouseArea {
                                     anchors.fill: parent
                                     cursorShape: Qt.PointingHandCursor
                                     onClicked: {
+                                        rgbVideoSection.setDraft("videoSource", "UDP h.264 Video Stream")
+                                        rgbVideoSection.setDraft("udpUrl", "5600")
+                                        rgbVideoSection.setDraft("streamEnabled", true)
+                                        rgbVideoSection.stage("rgbPreset", "", function() {
                                         if (root._videoSettings) {
                                             root._videoSettings.videoSource.rawValue = "UDP h.264 Video Stream"
                                             root._videoSettings.udpUrl.rawValue = "5600"
@@ -1617,57 +2423,35 @@ Item {
                                             QGroundControl.videoManager.stopVideo()
                                             QGroundControl.videoManager.startVideo()
                                         }
+                                        })
                                     }
                                 }
                             }
 
                             Rectangle {
-                                implicitWidth: skyRtspText.implicitWidth + 16
-                                height: 26
-                                radius: CompanyTheme.radiusSm
-                                color: CompanyTheme.bgCardSecondary
-                                border.color: CompanyTheme.borderCard
-                                border.width: 1
-                                Text {
-                                    id: skyRtspText
-                                    anchors.centerIn: parent
-                                    text: qsTr("Skydroid Air Unit (RTSP 192.168.144.108)")
-                                    color: CompanyTheme.textSecondary
-                                    font.pointSize: CompanyTheme.fontTiny
-                                }
-                                MouseArea {
-                                    anchors.fill: parent
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: {
-                                        if (root._videoSettings) {
-                                            root._videoSettings.videoSource.rawValue = "RTSP Video Stream"
-                                            root._videoSettings.rtspUrl.rawValue = "rtsp://192.168.144.108:554/stream=0"
-                                            root._videoSettings.streamEnabled.rawValue = true
-                                            QGroundControl.videoManager.stopVideo()
-                                            QGroundControl.videoManager.startVideo()
-                                        }
-                                    }
-                                }
-                            }
-
-                            Rectangle {
-                                implicitWidth: ethRtspText.implicitWidth + 16
-                                height: 26
-                                radius: CompanyTheme.radiusSm
-                                color: CompanyTheme.bgCardSecondary
-                                border.color: CompanyTheme.borderCard
+                                implicitWidth: ethRtspText.implicitWidth + 22
+                                height: 30
+                                radius: SettingsStyle.radiusControl
+                                color: "transparent"
+                                border.color: SettingsStyle.borderStrong
                                 border.width: 1
                                 Text {
                                     id: ethRtspText
                                     anchors.centerIn: parent
                                     text: qsTr("Ethernet pMDDL (RTSP 127.0.0.1)")
-                                    color: CompanyTheme.textSecondary
-                                    font.pointSize: CompanyTheme.fontTiny
+                                    color: SettingsStyle.textSecondary
+                                    font.family: SettingsStyle.fontUi
+                                    font.pixelSize: 11
+                                    font.weight: Font.Medium
                                 }
                                 MouseArea {
                                     anchors.fill: parent
                                     cursorShape: Qt.PointingHandCursor
                                     onClicked: {
+                                        rgbVideoSection.setDraft("videoSource", "RTSP Video Stream")
+                                        rgbVideoSection.setDraft("rtspUrl", "rtsp://127.0.0.1:8554/live")
+                                        rgbVideoSection.setDraft("streamEnabled", true)
+                                        rgbVideoSection.stage("rgbPreset", "", function() {
                                         if (root._videoSettings) {
                                             root._videoSettings.videoSource.rawValue = "RTSP Video Stream"
                                             root._videoSettings.rtspUrl.rawValue = "rtsp://127.0.0.1:8554/live"
@@ -1675,6 +2459,48 @@ Item {
                                             QGroundControl.videoManager.stopVideo()
                                             QGroundControl.videoManager.startVideo()
                                         }
+                                        })
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                implicitWidth: gremsyRtspText.implicitWidth + 22
+                                height: 30
+                                radius: SettingsStyle.radiusControl
+                                color: "transparent"
+                                border.color: SettingsStyle.borderStrong
+                                border.width: 1
+                                Text {
+                                    id: gremsyRtspText
+                                    anchors.centerIn: parent
+                                    text: qsTr("Gremsy VIO G1 (RTSP 192.168.144.240)")
+                                    color: SettingsStyle.textSecondary
+                                    font.family: SettingsStyle.fontUi
+                                    font.pixelSize: 11
+                                    font.weight: Font.Medium
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        rgbVideoSection.setDraft("videoSource", "RTSP Video Stream")
+                                        rgbVideoSection.setDraft("rtspUrl", "rtsp://192.168.144.240:8554/payload")
+                                        rgbVideoSection.setDraft("streamEnabled", true)
+                                        rgbVideoSection.stage("rgbPreset", "", function() {
+                                        if (root._videoSettings) {
+                                            root._videoSettings.videoSource.rawValue = "RTSP Video Stream"
+                                            root._videoSettings.rtspUrl.rawValue = "rtsp://192.168.144.240:8554/payload"
+                                            root._videoSettings.streamEnabled.rawValue = true
+                                            QGroundControl.videoManager.stopVideo()
+                                            QGroundControl.videoManager.startVideo()
+                                        }
+                                        if (root._netSettings) {
+                                            root._netSettings.setEoVideoUrl("rtsp://192.168.144.240:8554/payload")
+                                            root._netSettings.setIrVideoUrl("rtsp://192.168.144.240:8554/payload_ir")
+                                            root._netSettings.setThermalVideoUrl("rtsp://192.168.144.240:8554/payload_ir")
+                                        }
+                                        })
                                     }
                                 }
                             }
@@ -1687,25 +2513,34 @@ Item {
                             ColumnLayout {
                                 spacing: 2
                                 Layout.fillWidth: true
-                                Text { text: qsTr("Video Stream Decode Engine"); color: CompanyTheme.textPrimary; font.bold: true; font.pointSize: CompanyTheme.fontSmall }
-                                Text { text: qsTr("Enable GStreamer video pipeline decoding for primary camera viewport"); color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny }
+                                Text { text: qsTr("Video Stream Decode Engine"); color: SettingsStyle.textPrimary; font.family: SettingsStyle.fontUi; font.weight: Font.DemiBold; font.pixelSize: 12 }
+                                // Text { text: qsTr("Enable GStreamer video pipeline decoding for primary camera viewport"); color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny }
                             }
 
-                            CompanyButton {
+                            SettingsButton {
                                 text: qsTr("RESTART VIDEO")
-                                isOutline: true
                                 onClicked: {
                                     QGroundControl.videoManager.stopVideo()
                                     QGroundControl.videoManager.startVideo()
                                 }
                             }
 
-                            CompanyButton {
-                                text: (root._videoSettings && root._videoSettings.streamEnabled.rawValue) ? qsTr("STREAM: ENABLED") : qsTr("STREAM: DISABLED")
-                                isOutline: !(root._videoSettings && root._videoSettings.streamEnabled.rawValue)
-                                onClicked: {
+                            Text {
+                                text: _streamSwitch.checked ? qsTr("STREAM: ENABLED") : qsTr("STREAM: DISABLED")
+                                color: _streamSwitch.checked ? SettingsStyle.textPrimary : SettingsStyle.textSecondary
+                                font.family: SettingsStyle.fontUi
+                                font.pixelSize: 11
+                                font.weight: Font.Bold
+                            }
+
+                            SettingsSwitch {
+                                id: _streamSwitch
+                                checked: rgbVideoSection.value("streamEnabled", root._videoSettings ? root._videoSettings.streamEnabled.rawValue : false)
+                                onToggled: {
+                                    var newValue = !checked
+                                    rgbVideoSection.stage("streamEnabled", newValue, function() {
                                     if (root._videoSettings) {
-                                        root._videoSettings.streamEnabled.rawValue = !root._videoSettings.streamEnabled.rawValue
+                                        root._videoSettings.streamEnabled.rawValue = newValue
                                         if (root._videoSettings.streamEnabled.rawValue) {
                                             if (root._videoSettings.videoSource.rawValue === "Video Stream Disabled" || root._videoSettings.videoSource.rawValue === "") {
                                                 root._videoSettings.videoSource.rawValue = "RTSP Video Stream"
@@ -1715,6 +2550,7 @@ Item {
                                             QGroundControl.videoManager.stopVideo()
                                         }
                                     }
+                                    })
                                 }
                             }
                         }
@@ -1722,42 +2558,377 @@ Item {
                 }
 
                 // ------------------------------------------------------------
-                // 3. THERMAL IR PAYLOAD STREAM
+                // 3a. GREMSY VIO G1 CAMERA (Chandipur build only)
                 // ------------------------------------------------------------
-                Rectangle {
-                    Layout.fillWidth: true
-                    radius: CompanyTheme.radiusMd
-                    color: CompanyTheme.bgCard
-                    border.color: CompanyTheme.borderCard
-                    border.width: 1
-                    implicitHeight: thermalCardCol.implicitHeight + CompanyTheme.spacingLg * 2
+                SettingsSection {
+                    id: vioSection
+                    visible: root._isChandipurBuild
+                    title: qsTr("GREMSY VIO G1 CAMERA")
+                    iconName: "camera"
+                    statusText: !root._vioUi ? qsTr("SIMULATED PAYLOAD") : (root._payload && root._payload.cameraConnected ? qsTr("CAMERA CONNECTED") : qsTr("NO CAMERA HEARTBEAT"))
+                    statusKind: (root._vioUi && root._payload && root._payload.cameraConnected) ? "ok" : (root._vioUi ? "warn" : "idle")
+                    showActions: true
+                    showFooter: root._vioUi && root._gremsyVio !== null
+                    onHeaderClicked: root._toggleSection(vioSection)
+                    onResetRequested: {
+                        // GremsyVioPayloadAdapter defaults: VIO camera, RTSP host, ports 14566 / 14565, EO + IR recording
+                        vioSection.discard()
+                        vioSection.stage("vioAdapter", true, function() { vioAdapterSettings.enabled = true })
+                        var vio = root._gremsyVio
+                        if (vio) {
+                            vioSection.stage("vio_host", "", function() { vio.vioHost = "" })
+                            vioSection.stage("vio_port", "14566", function() { vio.vioPort = 14566 })
+                            vioSection.stage("vio_localPort", "14565", function() { vio.vioLocalPort = 14565 })
+                        }
+                        var payload = root._payload
+                        if (payload && root._vioUi) {
+                            vioSection.stage("recSource", "BOTH", function() { payload.setCameraRecordSource("BOTH") })
+                        }
+                    }
+
+                    footer: [
+                        Text {
+                            text: qsTr("VIDEO:")
+                            color: SettingsStyle.textMuted
+                            font.family: SettingsStyle.fontUi
+                            font.pixelSize: 10
+                            font.weight: Font.Bold
+                            font.letterSpacing: 0.6
+                        },
+                        FooterText {
+                            text: root._gremsyVio ? root._gremsyVio.videoUrl : ""
+                            color: SettingsStyle.textPrimary
+                            elide: Text.ElideMiddle
+                            Layout.fillWidth: true
+                        },
+                        Text {
+                            text: qsTr("CONTROL:")
+                            color: SettingsStyle.textMuted
+                            font.family: SettingsStyle.fontUi
+                            font.pixelSize: 10
+                            font.weight: Font.Bold
+                            font.letterSpacing: 0.6
+                        },
+                        FooterText {
+                            text: root._gremsyVio ? (root._gremsyVio.vioHost + ":" + root._gremsyVio.vioPort) : ""
+                            color: SettingsStyle.textPrimary
+                        }
+                    ]
 
                     ColumnLayout {
-                        id: thermalCardCol
-                        anchors.fill: parent
-                        anchors.margins: CompanyTheme.spacingLg
-                        spacing: CompanyTheme.spacingMd
+                        id: vioCardCol
+                        Layout.fillWidth: true
+                        spacing: 14
 
+                        // RowLayout {
+                            // Layout.fillWidth: true
+                            // spacing: CompanyTheme.spacingSm
+                            // IconVector { name: "video"; size: 18; color: CompanyTheme.primary }
+                            // Text {
+                                // text: qsTr("GREMSY VIO G1 CAMERA")
+                                // color: CompanyTheme.textPrimary
+                                // font.pointSize: CompanyTheme.fontH2
+                                // font.bold: true
+                                // Layout.fillWidth: true
+                            // }
+                            // Text {
+                                // text: !root._vioUi ? qsTr("SIMULATED PAYLOAD") : (root._payload && root._payload.cameraConnected ? qsTr("CAMERA CONNECTED") : qsTr("NO CAMERA HEARTBEAT"))
+                                // color: (root._vioUi && root._payload && root._payload.cameraConnected) ? CompanyTheme.success : CompanyTheme.warning
+                                // font.pointSize: CompanyTheme.fontSmall
+                                // font.bold: true
+                            // }
+                        // }
+
+                        // Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: CompanyTheme.borderSubtle }
+
+                        // Payload adapter choice (applied on next start)
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: CompanyTheme.spacingSm
-                            IconVector { name: "satellite"; size: 18; color: CompanyTheme.warning }
                             Text {
-                                text: qsTr("THERMAL IR PAYLOAD STREAM")
-                                color: CompanyTheme.textPrimary
-                                font.pointSize: CompanyTheme.fontH2
-                                font.bold: true
+                                text: qsTr("Payload source")
+                                color: SettingsStyle.textSecondary
+                                font.family: SettingsStyle.fontUi
+                                font.pixelSize: 11
+                                font.weight: Font.Medium
                                 Layout.fillWidth: true
                             }
-                            Text {
-                                text: QGroundControl.videoManager.hasThermal ? qsTr("THERMAL ACTIVE") : qsTr("THERMAL STANDBY")
-                                color: QGroundControl.videoManager.hasThermal ? CompanyTheme.success : CompanyTheme.warning
-                                font.pointSize: CompanyTheme.fontSmall
-                                font.bold: true
+                            Repeater {
+                                model: [
+                                    { value: true,  label: qsTr("VIO G1 CAMERA") },
+                                    { value: false, label: qsTr("SIMULATED") }
+                                ]
+                                delegate: Rectangle {
+                                    id: adapterBtn
+                                    required property var modelData
+                                    readonly property bool isSelected: vioSection.value("vioAdapter", vioAdapterSettings.enabled) === adapterBtn.modelData.value
+                                    implicitWidth: adapterBtnText.implicitWidth + 24
+                                    height: 30
+                                    radius: SettingsStyle.radiusControl
+                                    color: adapterBtn.isSelected ? SettingsStyle.bgSelected : SettingsStyle.bgInput
+                                    border.color: adapterBtn.isSelected ? Qt.rgba(1, 1, 1, 0.18) : SettingsStyle.border
+                                    border.width: 1
+                                    Text {
+                                        id: adapterBtnText
+                                        anchors.centerIn: parent
+                                        text: adapterBtn.modelData.label
+                                        color: adapterBtn.isSelected ? SettingsStyle.textPrimary : SettingsStyle.textMuted
+                                        font.family: SettingsStyle.fontUi
+                                        font.pixelSize: 11
+                                        font.weight: Font.DemiBold
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: vioSection.stage("vioAdapter", adapterBtn.modelData.value, function() { vioAdapterSettings.enabled = adapterBtn.modelData.value })
+                                    }
+                                }
                             }
                         }
 
-                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: CompanyTheme.borderSubtle }
+                        Notice {
+                            visible: vioAdapterSettings.enabled !== root._vioUi
+                            text: qsTr("Restart IZI GCS to apply the payload source change.")
+                            kind: "warn"
+                        }
+
+                        GridLayout {
+                            visible: root._vioUi && root._gremsyVio !== null
+                            Layout.fillWidth: true
+                            columns: root._isNarrow ? 1 : 3
+                            columnSpacing: 12
+                            rowSpacing: 10
+
+                            Repeater {
+                                model: [
+                                    { key: "host",      label: qsTr("Camera IP override (blank = RTSP URL host)") },
+                                    { key: "port",      label: qsTr("Camera MAVLink port (UDP)") },
+                                    { key: "localPort", label: qsTr("GCS local port (UDP)") }
+                                ]
+                                delegate: ColumnLayout {
+                                    id: vioField
+                                    required property var modelData
+                                    spacing: 4
+                                    Layout.fillWidth: true
+                                    Text { text: vioField.modelData.label; color: SettingsStyle.textSecondary; font.family: SettingsStyle.fontUi; font.pixelSize: 11; font.weight: Font.Medium }
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        implicitHeight: 36
+                                        radius: SettingsStyle.radiusControl
+                                        color: SettingsStyle.bgInput
+                                        border.color: SettingsStyle.borderStrong
+                                        border.width: 1
+                                        TextInput {
+                                            id: vioInput
+                                            anchors.fill: parent
+                                            anchors.margins: 8
+                                            anchors.leftMargin: 11
+                                            verticalAlignment: TextInput.AlignVCenter
+                                            color: SettingsStyle.textPrimary
+                                            font.pixelSize: 13
+                                            font.family: SettingsStyle.fontMono
+                                            selectByMouse: true
+                                            clip: true
+                                            readonly property string _draftKey: "vio_" + vioField.modelData.key
+                                            text: vioSection.value(vioInput._draftKey, vioInput.storedValue())
+
+                                            function storedValue() {
+                                                if (!root._gremsyVio) return ""
+                                                if (vioField.modelData.key === "host") return root._gremsyVio.vioHostOverride
+                                                if (vioField.modelData.key === "port") return String(root._gremsyVio.vioPort)
+                                                return String(root._gremsyVio.vioLocalPort)
+                                            }
+
+                                            onTextEdited: vioSection.stage(vioInput._draftKey, text, function() {
+                                                if (!root._gremsyVio) return
+                                                if (vioField.modelData.key === "host") {
+                                                    root._gremsyVio.vioHost = text.trim()
+                                                } else if (vioField.modelData.key === "port") {
+                                                    root._gremsyVio.vioPort = parseInt(text)
+                                                } else {
+                                                    root._gremsyVio.vioLocalPort = parseInt(text)
+                                                }
+                                                // Typing breaks the text binding; show what was actually stored (e.g. URL -> IP)
+                                                if (vioField.modelData.key !== "host" || root._gremsyVio.vioHostError === "") {
+                                                    text = vioInput.storedValue()
+                                                }
+                                            })
+
+                                            Connections {
+                                                target: root._gremsyVio
+                                                function onLinkSettingsChanged() {
+                                                    if (!vioInput.activeFocus && !vioSection.hasDraft(vioInput._draftKey)) {
+                                                        vioInput.text = vioInput.storedValue()
+                                                    }
+                                                }
+                                            }
+
+                                            // Saving writes `text` directly, so re-read the shown value after Save / Cancel / Reset
+                                            Connections {
+                                                target: vioSection
+                                                function onRevisionChanged() {
+                                                    vioInput.text = vioSection.value(vioInput._draftKey, vioInput.storedValue())
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            visible: root._vioUi && root._gremsyVio !== null
+                                     && (root._gremsyVio.vioHostOverride !== "" || root._gremsyVio.vioHostError !== "")
+                            Layout.fillWidth: true
+                            spacing: CompanyTheme.spacingMd
+
+                            Text {
+                                Layout.fillWidth: true
+                                visible: root._gremsyVio !== null && root._gremsyVio.vioHostError !== ""
+                                text: root._gremsyVio ? root._gremsyVio.vioHostError : ""
+                                color: SettingsStyle.statusError
+                                font.family: SettingsStyle.fontUi
+                                font.pixelSize: 11
+                                font.weight: Font.DemiBold
+                                wrapMode: Text.WordWrap
+                            }
+                            Item {
+                                Layout.fillWidth: true
+                                visible: root._gremsyVio === null || root._gremsyVio.vioHostError === ""
+                            }
+                            SettingsButton {
+                                text: qsTr("USE RTSP HOST")
+                                onClicked: vioSection.stage("vio_host", "", function() { root._gremsyVio.vioHost = "" })
+                            }
+                        }
+
+                        // Text {
+                            // visible: root._vioUi && root._gremsyVio !== null
+                            // Layout.fillWidth: true
+                            // text: root._gremsyVio
+                                  // ? qsTr("Video: %1   |   Camera control: %2:%3").arg(root._gremsyVio.videoUrl).arg(root._gremsyVio.vioHost).arg(root._gremsyVio.vioPort)
+                                  // : ""
+                            // color: CompanyTheme.textSecondary
+                            // font.pointSize: CompanyTheme.fontSmall
+                            // font.family: CompanyTheme.fontMono
+                            // elide: Text.ElideRight
+                        // }
+
+                        // Which sensor the camera writes to its SD card
+                        RowLayout {
+                            visible: root._vioUi
+                            Layout.fillWidth: true
+                            spacing: CompanyTheme.spacingSm
+                            Text {
+                                text: qsTr("Camera SD recording source")
+                                color: SettingsStyle.textSecondary
+                                font.family: SettingsStyle.fontUi
+                                font.pixelSize: 11
+                                font.weight: Font.Medium
+                                Layout.fillWidth: true
+                            }
+                            Repeater {
+                                model: [
+                                    { id: "BOTH", label: qsTr("EO + IR") },
+                                    { id: "EO",   label: qsTr("EO") },
+                                    { id: "IR",   label: qsTr("IR") },
+                                    { id: "OSD",  label: qsTr("OSD") }
+                                ]
+                                delegate: Rectangle {
+                                    id: recSrcBtn
+                                    required property var modelData
+                                    readonly property bool isSelected: root._payload !== null && vioSection.value("recSource", root._payload.cameraRecordSource) === recSrcBtn.modelData.id
+                                    implicitWidth: recSrcText.implicitWidth + 24
+                                    height: 30
+                                    radius: SettingsStyle.radiusControl
+                                    color: recSrcBtn.isSelected ? SettingsStyle.bgSelected : SettingsStyle.bgInput
+                                    border.color: recSrcBtn.isSelected ? Qt.rgba(1, 1, 1, 0.18) : SettingsStyle.border
+                                    border.width: 1
+                                    Text {
+                                        id: recSrcText
+                                        anchors.centerIn: parent
+                                        text: recSrcBtn.modelData.label
+                                        color: recSrcBtn.isSelected ? SettingsStyle.textPrimary : SettingsStyle.textMuted
+                                        font.family: SettingsStyle.fontUi
+                                        font.pixelSize: 11
+                                        font.weight: Font.DemiBold
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: vioSection.stage("recSource", recSrcBtn.modelData.id, function() {
+                                            if (root._payload) {
+                                                root._payload.setCameraRecordSource(recSrcBtn.modelData.id)
+                                            }
+                                        })
+                                    }
+                                }
+                            }
+                        }
+
+                        Notice {
+                            visible: root._vioUi
+                            text: qsTr("Do not also add the \"Gremsy G1 (UDP 14565)\" comm link: this camera link already uses the local port.")
+                        }
+
+                        Notice {
+                            visible: root._vioUi && root._gremsyVio !== null && root._gremsyVio.lastError !== ""
+                            text: qsTr("Last camera error: ") + (root._gremsyVio ? root._gremsyVio.lastError : "")
+                            kind: "error"
+                        }
+                    }
+                }
+
+                // ------------------------------------------------------------
+                // 3. THERMAL IR PAYLOAD STREAM
+                // ------------------------------------------------------------
+                SettingsSection {
+                    id: thermalSection
+                    visible: !root._vioUi
+                    title: qsTr("THERMAL IR PAYLOAD STREAM")
+                    iconName: "satellite"
+                    statusText: QGroundControl.videoManager.hasThermal ? qsTr("THERMAL ACTIVE") : qsTr("THERMAL STANDBY")
+                    statusKind: QGroundControl.videoManager.hasThermal ? "ok" : "idle"
+                    showActions: true
+                    onHeaderClicked: root._toggleSection(thermalSection)
+                    onResetRequested: {
+                        var ns = root._netSettings
+                        if (!ns) {
+                            return
+                        }
+                        // Chandipur camera channels (EO ch0 / IR ch1); thermal endpoint as the page's own default
+                        thermalSection.discard()
+                        thermalSection.stage("eoUrl", "rtsp://192.168.168.119:554/live/ch0", function() { ns.setEoVideoUrl("rtsp://192.168.168.119:554/live/ch0") })
+                        thermalSection.stage("irUrl", "rtsp://192.168.168.119:554/live/ch1", function() { ns.setIrVideoUrl("rtsp://192.168.168.119:554/live/ch1") })
+                        thermalSection.stage("thermalUrl", "rtsp://192.168.168.119:8554/thermal", function() { ns.setThermalVideoUrl("rtsp://192.168.168.119:8554/thermal") })
+                        thermalSection.stage("thermalPort", "8554", function() { ns.setThermalVideoPort(8554) })
+                    }
+
+                    ColumnLayout {
+                        id: thermalCardCol
+                        Layout.fillWidth: true
+                        spacing: 14
+
+                        // RowLayout {
+                            // Layout.fillWidth: true
+                            // spacing: CompanyTheme.spacingSm
+                            // IconVector { name: "satellite"; size: 18; color: CompanyTheme.warning }
+                            // Text {
+                                // text: qsTr("THERMAL IR PAYLOAD STREAM")
+                                // color: CompanyTheme.textPrimary
+                                // font.pointSize: CompanyTheme.fontH2
+                                // font.bold: true
+                                // Layout.fillWidth: true
+                            // }
+                            // Text {
+                                // text: QGroundControl.videoManager.hasThermal ? qsTr("THERMAL ACTIVE") : qsTr("THERMAL STANDBY")
+                                // color: QGroundControl.videoManager.hasThermal ? CompanyTheme.success : CompanyTheme.warning
+                                // font.pointSize: CompanyTheme.fontSmall
+                                // font.bold: true
+                            // }
+                        // }
+
+                        // Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: CompanyTheme.borderSubtle }
 
                         GridLayout {
                             Layout.fillWidth: true
@@ -1769,29 +2940,29 @@ Item {
                             ColumnLayout {
                                 spacing: 4
                                 Layout.fillWidth: true
-                                Text { text: qsTr("Normal / EO Camera URL (RTSP)"); color: CompanyTheme.textSecondary; font.pointSize: CompanyTheme.fontSmall }
+                                Text { text: qsTr("Normal / EO Camera URL (RTSP)"); color: SettingsStyle.textSecondary; font.family: SettingsStyle.fontUi; font.pixelSize: 11; font.weight: Font.Medium }
                                 Rectangle {
                                     Layout.fillWidth: true
-                                    implicitHeight: 34
-                                    radius: CompanyTheme.radiusSm
-                                    color: CompanyTheme.bgInput
-                                    border.color: CompanyTheme.borderCard
+                                    implicitHeight: 36
+                                    radius: SettingsStyle.radiusControl
+                                    color: SettingsStyle.bgInput
+                                    border.color: SettingsStyle.borderStrong
                                     border.width: 1
                                     TextInput {
                                         id: eoUrlInput
                                         anchors.fill: parent
                                         anchors.margins: 8
                                         verticalAlignment: TextInput.AlignVCenter
-                                        color: CompanyTheme.textPrimary
-                                        font.pointSize: CompanyTheme.fontBody
-                                        font.family: CompanyTheme.fontMono
+                                        color: SettingsStyle.textPrimary
+                                        font.pixelSize: 13
+                                        font.family: SettingsStyle.fontMono
                                         selectByMouse: true
-                                        text: root._netSettings ? root._netSettings.eoVideoUrl : "rtsp://192.168.168.119:554/live/ch0"
-                                        onEditingFinished: {
+                                        text: thermalSection.value("eoUrl", root._netSettings ? root._netSettings.eoVideoUrl : "rtsp://192.168.168.119:554/live/ch0")
+                                        onTextEdited: thermalSection.stage("eoUrl", text, function() {
                                             if (root._netSettings) {
                                                 root._netSettings.setEoVideoUrl(text)
                                             }
-                                        }
+                                        })
                                     }
                                 }
                             }
@@ -1800,29 +2971,29 @@ Item {
                             ColumnLayout {
                                 spacing: 4
                                 Layout.fillWidth: true
-                                Text { text: qsTr("IR Camera URL (Night Vision RTSP)"); color: CompanyTheme.textSecondary; font.pointSize: CompanyTheme.fontSmall }
+                                Text { text: qsTr("IR Camera URL (Night Vision RTSP)"); color: SettingsStyle.textSecondary; font.family: SettingsStyle.fontUi; font.pixelSize: 11; font.weight: Font.Medium }
                                 Rectangle {
                                     Layout.fillWidth: true
-                                    implicitHeight: 34
-                                    radius: CompanyTheme.radiusSm
-                                    color: CompanyTheme.bgInput
-                                    border.color: CompanyTheme.borderCard
+                                    implicitHeight: 36
+                                    radius: SettingsStyle.radiusControl
+                                    color: SettingsStyle.bgInput
+                                    border.color: SettingsStyle.borderStrong
                                     border.width: 1
                                     TextInput {
                                         id: irUrlInput
                                         anchors.fill: parent
                                         anchors.margins: 8
                                         verticalAlignment: TextInput.AlignVCenter
-                                        color: CompanyTheme.textPrimary
-                                        font.pointSize: CompanyTheme.fontBody
-                                        font.family: CompanyTheme.fontMono
+                                        color: SettingsStyle.textPrimary
+                                        font.pixelSize: 13
+                                        font.family: SettingsStyle.fontMono
                                         selectByMouse: true
-                                        text: root._netSettings ? root._netSettings.irVideoUrl : "rtsp://192.168.168.119:554/live/ch1"
-                                        onEditingFinished: {
+                                        text: thermalSection.value("irUrl", root._netSettings ? root._netSettings.irVideoUrl : "rtsp://192.168.168.119:554/live/ch1")
+                                        onTextEdited: thermalSection.stage("irUrl", text, function() {
                                             if (root._netSettings) {
                                                 root._netSettings.setIrVideoUrl(text)
                                             }
-                                        }
+                                        })
                                     }
                                 }
                             }
@@ -1831,29 +3002,29 @@ Item {
                             ColumnLayout {
                                 spacing: 4
                                 Layout.fillWidth: true
-                                Text { text: qsTr("Thermal Stream Endpoint URL (RTSP / UDP)"); color: CompanyTheme.textSecondary; font.pointSize: CompanyTheme.fontSmall }
+                                Text { text: qsTr("Thermal Stream Endpoint URL (RTSP / UDP)"); color: SettingsStyle.textSecondary; font.family: SettingsStyle.fontUi; font.pixelSize: 11; font.weight: Font.Medium }
                                 Rectangle {
                                     Layout.fillWidth: true
-                                    implicitHeight: 34
-                                    radius: CompanyTheme.radiusSm
-                                    color: CompanyTheme.bgInput
-                                    border.color: CompanyTheme.borderCard
+                                    implicitHeight: 36
+                                    radius: SettingsStyle.radiusControl
+                                    color: SettingsStyle.bgInput
+                                    border.color: SettingsStyle.borderStrong
                                     border.width: 1
                                     TextInput {
                                         id: thermalUrlInput
                                         anchors.fill: parent
                                         anchors.margins: 8
                                         verticalAlignment: TextInput.AlignVCenter
-                                        color: CompanyTheme.textPrimary
-                                        font.pointSize: CompanyTheme.fontBody
-                                        font.family: CompanyTheme.fontMono
+                                        color: SettingsStyle.textPrimary
+                                        font.pixelSize: 13
+                                        font.family: SettingsStyle.fontMono
                                         selectByMouse: true
-                                        text: root._netSettings ? root._netSettings.thermalVideoUrl : "rtsp://192.168.168.119:8554/thermal"
-                                        onEditingFinished: {
+                                        text: thermalSection.value("thermalUrl", root._netSettings ? root._netSettings.thermalVideoUrl : "rtsp://192.168.168.119:8554/thermal")
+                                        onTextEdited: thermalSection.stage("thermalUrl", text, function() {
                                             if (root._netSettings) {
                                                 root._netSettings.setThermalVideoUrl(text)
                                             }
-                                        }
+                                        })
                                     }
                                 }
                             }
@@ -1862,30 +3033,30 @@ Item {
                             ColumnLayout {
                                 spacing: 4
                                 Layout.preferredWidth: 200
-                                Text { text: qsTr("Thermal Stream Port"); color: CompanyTheme.textSecondary; font.pointSize: CompanyTheme.fontSmall }
+                                Text { text: qsTr("Thermal Stream Port"); color: SettingsStyle.textSecondary; font.family: SettingsStyle.fontUi; font.pixelSize: 11; font.weight: Font.Medium }
                                 Rectangle {
                                     Layout.fillWidth: true
-                                    implicitHeight: 34
-                                    radius: CompanyTheme.radiusSm
-                                    color: CompanyTheme.bgInput
-                                    border.color: CompanyTheme.borderCard
+                                    implicitHeight: 36
+                                    radius: SettingsStyle.radiusControl
+                                    color: SettingsStyle.bgInput
+                                    border.color: SettingsStyle.borderStrong
                                     border.width: 1
                                     TextInput {
                                         id: thermalPortInput
                                         anchors.fill: parent
                                         anchors.margins: 8
                                         verticalAlignment: TextInput.AlignVCenter
-                                        color: CompanyTheme.textPrimary
-                                        font.pointSize: CompanyTheme.fontBody
-                                        font.family: CompanyTheme.fontMono
+                                        color: SettingsStyle.textPrimary
+                                        font.pixelSize: 13
+                                        font.family: SettingsStyle.fontMono
                                         selectByMouse: true
-                                        text: root._netSettings ? root._netSettings.thermalVideoPort.toString() : "8554"
-                                        onEditingFinished: {
+                                        text: thermalSection.value("thermalPort", root._netSettings ? root._netSettings.thermalVideoPort.toString() : "8554")
+                                        onTextEdited: thermalSection.stage("thermalPort", text, function() {
                                             var p = parseInt(text)
                                             if (p >= 1 && p <= 65535 && root._netSettings) {
                                                 root._netSettings.setThermalVideoPort(p)
                                             }
-                                        }
+                                        })
                                     }
                                 }
                             }
@@ -1896,70 +3067,95 @@ Item {
                 // ------------------------------------------------------------
                 // 4. UDP TELEMETRY OUTPUT (CHANDIPUR FORWARDING)
                 // ------------------------------------------------------------
-                Rectangle {
-                    Layout.fillWidth: true
-                    radius: CompanyTheme.radiusMd
-                    color: CompanyTheme.bgCard
-                    border.color: CompanyTheme.borderCard
-                    border.width: 1
-                    implicitHeight: fwdCardCol.implicitHeight + CompanyTheme.spacingLg * 2
+                SettingsSection {
+                    id: udpSection
+                    title: qsTr("UDP TELEMETRY BROADCAST")
+                    iconName: "flight"
+                    statusText: (root._netSettings && root._netSettings.udpTelemetryEnabled) ? qsTr("BROADCASTING") : qsTr("MUTED")
+                    statusKind: (root._netSettings && root._netSettings.udpTelemetryEnabled) ? "ok" : "idle"
+                    showActions: true
+                    canSave: !root._netSettings || root._netSettings.isValidIPv4(destIpInput.text)
+                    onHeaderClicked: root._toggleSection(udpSection)
+                    onResetRequested: {
+                        // CompanyNetworkSettings defaults
+                        var ns = root._netSettings
+                        if (!ns) {
+                            return
+                        }
+                        udpSection.discard()
+                        udpSection.stage("udpEnabled", false, function() { ns.setUdpTelemetryEnabled(false) })
+                        udpSection.stage("udpDestIp", "127.0.0.1", function() { ns.setUdpTelemetryDestIP("127.0.0.1") })
+                        udpSection.stage("udpDestPort", "14445", function() { ns.setUdpTelemetryDestPort(14445) })
+                        udpSection.stage("udpRate", 5, function() { ns.setUdpTelemetryRateHz(5) })
+                    }
 
                     ColumnLayout {
                         id: fwdCardCol
-                        anchors.fill: parent
-                        anchors.margins: CompanyTheme.spacingLg
-                        spacing: CompanyTheme.spacingMd
+                        Layout.fillWidth: true
+                        spacing: 14
 
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: CompanyTheme.spacingSm
-                            IconVector { name: "flight"; size: 18; color: CompanyTheme.info }
-                            Text {
-                                text: qsTr("UDP TELEMETRY BROADCAST (CHANDIPUR EVALUATION)")
-                                color: CompanyTheme.textPrimary
-                                font.pointSize: CompanyTheme.fontH2
-                                font.bold: true
-                                Layout.fillWidth: true
-                            }
-                            Rectangle {
-                                implicitWidth: 100
-                                implicitHeight: 24
-                                radius: CompanyTheme.radiusSm
-                                color: (root._netSettings && root._netSettings.udpTelemetryEnabled) ? CompanyTheme.successDim : CompanyTheme.bgCardSecondary
-                                border.color: (root._netSettings && root._netSettings.udpTelemetryEnabled) ? CompanyTheme.success : CompanyTheme.borderCard
-                                border.width: 1
-                                Text {
-                                    anchors.centerIn: parent
-                                    text: (root._netSettings && root._netSettings.udpTelemetryEnabled) ? qsTr("BROADCASTING") : qsTr("MUTED")
-                                    color: (root._netSettings && root._netSettings.udpTelemetryEnabled) ? CompanyTheme.success : CompanyTheme.textMuted
-                                    font.pointSize: CompanyTheme.fontTiny
-                                    font.bold: true
-                                }
-                            }
-                        }
+                        // RowLayout {
+                            // Layout.fillWidth: true
+                            // spacing: CompanyTheme.spacingSm
+                            // IconVector { name: "flight"; size: 18; color: CompanyTheme.info }
+                            // Text {
+                                // text: qsTr("UDP TELEMETRY BROADCAST (CHANDIPUR EVALUATION)")
+                                // color: CompanyTheme.textPrimary
+                                // font.pointSize: CompanyTheme.fontH2
+                                // font.bold: true
+                                // Layout.fillWidth: true
+                            // }
+                            // Rectangle {
+                                // implicitWidth: 100
+                                // implicitHeight: 24
+                                // radius: CompanyTheme.radiusSm
+                                // color: (root._netSettings && root._netSettings.udpTelemetryEnabled) ? CompanyTheme.successDim : CompanyTheme.bgCardSecondary
+                                // border.color: (root._netSettings && root._netSettings.udpTelemetryEnabled) ? CompanyTheme.success : CompanyTheme.borderCard
+                                // border.width: 1
+                                // Text {
+                                    // anchors.centerIn: parent
+                                    // text: (root._netSettings && root._netSettings.udpTelemetryEnabled) ? qsTr("BROADCASTING") : qsTr("MUTED")
+                                    // color: (root._netSettings && root._netSettings.udpTelemetryEnabled) ? CompanyTheme.success : CompanyTheme.textMuted
+                                    // font.pointSize: CompanyTheme.fontTiny
+                                    // font.bold: true
+                                // }
+                            // }
+                        // }
 
-                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: CompanyTheme.borderSubtle }
+                        // Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: CompanyTheme.borderSubtle }
 
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: CompanyTheme.spacingMd
 
-                            ColumnLayout {
-                                spacing: 2
-                                Layout.fillWidth: true
-                                Text { text: qsTr("Forward MAVLink / CSV Telemetry Stream"); color: CompanyTheme.textPrimary; font.bold: true; font.pointSize: CompanyTheme.fontSmall }
-                                Text { text: qsTr("Transmit real-time telemetry stream packets to external radar or range monitoring software"); color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny }
-                            }
-
-                            CompanyButton {
-                                text: (root._netSettings && root._netSettings.udpTelemetryEnabled) ? qsTr("FORWARDING: ON") : qsTr("FORWARDING: OFF")
-                                isOutline: !(root._netSettings && root._netSettings.udpTelemetryEnabled)
-                                onClicked: {
+                            SwitchRow {
+                                label: qsTr("Forward MAVLink / CSV Telemetry Stream")
+                                checked: udpSection.value("udpEnabled", root._netSettings ? root._netSettings.udpTelemetryEnabled : false)
+                                onToggled: {
+                                    var newValue = !checked
+                                    udpSection.stage("udpEnabled", newValue, function() {
                                     if (root._netSettings) {
-                                        root._netSettings.setUdpTelemetryEnabled(!root._netSettings.udpTelemetryEnabled)
+                                        root._netSettings.setUdpTelemetryEnabled(newValue)
                                     }
+                                    })
                                 }
                             }
+                            // ColumnLayout {
+                                // spacing: 2
+                                // Layout.fillWidth: true
+                                // Text { text: qsTr("Forward MAVLink / CSV Telemetry Stream"); color: CompanyTheme.textPrimary; font.bold: true; font.pointSize: CompanyTheme.fontSmall }
+                                // Text { text: qsTr("Transmit real-time telemetry stream packets to external radar or range monitoring software"); color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny }
+                            // }
+
+                            // CompanyButton {
+                                // text: (root._netSettings && root._netSettings.udpTelemetryEnabled) ? qsTr("FORWARDING: ON") : qsTr("FORWARDING: OFF")
+                                // isOutline: !(root._netSettings && root._netSettings.udpTelemetryEnabled)
+                                // onClicked: {
+                                    // if (root._netSettings) {
+                                        // root._netSettings.setUdpTelemetryEnabled(!root._netSettings.udpTelemetryEnabled)
+                                    // }
+                                // }
+                            // }
                         }
 
                         GridLayout {
@@ -1977,9 +3173,10 @@ Item {
                                     Text {
                                         visible: root._netSettings && !root._netSettings.isValidIPv4(destIpInput.text)
                                         text: qsTr("INVALID IP")
-                                        color: CompanyTheme.danger
-                                        font.pointSize: CompanyTheme.fontTiny
-                                        font.bold: true
+                                        color: SettingsStyle.statusError
+                                        font.family: SettingsStyle.fontUi
+                                        font.pixelSize: 10
+                                        font.weight: Font.DemiBold
                                     }
                                 }
                                 Rectangle {
@@ -1987,7 +3184,7 @@ Item {
                                     implicitHeight: 34
                                     radius: CompanyTheme.radiusSm
                                     color: CompanyTheme.bgInput
-                                    border.color: (root._netSettings && root._netSettings.isValidIPv4(destIpInput.text)) ? CompanyTheme.borderCard : CompanyTheme.danger
+                                    border.color: (root._netSettings && root._netSettings.isValidIPv4(destIpInput.text)) ? SettingsStyle.borderStrong : SettingsStyle.statusError
                                     border.width: 1
                                     TextInput {
                                         id: destIpInput
@@ -1998,12 +3195,12 @@ Item {
                                         font.pointSize: CompanyTheme.fontBody
                                         font.family: CompanyTheme.fontMono
                                         selectByMouse: true
-                                        text: root._netSettings ? root._netSettings.udpTelemetryDestIP : "127.0.0.1"
-                                        onEditingFinished: {
+                                        text: udpSection.value("udpDestIp", root._netSettings ? root._netSettings.udpTelemetryDestIP : "127.0.0.1")
+                                        onTextEdited: udpSection.stage("udpDestIp", text, function() {
                                             if (root._netSettings && root._netSettings.isValidIPv4(text)) {
                                                 root._netSettings.setUdpTelemetryDestIP(text)
                                             }
-                                        }
+                                        })
                                     }
                                 }
                             }
@@ -2029,13 +3226,13 @@ Item {
                                         font.pointSize: CompanyTheme.fontBody
                                         font.family: CompanyTheme.fontMono
                                         selectByMouse: true
-                                        text: root._netSettings ? root._netSettings.udpTelemetryDestPort.toString() : "14445"
-                                        onEditingFinished: {
+                                        text: udpSection.value("udpDestPort", root._netSettings ? root._netSettings.udpTelemetryDestPort.toString() : "14445")
+                                        onTextEdited: udpSection.stage("udpDestPort", text, function() {
                                             var p = parseInt(text)
                                             if (p >= 1024 && p <= 65535 && root._netSettings) {
                                                 root._netSettings.setUdpTelemetryDestPort(p)
                                             }
-                                        }
+                                        })
                                     }
                                 }
                             }
@@ -2052,28 +3249,29 @@ Item {
                                         delegate: Rectangle {
                                             id: fwdRateBtn
                                             required property int modelData
-                                            implicitWidth: 48
+                                            readonly property bool isSelected: root._netSettings !== null && udpSection.value("udpRate", root._netSettings.udpTelemetryRateHz) === fwdRateBtn.modelData
+                                            implicitWidth: 52
                                             implicitHeight: 34
-                                            radius: CompanyTheme.radiusSm
-                                            color: (root._netSettings && root._netSettings.udpTelemetryRateHz === fwdRateBtn.modelData) ? CompanyTheme.primary : CompanyTheme.bgCardSecondary
-                                            border.color: (root._netSettings && root._netSettings.udpTelemetryRateHz === fwdRateBtn.modelData) ? CompanyTheme.primary : CompanyTheme.borderCard
+                                            radius: SettingsStyle.radiusControl
+                                            color: isSelected ? SettingsStyle.bgSelected : SettingsStyle.bgInput
+                                            border.color: isSelected ? Qt.rgba(1, 1, 1, 0.18) : SettingsStyle.border
                                             border.width: 1
                                             Text {
                                                 anchors.centerIn: parent
                                                 text: fwdRateBtn.modelData + " Hz"
-                                                color: (root._netSettings && root._netSettings.udpTelemetryRateHz === fwdRateBtn.modelData) ? CompanyTheme.bgApp : CompanyTheme.textPrimary
-                                                font.pointSize: CompanyTheme.fontSmall
-                                                font.bold: (root._netSettings && root._netSettings.udpTelemetryRateHz === fwdRateBtn.modelData)
-                                                font.family: CompanyTheme.fontMono
+                                                color: fwdRateBtn.isSelected ? SettingsStyle.textPrimary : SettingsStyle.textMuted
+                                                font.pixelSize: 11
+                                                font.weight: Font.DemiBold
+                                                font.family: SettingsStyle.fontUi
                                             }
                                             MouseArea {
                                                 anchors.fill: parent
                                                 cursorShape: Qt.PointingHandCursor
-                                                onClicked: {
+                                                onClicked: udpSection.stage("udpRate", fwdRateBtn.modelData, function() {
                                                     if (root._netSettings) {
                                                         root._netSettings.setUdpTelemetryRateHz(fwdRateBtn.modelData)
                                                     }
-                                                }
+                                                })
                                             }
                                         }
                                     }
@@ -2085,9 +3283,9 @@ Item {
                         Rectangle {
                             Layout.fillWidth: true
                             implicitHeight: 38
-                            radius: CompanyTheme.radiusSm
-                            color: CompanyTheme.bgCardSecondary
-                            border.color: (root._dataOutput && root._dataOutput.lastError.length > 0) ? CompanyTheme.danger : CompanyTheme.borderSubtle
+                            radius: 8
+                            color: SettingsStyle.bgFooter
+                            border.color: (root._dataOutput && root._dataOutput.lastError.length > 0) ? SettingsStyle.statusError : SettingsStyle.border
                             border.width: 1
 
                             RowLayout {
@@ -2102,11 +3300,11 @@ Item {
                                         width: 8
                                         height: 8
                                         radius: 4
-                                        color: (root._dataOutput && root._dataOutput.isStreaming) ? CompanyTheme.success : CompanyTheme.textMuted
+                                        color: (root._dataOutput && root._dataOutput.isStreaming) ? SettingsStyle.statusOk : SettingsStyle.statusIdle
                                     }
                                     Text {
                                         text: (root._dataOutput && root._dataOutput.isStreaming) ? qsTr("BROADCAST ACTIVE") : qsTr("BROADCAST IDLE")
-                                        color: (root._dataOutput && root._dataOutput.isStreaming) ? CompanyTheme.success : CompanyTheme.textMuted
+                                        color: (root._dataOutput && root._dataOutput.isStreaming) ? SettingsStyle.statusOk : SettingsStyle.statusIdle
                                         font.pointSize: CompanyTheme.fontTiny
                                         font.bold: true
                                     }
@@ -2146,7 +3344,7 @@ Item {
                                     Text { text: qsTr("ICD Schema:"); color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny }
                                     Text {
                                         text: qsTr("IZI TEST V1 (PENDING DRDO ICD)")
-                                        color: CompanyTheme.warning
+                                        color: SettingsStyle.textSecondary
                                         font.pointSize: CompanyTheme.fontTiny
                                         font.family: CompanyTheme.fontMono
                                     }
@@ -2159,44 +3357,58 @@ Item {
                 // ------------------------------------------------------------
                 // 5. HIGH-SPEED ETHERNET LOG & PAYLOAD OFFLOAD
                 // ------------------------------------------------------------
-                Rectangle {
-                    Layout.fillWidth: true
-                    radius: CompanyTheme.radiusMd
-                    color: CompanyTheme.bgCard
-                    border.color: CompanyTheme.borderCard
-                    border.width: 1
-                    implicitHeight: ethLogCardCol.implicitHeight + CompanyTheme.spacingLg * 2
+                SettingsSection {
+                    id: ethSection
+                    title: qsTr("HIGH-SPEED ETHERNET LOG & PAYLOAD OFFLOAD")
+                    iconName: "signal"
+                    statusText: (root._netSettings && root._netSettings.ethernetLogEnabled) ? qsTr("ENABLED") : qsTr("DISABLED")
+                    statusKind: (root._netSettings && root._netSettings.ethernetLogEnabled) ? "ok" : "idle"
+                    showActions: true
+                    canSave: !root._netSettings || root._netSettings.isValidIPv4(ethDroneIpInput.text.trim())
+                    onHeaderClicked: root._toggleSection(ethSection)
+                    onResetRequested: {
+                        // CompanyNetworkSettings defaults, with the Chandipur drone address
+                        var ns = root._netSettings
+                        if (!ns) {
+                            return
+                        }
+                        ethSection.discard()
+                        ethSection.stage("ethEnabled", true, function() { ns.setEthernetLogEnabled(true) })
+                        ethSection.stage("ethDroneIp", "192.168.168.240", function() { ns.setEthernetLogDroneIP("192.168.168.240") })
+                        ethSection.stage("ethPort", "14550", function() { ns.setEthernetLogPort(14550) })
+                        ethSection.stage("ethHttpPort", "8080", function() { ns.setEthernetLogHttpPort(8080) })
+                        ethSection.stage("ethAutoOffload", true, function() { ns.setEthernetLogAutoOffload(true) })
+                    }
 
                     ColumnLayout {
                         id: ethLogCardCol
-                        anchors.fill: parent
-                        anchors.margins: CompanyTheme.spacingLg
-                        spacing: CompanyTheme.spacingMd
+                        Layout.fillWidth: true
+                        spacing: 14
 
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: CompanyTheme.spacingSm
-                            IconVector { name: "signal"; size: 18; color: CompanyTheme.success }
-                            Text {
-                                text: qsTr("HIGH-SPEED ETHERNET LOG & PAYLOAD OFFLOAD")
-                                color: CompanyTheme.textPrimary
-                                font.pointSize: CompanyTheme.fontH2
-                                font.bold: true
-                                Layout.fillWidth: true
-                            }
-                            StatusBadge {
-                                text: (root._netSettings && root._netSettings.ethernetLogEnabled) ? qsTr("ENABLED") : qsTr("DISABLED")
-                                badgeColor: (root._netSettings && root._netSettings.ethernetLogEnabled) ? CompanyTheme.success : CompanyTheme.textMuted
-                            }
-                        }
+                        // RowLayout {
+                            // Layout.fillWidth: true
+                            // spacing: CompanyTheme.spacingSm
+                            // IconVector { name: "signal"; size: 18; color: CompanyTheme.success }
+                            // Text {
+                                // text: qsTr("HIGH-SPEED ETHERNET LOG & PAYLOAD OFFLOAD")
+                                // color: CompanyTheme.textPrimary
+                                // font.pointSize: CompanyTheme.fontH2
+                                // font.bold: true
+                                // Layout.fillWidth: true
+                            // }
+                            // StatusBadge {
+                                // text: (root._netSettings && root._netSettings.ethernetLogEnabled) ? qsTr("ENABLED") : qsTr("DISABLED")
+                                // badgeColor: (root._netSettings && root._netSettings.ethernetLogEnabled) ? CompanyTheme.success : CompanyTheme.textMuted
+                            // }
+                        // }
 
-                        Text {
-                            text: qsTr("High-bandwidth Ethernet data path for rapid onboard .bin flight log & payload acquisition (prevents IP conflicts with range networks).")
-                            color: CompanyTheme.textSecondary
-                            font.pointSize: CompanyTheme.fontBody
-                        }
+                        // Text {
+                            // text: qsTr("High-bandwidth Ethernet data path for rapid onboard .bin flight log & payload acquisition (prevents IP conflicts with range networks).")
+                            // color: CompanyTheme.textSecondary
+                            // font.pointSize: CompanyTheme.fontBody
+                        // }
 
-                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: CompanyTheme.borderSubtle }
+                        // Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: CompanyTheme.borderSubtle }
 
                         GridLayout {
                             Layout.fillWidth: true
@@ -2214,9 +3426,10 @@ Item {
                                     Text {
                                         visible: root._netSettings && !root._netSettings.isValidIPv4(ethDroneIpInput.text)
                                         text: qsTr("(Invalid IPv4)")
-                                        color: CompanyTheme.danger
-                                        font.pointSize: CompanyTheme.fontTiny
-                                        font.bold: true
+                                        color: SettingsStyle.statusError
+                                        font.family: SettingsStyle.fontUi
+                                        font.pixelSize: 10
+                                        font.weight: Font.DemiBold
                                     }
                                 }
                                 Rectangle {
@@ -2224,22 +3437,22 @@ Item {
                                     implicitHeight: 34
                                     radius: CompanyTheme.radiusSm
                                     color: CompanyTheme.bgInput
-                                    border.color: (root._netSettings && !root._netSettings.isValidIPv4(ethDroneIpInput.text)) ? CompanyTheme.danger : CompanyTheme.borderCard
+                                    border.color: (root._netSettings && !root._netSettings.isValidIPv4(ethDroneIpInput.text)) ? SettingsStyle.statusError : SettingsStyle.borderStrong
                                     border.width: 1
                                     TextInput {
                                         id: ethDroneIpInput
                                         anchors.fill: parent
                                         anchors.margins: 6
-                                        text: root._netSettings ? root._netSettings.ethernetLogDroneIP : "192.168.168.2"
+                                        text: ethSection.value("ethDroneIp", root._netSettings ? root._netSettings.ethernetLogDroneIP : "192.168.168.2")
                                         color: CompanyTheme.textPrimary
                                         font.pointSize: CompanyTheme.fontBody
                                         font.family: CompanyTheme.fontMono
                                         verticalAlignment: TextInput.AlignVCenter
-                                        onEditingFinished: {
+                                        onTextEdited: ethSection.stage("ethDroneIp", text, function() {
                                             if (root._netSettings && root._netSettings.isValidIPv4(text.trim())) {
                                                 root._netSettings.setEthernetLogDroneIP(text.trim())
                                             }
-                                        }
+                                        })
                                     }
                                 }
                             }
@@ -2260,17 +3473,17 @@ Item {
                                         id: ethLogPortInput
                                         anchors.fill: parent
                                         anchors.margins: 6
-                                        text: root._netSettings ? root._netSettings.ethernetLogPort.toString() : "14550"
+                                        text: ethSection.value("ethPort", root._netSettings ? root._netSettings.ethernetLogPort.toString() : "14550")
                                         color: CompanyTheme.textPrimary
                                         font.pointSize: CompanyTheme.fontBody
                                         font.family: CompanyTheme.fontMono
                                         verticalAlignment: TextInput.AlignVCenter
-                                        onEditingFinished: {
+                                        onTextEdited: ethSection.stage("ethPort", text, function() {
                                             var p = parseInt(text.trim())
                                             if (root._netSettings && root._netSettings.isValidPort(p)) {
                                                 root._netSettings.setEthernetLogPort(p)
                                             }
-                                        }
+                                        })
                                     }
                                 }
                             }
@@ -2291,17 +3504,17 @@ Item {
                                         id: ethHttpPortInput
                                         anchors.fill: parent
                                         anchors.margins: 6
-                                        text: root._netSettings ? root._netSettings.ethernetLogHttpPort.toString() : "8080"
+                                        text: ethSection.value("ethHttpPort", root._netSettings ? root._netSettings.ethernetLogHttpPort.toString() : "8080")
                                         color: CompanyTheme.textPrimary
                                         font.pointSize: CompanyTheme.fontBody
                                         font.family: CompanyTheme.fontMono
                                         verticalAlignment: TextInput.AlignVCenter
-                                        onEditingFinished: {
+                                        onTextEdited: ethSection.stage("ethHttpPort", text, function() {
                                             var p = parseInt(text.trim())
                                             if (root._netSettings && root._netSettings.isValidPort(p)) {
                                                 root._netSettings.setEthernetLogHttpPort(p)
                                             }
-                                        }
+                                        })
                                     }
                                 }
                             }
@@ -2310,49 +3523,73 @@ Item {
                         // Switches and Action Row
                         RowLayout {
                             Layout.fillWidth: true
-                            spacing: CompanyTheme.spacingLg
+                            spacing: 10
 
-                            // Enable Toggle
-                            RowLayout {
-                                spacing: CompanyTheme.spacingSm
-                                Switch {
-                                    id: ethLogEnableSwitch
-                                    checked: root._netSettings ? root._netSettings.ethernetLogEnabled : true
-                                    onToggled: {
-                                        if (root._netSettings) root._netSettings.setEthernetLogEnabled(checked)
-                                    }
-                                }
-                                Text {
-                                    text: qsTr("Enable High-Speed Offload")
-                                    color: CompanyTheme.textPrimary
-                                    font.pointSize: CompanyTheme.fontSmall
-                                    font.bold: true
+                            // // Enable Toggle
+                            // RowLayout {
+                                // spacing: CompanyTheme.spacingSm
+                                // Switch {
+                                    // id: ethLogEnableSwitch
+                                    // checked: root._netSettings ? root._netSettings.ethernetLogEnabled : true
+                                    // onToggled: {
+                                        // if (root._netSettings) root._netSettings.setEthernetLogEnabled(checked)
+                                    // }
+                                // }
+                                // Text {
+                                    // text: qsTr("Enable High-Speed Offload")
+                                    // color: CompanyTheme.textPrimary
+                                    // font.pointSize: CompanyTheme.fontSmall
+                                    // font.bold: true
+                                // }
+                            // }
+
+                            // // Auto-Offload Toggle
+                            // RowLayout {
+                                // spacing: CompanyTheme.spacingSm
+                                // Switch {
+                                    // id: ethAutoOffloadSwitch
+                                    // checked: root._netSettings ? root._netSettings.ethernetLogAutoOffload : true
+                                    // onToggled: {
+                                        // if (root._netSettings) root._netSettings.setEthernetLogAutoOffload(checked)
+                                    // }
+                                // }
+                                // Text {
+                                    // text: qsTr("Auto-Offload Post-Flight")
+                                    // color: CompanyTheme.textPrimary
+                                    // font.pointSize: CompanyTheme.fontSmall
+                                // }
+                            // }
+
+                            // Item { Layout.fillWidth: true }
+
+                            SwitchRow {
+                                id: ethLogEnableSwitch
+                                label: qsTr("Enable High-Speed Offload")
+                                checked: ethSection.value("ethEnabled", root._netSettings ? root._netSettings.ethernetLogEnabled : true)
+                                onToggled: {
+                                    var newValue = !checked
+                                    ethSection.stage("ethEnabled", newValue, function() {
+                                        if (root._netSettings) root._netSettings.setEthernetLogEnabled(newValue)
+                                    })
                                 }
                             }
 
-                            // Auto-Offload Toggle
-                            RowLayout {
-                                spacing: CompanyTheme.spacingSm
-                                Switch {
-                                    id: ethAutoOffloadSwitch
-                                    checked: root._netSettings ? root._netSettings.ethernetLogAutoOffload : true
-                                    onToggled: {
-                                        if (root._netSettings) root._netSettings.setEthernetLogAutoOffload(checked)
-                                    }
-                                }
-                                Text {
-                                    text: qsTr("Auto-Offload Post-Flight")
-                                    color: CompanyTheme.textPrimary
-                                    font.pointSize: CompanyTheme.fontSmall
+                            SwitchRow {
+                                id: ethAutoOffloadSwitch
+                                label: qsTr("Auto-Offload Post-Flight")
+                                checked: ethSection.value("ethAutoOffload", root._netSettings ? root._netSettings.ethernetLogAutoOffload : true)
+                                onToggled: {
+                                    var newValue = !checked
+                                    ethSection.stage("ethAutoOffload", newValue, function() {
+                                        if (root._netSettings) root._netSettings.setEthernetLogAutoOffload(newValue)
+                                    })
                                 }
                             }
-
-                            Item { Layout.fillWidth: true }
 
                             // Quick Action Button
-                            CompanyButton {
+                            SettingsButton {
                                 text: qsTr("Save & Test Link")
-                                isOutline: true
+                                small: false
                                 onClicked: {
                                     if (root._netSettings) {
                                         root._netSettings.saveSettings()
@@ -2365,10 +3602,10 @@ Item {
                         // Operational Status Pill Bar
                         Rectangle {
                             Layout.fillWidth: true
-                            implicitHeight: 28
-                            radius: CompanyTheme.radiusSm
-                            color: CompanyTheme.bgCardSecondary
-                            border.color: CompanyTheme.borderSubtle
+                            implicitHeight: 34
+                            radius: 8
+                            color: SettingsStyle.bgFooter
+                            border.color: SettingsStyle.border
                             border.width: 1
 
                             RowLayout {
@@ -2382,7 +3619,7 @@ Item {
                                     Text { text: qsTr("Link Transport:"); color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny }
                                     Text {
                                         text: (typeof companyFlightLogManager !== "undefined" && companyFlightLogManager) ? companyFlightLogManager.activeTransportName : qsTr("DISCONNECTED")
-                                        color: (typeof companyFlightLogManager !== "undefined" && companyFlightLogManager && companyFlightLogManager.isEthernetLink) ? CompanyTheme.success : CompanyTheme.info
+                                        color: (typeof companyFlightLogManager !== "undefined" && companyFlightLogManager && companyFlightLogManager.isEthernetLink) ? SettingsStyle.statusOk : SettingsStyle.textPrimary
                                         font.pointSize: CompanyTheme.fontTiny
                                         font.family: CompanyTheme.fontMono
                                         font.bold: true
@@ -2409,7 +3646,7 @@ Item {
                                     Text { text: qsTr("Network Isolation:"); color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny }
                                     Text {
                                         text: qsTr("CONFIGURABLE (NO IP CONFLICT)")
-                                        color: CompanyTheme.success
+                                        color: SettingsStyle.textPrimary
                                         font.pointSize: CompanyTheme.fontTiny
                                         font.family: CompanyTheme.fontMono
                                         font.bold: true
@@ -2423,34 +3660,31 @@ Item {
                 // ------------------------------------------------------------
                 // 6. STORAGE DIRECTORIES
                 // ------------------------------------------------------------
-                Rectangle {
-                    Layout.fillWidth: true
-                    radius: CompanyTheme.radiusMd
-                    color: CompanyTheme.bgCard
-                    border.color: CompanyTheme.borderCard
-                    border.width: 1
-                    implicitHeight: storageCardCol.implicitHeight + CompanyTheme.spacingLg * 2
+                SettingsSection {
+                    id: storageSection
+                    title: qsTr("STORAGE DIRECTORIES & LOG LOCATIONS")
+                    iconName: "logs"
+                    onHeaderClicked: root._toggleSection(storageSection)
 
                     ColumnLayout {
                         id: storageCardCol
-                        anchors.fill: parent
-                        anchors.margins: CompanyTheme.spacingLg
-                        spacing: CompanyTheme.spacingMd
+                        Layout.fillWidth: true
+                        spacing: 14
 
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: CompanyTheme.spacingSm
-                            IconVector { name: "logs"; size: 18; color: CompanyTheme.secondaryBlue }
-                            Text {
-                                text: qsTr("STORAGE DIRECTORIES & LOG LOCATIONS")
-                                color: CompanyTheme.textPrimary
-                                font.pointSize: CompanyTheme.fontH2
-                                font.bold: true
-                                Layout.fillWidth: true
-                            }
-                        }
+                        // RowLayout {
+                            // Layout.fillWidth: true
+                            // spacing: CompanyTheme.spacingSm
+                            // IconVector { name: "logs"; size: 18; color: CompanyTheme.secondaryBlue }
+                            // Text {
+                                // text: qsTr("STORAGE DIRECTORIES & LOG LOCATIONS")
+                                // color: CompanyTheme.textPrimary
+                                // font.pointSize: CompanyTheme.fontH2
+                                // font.bold: true
+                                // Layout.fillWidth: true
+                            // }
+                        // }
 
-                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: CompanyTheme.borderSubtle }
+                        // Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: CompanyTheme.borderSubtle }
 
                         // Telemetry CSV Path
                         RowLayout {
@@ -2459,19 +3693,18 @@ Item {
                             ColumnLayout {
                                 spacing: 2
                                 Layout.fillWidth: true
-                                Text { text: qsTr("Telemetry CSV Logs Directory"); color: CompanyTheme.textPrimary; font.bold: true; font.pointSize: CompanyTheme.fontSmall }
+                                Text { text: qsTr("Telemetry CSV Logs Directory"); color: SettingsStyle.textPrimary; font.family: SettingsStyle.fontUi; font.weight: Font.DemiBold; font.pixelSize: 12 }
                                 Text {
                                     text: root._appSettings ? root._appSettings.telemetrySavePath : "/home/Documents/Telemetry"
-                                    color: CompanyTheme.textSecondary
-                                    font.pointSize: CompanyTheme.fontTiny
-                                    font.family: CompanyTheme.fontMono
+                                    color: SettingsStyle.textMuted
+                                    font.pixelSize: 11
+                                    font.family: SettingsStyle.fontMono
                                     elide: Text.ElideMiddle
                                     Layout.fillWidth: true
                                 }
                             }
-                            CompanyButton {
+                            SettingsButton {
                                 text: qsTr("Open Telemetry Folder")
-                                isOutline: true
                                 onClicked: {
                                     if (CompanyCsvLogger) {
                                         CompanyCsvLogger.openLogFolder()
@@ -2480,7 +3713,7 @@ Item {
                             }
                         }
 
-                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: CompanyTheme.borderSubtle }
+                        // Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: CompanyTheme.borderSubtle }
 
                         // Onboard Flight Logs Path
                         RowLayout {
@@ -2489,19 +3722,18 @@ Item {
                             ColumnLayout {
                                 spacing: 2
                                 Layout.fillWidth: true
-                                Text { text: qsTr("Onboard Dataflash Logs Directory"); color: CompanyTheme.textPrimary; font.bold: true; font.pointSize: CompanyTheme.fontSmall }
+                                Text { text: qsTr("Onboard Dataflash Logs Directory"); color: SettingsStyle.textPrimary; font.family: SettingsStyle.fontUi; font.weight: Font.DemiBold; font.pixelSize: 12 }
                                 Text {
                                     text: root._appSettings ? root._appSettings.logSavePath : "/home/Documents/Logs"
-                                    color: CompanyTheme.textSecondary
-                                    font.pointSize: CompanyTheme.fontTiny
-                                    font.family: CompanyTheme.fontMono
+                                    color: SettingsStyle.textMuted
+                                    font.pixelSize: 11
+                                    font.family: SettingsStyle.fontMono
                                     elide: Text.ElideMiddle
                                     Layout.fillWidth: true
                                 }
                             }
-                            CompanyButton {
+                            SettingsButton {
                                 text: qsTr("Open Logs Folder")
-                                isOutline: true
                                 onClicked: {
                                     if (root._appSettings) {
                                         Qt.openUrlExternally("file://" + root._appSettings.logSavePath)
@@ -2510,7 +3742,7 @@ Item {
                             }
                         }
 
-                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: CompanyTheme.borderSubtle }
+                        // Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: CompanyTheme.borderSubtle }
 
                         // Photo / Snapshot Path
                         RowLayout {
@@ -2519,19 +3751,18 @@ Item {
                             ColumnLayout {
                                 spacing: 2
                                 Layout.fillWidth: true
-                                Text { text: qsTr("Camera Snapshots & Metadata Directory"); color: CompanyTheme.textPrimary; font.bold: true; font.pointSize: CompanyTheme.fontSmall }
+                                Text { text: qsTr("Camera Snapshots & Metadata Directory"); color: SettingsStyle.textPrimary; font.family: SettingsStyle.fontUi; font.weight: Font.DemiBold; font.pixelSize: 12 }
                                 Text {
                                     text: root._appSettings ? root._appSettings.photoSavePath : "/home/Documents/Photo"
-                                    color: CompanyTheme.textSecondary
-                                    font.pointSize: CompanyTheme.fontTiny
-                                    font.family: CompanyTheme.fontMono
+                                    color: SettingsStyle.textMuted
+                                    font.pixelSize: 11
+                                    font.family: SettingsStyle.fontMono
                                     elide: Text.ElideMiddle
                                     Layout.fillWidth: true
                                 }
                             }
-                            CompanyButton {
+                            SettingsButton {
                                 text: qsTr("Open Photos Folder")
-                                isOutline: true
                                 onClicked: {
                                     if (root._appSettings) {
                                         Qt.openUrlExternally("file://" + root._appSettings.photoSavePath)
@@ -2545,71 +3776,83 @@ Item {
                 // ------------------------------------------------------------
                 // 6. PMDDL (POINT-TO-MULTIPOINT DIGITAL DATA LINK)
                 // ------------------------------------------------------------
-                Rectangle {
-                    Layout.fillWidth: true
-                    radius: CompanyTheme.radiusMd
-                    color: CompanyTheme.bgCard
-                    border.color: CompanyTheme.borderCard
-                    border.width: 1
-                    implicitHeight: pmddlCardCol.implicitHeight + CompanyTheme.spacingLg * 2
+                SettingsSection {
+                    id: pmddlSection
+                    title: qsTr("PMDDL TACTICAL DATA LINK (INTERFACE BOUNDARY)")
+                    iconName: "fleet"
+                    statusText: root._netSettings ? root._netSettings.pmddlStatusText : qsTr("STANDBY")
+                    statusKind: "idle"
+                    showActions: true
+                    canSave: !root._netSettings || root._netSettings.isValidIPv4(pmddlIpInput.text)
+                    onHeaderClicked: root._toggleSection(pmddlSection)
+                    onResetRequested: {
+                        // CompanyNetworkSettings defaults
+                        var ns = root._netSettings
+                        if (!ns) {
+                            return
+                        }
+                        pmddlSection.discard()
+                        pmddlSection.stage("pmddlMode", "STANDBY", function() { ns.setPmddlLinkMode("STANDBY") })
+                        pmddlSection.stage("pmddlIp", "192.168.1.10", function() { ns.setPmddlRemoteIP("192.168.1.10") })
+                        pmddlSection.stage("pmddlPort", "14555", function() { ns.setPmddlDataPort(14555) })
+                    }
 
                     ColumnLayout {
                         id: pmddlCardCol
-                        anchors.fill: parent
-                        anchors.margins: CompanyTheme.spacingLg
-                        spacing: CompanyTheme.spacingMd
+                        Layout.fillWidth: true
+                        spacing: 14
 
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: CompanyTheme.spacingSm
-                            IconVector { name: "fleet"; size: 18; color: CompanyTheme.warning }
-                            Text {
-                                text: qsTr("PMDDL TACTICAL DATA LINK (INTERFACE BOUNDARY)")
-                                color: CompanyTheme.textPrimary
-                                font.pointSize: CompanyTheme.fontH2
-                                font.bold: true
-                                Layout.fillWidth: true
-                            }
-                            Rectangle {
-                                implicitWidth: 120
-                                implicitHeight: 24
-                                radius: CompanyTheme.radiusSm
-                                color: CompanyTheme.bgCardSecondary
-                                border.color: CompanyTheme.borderCard
-                                border.width: 1
-                                Text {
-                                    anchors.centerIn: parent
-                                    text: root._netSettings ? root._netSettings.pmddlStatusText : qsTr("STANDBY")
-                                    color: CompanyTheme.warning
-                                    font.pointSize: CompanyTheme.fontTiny
-                                    font.bold: true
-                                }
-                            }
-                        }
+                        // RowLayout {
+                            // Layout.fillWidth: true
+                            // spacing: CompanyTheme.spacingSm
+                            // IconVector { name: "fleet"; size: 18; color: CompanyTheme.warning }
+                            // Text {
+                                // text: qsTr("PMDDL TACTICAL DATA LINK (INTERFACE BOUNDARY)")
+                                // color: CompanyTheme.textPrimary
+                                // font.pointSize: CompanyTheme.fontH2
+                                // font.bold: true
+                                // Layout.fillWidth: true
+                            // }
+                            // Rectangle {
+                                // implicitWidth: 120
+                                // implicitHeight: 24
+                                // radius: CompanyTheme.radiusSm
+                                // color: CompanyTheme.bgCardSecondary
+                                // border.color: CompanyTheme.borderCard
+                                // border.width: 1
+                                // Text {
+                                    // anchors.centerIn: parent
+                                    // text: root._netSettings ? root._netSettings.pmddlStatusText : qsTr("STANDBY")
+                                    // color: CompanyTheme.warning
+                                    // font.pointSize: CompanyTheme.fontTiny
+                                    // font.bold: true
+                                // }
+                            // }
+                        // }
 
-                        // Boundary Disclaimer Card
-                        Rectangle {
-                            Layout.fillWidth: true
-                            implicitHeight: 36
-                            radius: CompanyTheme.radiusSm
-                            color: Qt.rgba(0.96, 0.62, 0.04, 0.10)
-                            border.color: Qt.rgba(0.96, 0.62, 0.04, 0.35)
-                            border.width: 1
+                        // // Boundary Disclaimer Card
+                        // Rectangle {
+                            // Layout.fillWidth: true
+                            // implicitHeight: 36
+                            // radius: CompanyTheme.radiusSm
+                            // color: Qt.rgba(0.96, 0.62, 0.04, 0.10)
+                            // border.color: Qt.rgba(0.96, 0.62, 0.04, 0.35)
+                            // border.width: 1
 
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.margins: 8
-                                spacing: 8
-                                IconVector { name: "flight"; size: 14; color: CompanyTheme.warning }
-                                Text {
-                                    text: qsTr("TACTICAL DATA LINK INTERFACE BOUNDARY — NO PROPRIETARY PACKET FORMAT ASSUMED")
-                                    color: CompanyTheme.warning
-                                    font.pointSize: CompanyTheme.fontTiny
-                                    font.bold: true
-                                    Layout.fillWidth: true
-                                }
-                            }
-                        }
+                            // RowLayout {
+                                // anchors.fill: parent
+                                // anchors.margins: 8
+                                // spacing: 8
+                                // IconVector { name: "flight"; size: 14; color: CompanyTheme.warning }
+                                // Text {
+                                    // text: qsTr("TACTICAL DATA LINK INTERFACE BOUNDARY — NO PROPRIETARY PACKET FORMAT ASSUMED")
+                                    // color: CompanyTheme.warning
+                                    // font.pointSize: CompanyTheme.fontTiny
+                                    // font.bold: true
+                                    // Layout.fillWidth: true
+                                // }
+                            // }
+                        // }
 
                         GridLayout {
                             Layout.fillWidth: true
@@ -2640,23 +3883,25 @@ Item {
                                                 required property string modelData
                                                 Layout.fillWidth: true
                                                 Layout.fillHeight: true
-                                                radius: CompanyTheme.radiusSm
-                                                color: (root._netSettings && root._netSettings.pmddlLinkMode === pmddlModeBtn.modelData) ? CompanyTheme.primary : "transparent"
+                                                readonly property bool isSelected: root._netSettings !== null && pmddlSection.value("pmddlMode", root._netSettings.pmddlLinkMode) === pmddlModeBtn.modelData
+                                                radius: 5
+                                                color: isSelected ? SettingsStyle.bgSelected : "transparent"
                                                 Text {
                                                     anchors.centerIn: parent
                                                     text: pmddlModeBtn.modelData
-                                                    color: (root._netSettings && root._netSettings.pmddlLinkMode === pmddlModeBtn.modelData) ? CompanyTheme.bgApp : CompanyTheme.textSecondary
-                                                    font.pointSize: 9
-                                                    font.bold: (root._netSettings && root._netSettings.pmddlLinkMode === pmddlModeBtn.modelData)
+                                                    color: pmddlModeBtn.isSelected ? SettingsStyle.textPrimary : SettingsStyle.textMuted
+                                                    font.family: SettingsStyle.fontUi
+                                                    font.pixelSize: 10
+                                                    font.weight: Font.DemiBold
                                                 }
                                                 MouseArea {
                                                     anchors.fill: parent
                                                     cursorShape: Qt.PointingHandCursor
-                                                    onClicked: {
+                                                    onClicked: pmddlSection.stage("pmddlMode", pmddlModeBtn.modelData, function() {
                                                         if (root._netSettings) {
                                                             root._netSettings.setPmddlLinkMode(pmddlModeBtn.modelData)
                                                         }
-                                                    }
+                                                    })
                                                 }
                                             }
                                         }
@@ -2673,9 +3918,10 @@ Item {
                                     Text {
                                         visible: root._netSettings && !root._netSettings.isValidIPv4(pmddlIpInput.text)
                                         text: qsTr("INVALID IP")
-                                        color: CompanyTheme.danger
-                                        font.pointSize: CompanyTheme.fontTiny
-                                        font.bold: true
+                                        color: SettingsStyle.statusError
+                                        font.family: SettingsStyle.fontUi
+                                        font.pixelSize: 10
+                                        font.weight: Font.DemiBold
                                     }
                                 }
                                 Rectangle {
@@ -2683,7 +3929,7 @@ Item {
                                     implicitHeight: 34
                                     radius: CompanyTheme.radiusSm
                                     color: CompanyTheme.bgInput
-                                    border.color: (root._netSettings && root._netSettings.isValidIPv4(pmddlIpInput.text)) ? CompanyTheme.borderCard : CompanyTheme.danger
+                                    border.color: (root._netSettings && root._netSettings.isValidIPv4(pmddlIpInput.text)) ? SettingsStyle.borderStrong : SettingsStyle.statusError
                                     border.width: 1
                                     TextInput {
                                         id: pmddlIpInput
@@ -2694,12 +3940,12 @@ Item {
                                         font.pointSize: CompanyTheme.fontBody
                                         font.family: CompanyTheme.fontMono
                                         selectByMouse: true
-                                        text: root._netSettings ? root._netSettings.pmddlRemoteIP : "192.168.1.10"
-                                        onEditingFinished: {
+                                        text: pmddlSection.value("pmddlIp", root._netSettings ? root._netSettings.pmddlRemoteIP : "192.168.1.10")
+                                        onTextEdited: pmddlSection.stage("pmddlIp", text, function() {
                                             if (root._netSettings && root._netSettings.isValidIPv4(text)) {
                                                 root._netSettings.setPmddlRemoteIP(text)
                                             }
-                                        }
+                                        })
                                     }
                                 }
                             }
@@ -2725,13 +3971,13 @@ Item {
                                         font.pointSize: CompanyTheme.fontBody
                                         font.family: CompanyTheme.fontMono
                                         selectByMouse: true
-                                        text: root._netSettings ? root._netSettings.pmddlDataPort.toString() : "14555"
-                                        onEditingFinished: {
+                                        text: pmddlSection.value("pmddlPort", root._netSettings ? root._netSettings.pmddlDataPort.toString() : "14555")
+                                        onTextEdited: pmddlSection.stage("pmddlPort", text, function() {
                                             var p = parseInt(text)
                                             if (p >= 1024 && p <= 65535 && root._netSettings) {
                                                 root._netSettings.setPmddlDataPort(p)
                                             }
-                                        }
+                                        })
                                     }
                                 }
                             }
@@ -2748,50 +3994,54 @@ Item {
                         spacing: CompanyTheme.spacingMd
                         visible: root.activeSubTab === "OFFLINE_MAPS"
 
+                        SectionToolbar { title: qsTr("OFFLINE MAPS") }
+
                         // 1. OFFLINE MAP ENGINE STATUS & METRICS CARD
-                        Rectangle {
-                            Layout.fillWidth: true
-                            radius: CompanyTheme.radiusMd
-                            color: CompanyTheme.bgCard
-                            border.color: CompanyTheme.borderCard
-                            border.width: 1
-                            implicitHeight: mapOverviewCol.implicitHeight + CompanyTheme.spacingLg * 2
+                        SettingsSection {
+                            id: mapCacheSection
+                            title: qsTr("OFFLINE MAP CACHE & CHANDIPUR TILE ENGINE")
+                            iconName: "map"
+                            statusText: root._currentlyImportOrExporting ? qsTr("IMPORTING") : qsTr("READY")
+                            statusKind: root._currentlyImportOrExporting ? "warn" : "ok"
+                            expanded: true
+                            onHeaderClicked: root._toggleSection(mapCacheSection)
 
                             ColumnLayout {
                                 id: mapOverviewCol
-                                anchors.fill: parent
-                                anchors.margins: CompanyTheme.spacingLg
-                                spacing: CompanyTheme.spacingMd
+                                Layout.fillWidth: true
+                                spacing: 14
 
                                 RowLayout {
                                     Layout.fillWidth: true
                                     spacing: CompanyTheme.spacingSm
 
-                                    IconVector {
-                                        name: "map"
-                                        size: 18
-                                        color: CompanyTheme.primary
-                                    }
+                                    // IconVector {
+                                        // name: "map"
+                                        // size: 18
+                                        // color: CompanyTheme.primary
+                                    // }
 
-                                    ColumnLayout {
-                                        spacing: 1
-                                        Layout.fillWidth: true
-                                        Text {
-                                            text: qsTr("OFFLINE MAP CACHE & CHANDIPUR TILE ENGINE")
-                                            color: CompanyTheme.textPrimary
-                                            font.pointSize: CompanyTheme.fontH2
-                                            font.bold: true
-                                        }
-                                        Text {
-                                            text: qsTr("Local SQLite tile database (qgcMapCache.db) provides instant, seamless mapping when disconnected from the internet")
-                                            color: CompanyTheme.textSecondary
-                                            font.pointSize: CompanyTheme.fontSmall
-                                        }
-                                    }
+                                    // ColumnLayout {
+                                        // spacing: 1
+                                        // Layout.fillWidth: true
+                                        // Text {
+                                            // text: qsTr("OFFLINE MAP CACHE & CHANDIPUR TILE ENGINE")
+                                            // color: CompanyTheme.textPrimary
+                                            // font.pointSize: CompanyTheme.fontH2
+                                            // font.bold: true
+                                        // }
+                                        // Text {
+                                            // text: qsTr("Local SQLite tile database (qgcMapCache.db) provides instant, seamless mapping when disconnected from the internet")
+                                            // color: CompanyTheme.textSecondary
+                                            // font.pointSize: CompanyTheme.fontSmall
+                                        // }
+                                    // }
 
-                                    CompanyButton {
+                                    Item { Layout.fillWidth: true }
+
+                                    SettingsButton {
                                         text: qsTr("Reload Tile Sets")
-                                        isOutline: true
+                                        // isOutline: true
                                         enabled: !root._currentlyImportOrExporting
                                         onClicked: {
                                             if (root._mapEngineManager) {
@@ -2801,7 +4051,7 @@ Item {
                                     }
                                 }
 
-                                Rectangle { Layout.fillWidth: true; height: 1; color: CompanyTheme.borderCard }
+                                // Rectangle { Layout.fillWidth: true; height: 1; color: CompanyTheme.borderCard }
 
                                 RowLayout {
                                     Layout.fillWidth: true
@@ -2811,9 +4061,9 @@ Item {
                                     Rectangle {
                                         Layout.fillWidth: true
                                         Layout.preferredHeight: 64
-                                        radius: CompanyTheme.radiusSm
-                                        color: CompanyTheme.bgCardSecondary
-                                        border.color: CompanyTheme.borderCard
+                                        radius: 8
+                                        color: SettingsStyle.bgInput
+                                        border.color: SettingsStyle.border
                                         border.width: 1
 
                                         ColumnLayout {
@@ -2846,9 +4096,9 @@ Item {
                                     Rectangle {
                                         Layout.fillWidth: true
                                         Layout.preferredHeight: 64
-                                        radius: CompanyTheme.radiusSm
-                                        color: CompanyTheme.bgCardSecondary
-                                        border.color: CompanyTheme.borderCard
+                                        radius: 8
+                                        color: SettingsStyle.bgInput
+                                        border.color: SettingsStyle.border
                                         border.width: 1
 
                                         ColumnLayout {
@@ -2881,9 +4131,9 @@ Item {
                                     Rectangle {
                                         Layout.fillWidth: true
                                         Layout.preferredHeight: 64
-                                        radius: CompanyTheme.radiusSm
-                                        color: CompanyTheme.bgCardSecondary
-                                        border.color: CompanyTheme.borderCard
+                                        radius: 8
+                                        color: SettingsStyle.bgInput
+                                        border.color: SettingsStyle.border
                                         border.width: 1
 
                                         ColumnLayout {
@@ -2916,9 +4166,9 @@ Item {
                                     Rectangle {
                                         Layout.fillWidth: true
                                         Layout.preferredHeight: 64
-                                        radius: CompanyTheme.radiusSm
-                                        color: CompanyTheme.bgCardSecondary
-                                        border.color: CompanyTheme.borderCard
+                                        radius: 8
+                                        color: SettingsStyle.bgInput
+                                        border.color: SettingsStyle.border
                                         border.width: 1
 
                                         ColumnLayout {
@@ -2951,56 +4201,57 @@ Item {
                         }
 
                         // 2. OFFLINE MAP PACKAGE IMPORT WORKFLOW CARD
-                        Rectangle {
-                            Layout.fillWidth: true
-                            radius: CompanyTheme.radiusMd
-                            color: CompanyTheme.bgCard
-                            border.color: CompanyTheme.borderCard
-                            border.width: 1
-                            implicitHeight: importWorkflowCol.implicitHeight + CompanyTheme.spacingLg * 2
+                        SettingsSection {
+                            id: mapImportSection
+                            title: qsTr("IMPORT OFFLINE MAP PACKAGE")
+                            iconName: "logs"
+                            statusText: root._currentlyImportOrExporting ? qsTr("IMPORTING") : ""
+                            statusKind: "warn"
+                            onHeaderClicked: root._toggleSection(mapImportSection)
 
                             ColumnLayout {
                                 id: importWorkflowCol
-                                anchors.fill: parent
-                                anchors.margins: CompanyTheme.spacingLg
-                                spacing: CompanyTheme.spacingMd
+                                Layout.fillWidth: true
+                                spacing: 14
 
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: CompanyTheme.spacingSm
+                                // RowLayout {
+                                    // Layout.fillWidth: true
+                                    // spacing: CompanyTheme.spacingSm
 
-                                    IconVector {
-                                        name: "logs"
-                                        size: 18
-                                        color: CompanyTheme.primary
-                                    }
+                                    // IconVector {
+                                        // name: "logs"
+                                        // size: 18
+                                        // color: CompanyTheme.primary
+                                    // }
 
-                                    ColumnLayout {
-                                        spacing: 1
-                                        Layout.fillWidth: true
-                                        Text {
-                                            text: qsTr("IMPORT OFFLINE MAP PACKAGE")
-                                            color: CompanyTheme.textPrimary
-                                            font.pointSize: CompanyTheme.fontH2
-                                            font.bold: true
-                                        }
-                                        Text {
-                                            text: qsTr("Ingest pre-packaged satellite imagery and elevation terrain files (.qct, .zip, .tar.gz) into the local QGC map cache")
-                                            color: CompanyTheme.textSecondary
-                                            font.pointSize: CompanyTheme.fontSmall
-                                        }
-                                    }
-                                }
+                                    // ColumnLayout {
+                                        // spacing: 1
+                                        // Layout.fillWidth: true
+                                        // Text {
+                                            // text: qsTr("IMPORT OFFLINE MAP PACKAGE")
+                                            // color: CompanyTheme.textPrimary
+                                            // font.pointSize: CompanyTheme.fontH2
+                                            // font.bold: true
+                                        // }
+                                        // Text {
+                                            // text: qsTr("Ingest pre-packaged satellite imagery and elevation terrain files (.qct, .zip, .tar.gz) into the local QGC map cache")
+                                            // color: CompanyTheme.textSecondary
+                                            // font.pointSize: CompanyTheme.fontSmall
+                                        // }
+                                    // }
+                                // }
 
-                                Rectangle { Layout.fillWidth: true; height: 1; color: CompanyTheme.borderCard }
+                                // Rectangle { Layout.fillWidth: true; height: 1; color: CompanyTheme.borderCard }
 
                                 // Import Action Row
                                 RowLayout {
                                     Layout.fillWidth: true
                                     spacing: CompanyTheme.spacingMd
 
-                                    CompanyButton {
+                                    SettingsButton {
                                         text: qsTr("Select Map Package (.qct / .zip / .tar.gz)")
+                                        primary: true
+                                        small: false
                                         enabled: !root._currentlyImportOrExporting
                                         onClicked: {
                                             if (root._mapEngineManager) {
@@ -3102,9 +4353,9 @@ Item {
                                             Layout.fillWidth: true
                                         }
 
-                                        CompanyButton {
+                                        SettingsButton {
                                             text: qsTr("Dismiss")
-                                            isOutline: true
+                                            // isOutline: true
                                             onClicked: {
                                                 if (root._mapEngineManager) {
                                                     root._mapEngineManager.errorMessage = ""
@@ -3117,42 +4368,39 @@ Item {
                         }
 
                         // 3. INSTALLED TILE SETS LIST CARD
-                        Rectangle {
-                            Layout.fillWidth: true
-                            radius: CompanyTheme.radiusMd
-                            color: CompanyTheme.bgCard
-                            border.color: CompanyTheme.borderCard
-                            border.width: 1
-                            implicitHeight: tileSetsListCol.implicitHeight + CompanyTheme.spacingLg * 2
+                        SettingsSection {
+                            id: tileSetsSection
+                            title: qsTr("INSTALLED TILE SETS")
+                            iconName: "layers"
+                            onHeaderClicked: root._toggleSection(tileSetsSection)
 
                             ColumnLayout {
                                 id: tileSetsListCol
-                                anchors.fill: parent
-                                anchors.margins: CompanyTheme.spacingLg
-                                spacing: CompanyTheme.spacingMd
+                                Layout.fillWidth: true
+                                spacing: 14
 
                                 RowLayout {
                                     Layout.fillWidth: true
                                     spacing: CompanyTheme.spacingSm
 
-                                    Text {
-                                        text: qsTr("INSTALLED TILE SETS")
-                                        color: CompanyTheme.textPrimary
-                                        font.pointSize: CompanyTheme.fontH2
-                                        font.bold: true
-                                    }
+                                    // Text {
+                                        // text: qsTr("INSTALLED TILE SETS")
+                                        // color: CompanyTheme.textPrimary
+                                        // font.pointSize: CompanyTheme.fontH2
+                                        // font.bold: true
+                                    // }
 
                                     Item { Layout.fillWidth: true }
 
                                     Text {
                                         text: qsTr("Stored in ~/.local/share/QGroundControl.org/QGroundControl/qgcMapCache.db")
-                                        color: CompanyTheme.textMuted
-                                        font.pointSize: CompanyTheme.fontTiny
-                                        font.family: CompanyTheme.fontMono
+                                        color: SettingsStyle.textMuted
+                                        font.pixelSize: 11
+                                        font.family: SettingsStyle.fontMono
                                     }
                                 }
 
-                                Rectangle { Layout.fillWidth: true; height: 1; color: CompanyTheme.borderCard }
+                                // Rectangle { Layout.fillWidth: true; height: 1; color: CompanyTheme.borderCard }
 
                                 // Empty State
                                 ColumnLayout {
@@ -3231,9 +4479,10 @@ Item {
                                                 Layout.preferredWidth: 90
                                             }
 
-                                            CompanyButton {
+                                            SettingsButton {
                                                 text: qsTr("Delete")
-                                                isOutline: true
+                                                // isOutline: true
+                                                danger: true
                                                 enabled: !tileSetRow.object.deleting && !root._currentlyImportOrExporting
                                                 onClicked: {
                                                     if (root._mapEngineManager && tileSetRow.object) {
@@ -3257,59 +4506,61 @@ Item {
                         spacing: CompanyTheme.spacingMd
                         visible: root.activeSubTab === "TETHER"
 
+                        SectionToolbar { title: qsTr("TETHER STATION") }
+
                         readonly property var _tether: (typeof SafeTManager !== "undefined" && SafeTManager) ? SafeTManager : (typeof safeTManager !== "undefined" ? safeTManager : null)
 
                         // 1. HARDWARE LINK & PROTOCOL CONFIGURATION
-                        Rectangle {
-                            Layout.fillWidth: true
-                            radius: CompanyTheme.radiusMd
-                            color: CompanyTheme.bgCard
-                            border.color: CompanyTheme.borderCard
-                            border.width: 1
-                            implicitHeight: tetherLinkCol.implicitHeight + CompanyTheme.spacingLg * 2
+                        SettingsSection {
+                            id: tetherLinkSection
+                            title: qsTr("SAFE-T TETHER STATION TRANSPORT INTERFACE")
+                            iconName: "activity"
+                            statusText: tetherSettingsCol._tether ? tetherSettingsCol._tether.connectionStatus : "OFFLINE"
+                            statusKind: tetherSettingsCol._tether && tetherSettingsCol._tether.isConnected ? "ok" : "idle"
+                            expanded: true
+                            onHeaderClicked: root._toggleSection(tetherLinkSection)
 
                             ColumnLayout {
                                 id: tetherLinkCol
-                                anchors.fill: parent
-                                anchors.margins: CompanyTheme.spacingLg
-                                spacing: CompanyTheme.spacingMd
+                                Layout.fillWidth: true
+                                spacing: 14
 
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: CompanyTheme.spacingSm
+                                // RowLayout {
+                                    // Layout.fillWidth: true
+                                    // spacing: CompanyTheme.spacingSm
 
-                                    IconVector { name: "activity"; size: 18; color: CompanyTheme.primary }
-                                    Text {
-                                        text: qsTr("SAFE-T TETHER STATION TRANSPORT INTERFACE")
-                                        color: CompanyTheme.textPrimary
-                                        font.bold: true
-                                        font.pointSize: CompanyTheme.fontH3
-                                    }
-                                    Item { Layout.fillWidth: true }
+                                    // IconVector { name: "activity"; size: 18; color: CompanyTheme.primary }
+                                    // Text {
+                                        // text: qsTr("SAFE-T TETHER STATION TRANSPORT INTERFACE")
+                                        // color: CompanyTheme.textPrimary
+                                        // font.bold: true
+                                        // font.pointSize: CompanyTheme.fontH3
+                                    // }
+                                    // Item { Layout.fillWidth: true }
 
-                                    Rectangle {
-                                        height: 22
-                                        implicitWidth: linkStatusText.implicitWidth + 12
-                                        radius: CompanyTheme.radiusSm
-                                        color: tetherSettingsCol._tether && tetherSettingsCol._tether.isConnected ? CompanyTheme.primaryDim : CompanyTheme.bgCardSecondary
-                                        border.color: tetherSettingsCol._tether && tetherSettingsCol._tether.isConnected ? CompanyTheme.primary : CompanyTheme.borderCard
-                                        border.width: 1
-                                        Text {
-                                            id: linkStatusText
-                                            anchors.centerIn: parent
-                                            text: tetherSettingsCol._tether ? tetherSettingsCol._tether.connectionStatus : "OFFLINE"
-                                            color: tetherSettingsCol._tether && tetherSettingsCol._tether.isConnected ? CompanyTheme.primary : CompanyTheme.textSecondary
-                                            font.pointSize: CompanyTheme.fontTiny
-                                            font.bold: true
-                                        }
-                                    }
-                                }
+                                    // Rectangle {
+                                        // height: 22
+                                        // implicitWidth: linkStatusText.implicitWidth + 12
+                                        // radius: CompanyTheme.radiusSm
+                                        // color: tetherSettingsCol._tether && tetherSettingsCol._tether.isConnected ? CompanyTheme.primaryDim : CompanyTheme.bgCardSecondary
+                                        // border.color: tetherSettingsCol._tether && tetherSettingsCol._tether.isConnected ? CompanyTheme.primary : CompanyTheme.borderCard
+                                        // border.width: 1
+                                        // Text {
+                                            // id: linkStatusText
+                                            // anchors.centerIn: parent
+                                            // text: tetherSettingsCol._tether ? tetherSettingsCol._tether.connectionStatus : "OFFLINE"
+                                            // color: tetherSettingsCol._tether && tetherSettingsCol._tether.isConnected ? CompanyTheme.primary : CompanyTheme.textSecondary
+                                            // font.pointSize: CompanyTheme.fontTiny
+                                            // font.bold: true
+                                        // }
+                                    // }
+                                // }
 
-                                Text {
-                                    text: qsTr("Configure communication link between IZI GCS and the physical/simulated Elistair SAFE-T station.")
-                                    color: CompanyTheme.textMuted
-                                    font.pointSize: CompanyTheme.fontSmall
-                                }
+                                // Text {
+                                    // text: qsTr("Configure communication link between IZI GCS and the physical/simulated Elistair SAFE-T station.")
+                                    // color: CompanyTheme.textMuted
+                                    // font.pointSize: CompanyTheme.fontSmall
+                                // }
 
                                 // Transport Type Selector
                                 RowLayout {
@@ -3328,8 +4579,8 @@ Item {
                                             Layout.fillWidth: true
                                             height: 48
                                             radius: CompanyTheme.radiusSm
-                                            color: isSelected ? CompanyTheme.primaryDim : CompanyTheme.bgCardSecondary
-                                            border.color: isSelected ? CompanyTheme.primary : CompanyTheme.borderCard
+                                            color: isSelected ? SettingsStyle.bgSelected : SettingsStyle.bgInput
+                                            border.color: isSelected ? SettingsStyle.borderStrong : SettingsStyle.border
                                             border.width: isSelected ? 1.5 : 1
 
                                             ColumnLayout {
@@ -3337,7 +4588,7 @@ Item {
                                                 spacing: 2
                                                 Text {
                                                     text: modelData.label
-                                                    color: isSelected ? CompanyTheme.primary : CompanyTheme.textPrimary
+                                                    color: isSelected ? SettingsStyle.textPrimary : SettingsStyle.textSecondary
                                                     font.bold: isSelected
                                                     font.pointSize: CompanyTheme.fontSmall
                                                     Layout.alignment: Qt.AlignHCenter
@@ -3377,9 +4628,9 @@ Item {
                                         Rectangle {
                                             Layout.fillWidth: true
                                             height: 34
-                                            radius: CompanyTheme.radiusSm
-                                            color: CompanyTheme.bgInput
-                                            border.color: CompanyTheme.borderCard
+                                            radius: SettingsStyle.radiusControl
+                                            color: SettingsStyle.bgInput
+                                            border.color: SettingsStyle.borderStrong
                                             border.width: 1
                                             TextInput {
                                                 id: tetherEndpointInput
@@ -3401,9 +4652,9 @@ Item {
                                         Rectangle {
                                             Layout.fillWidth: true
                                             height: 34
-                                            radius: CompanyTheme.radiusSm
-                                            color: CompanyTheme.bgInput
-                                            border.color: CompanyTheme.borderCard
+                                            radius: SettingsStyle.radiusControl
+                                            color: SettingsStyle.bgInput
+                                            border.color: SettingsStyle.borderStrong
                                             border.width: 1
                                             TextInput {
                                                 id: tetherPortInput
@@ -3423,8 +4674,9 @@ Item {
                                     Layout.fillWidth: true
                                     spacing: CompanyTheme.spacingMd
 
-                                    CompanyButton {
+                                    SettingsButton {
                                         text: qsTr("CONNECT TETHER LINK")
+                                        primary: true
                                         onClicked: {
                                             if (tetherSettingsCol._tether) {
                                                 tetherSettingsCol._tether.connectLink(tetherEndpointInput.text, parseInt(tetherPortInput.text))
@@ -3432,9 +4684,9 @@ Item {
                                         }
                                     }
 
-                                    CompanyButton {
+                                    SettingsButton {
                                         text: qsTr("DISCONNECT")
-                                        isOutline: true
+                                        // isOutline: true
                                         onClicked: {
                                             if (tetherSettingsCol._tether) {
                                                 tetherSettingsCol._tether.disconnectLink()
@@ -3446,31 +4698,39 @@ Item {
                         }
 
                         // 2. OPERATIONAL LIMITS & TACTICAL SETPOINTS
-                        Rectangle {
-                            Layout.fillWidth: true
-                            radius: CompanyTheme.radiusMd
-                            color: CompanyTheme.bgCard
-                            border.color: CompanyTheme.borderCard
-                            border.width: 1
-                            implicitHeight: tetherLimitsCol.implicitHeight + CompanyTheme.spacingLg * 2
+                        SettingsSection {
+                            id: tetherLimitsSection
+                            title: qsTr("PILOT SAFETY THRESHOLDS & ALARM LIMITS")
+                            iconName: "sliders"
+                            showActions: true
+                            onHeaderClicked: root._toggleSection(tetherLimitsSection)
+                            onResetRequested: {
+                                // SAFE-T default limits: 45 N hover, 50 m length, 120 N critical
+                                tetherLimitsSection.discard()
+                                var t = tetherSettingsCol._tether
+                                if (t) {
+                                    tetherLimitsSection.stage("tTension", "45", function() { t.setTargetTension(45) })
+                                    tetherLimitsSection.stage("tMaxLen", "50", function() { t.setMaxTetherLength(50) })
+                                    tetherLimitsSection.stage("tHighTension", "120", function() { t.setHighTensionLimit(120) })
+                                }
+                            }
 
                             ColumnLayout {
                                 id: tetherLimitsCol
-                                anchors.fill: parent
-                                anchors.margins: CompanyTheme.spacingLg
-                                spacing: CompanyTheme.spacingMd
+                                Layout.fillWidth: true
+                                spacing: 14
 
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: CompanyTheme.spacingSm
-                                    IconVector { name: "sliders"; size: 18; color: CompanyTheme.warning }
-                                    Text {
-                                        text: qsTr("PILOT SAFETY THRESHOLDS & ALARM LIMITS")
-                                        color: CompanyTheme.textPrimary
-                                        font.bold: true
-                                        font.pointSize: CompanyTheme.fontH3
-                                    }
-                                }
+                                // RowLayout {
+                                    // Layout.fillWidth: true
+                                    // spacing: CompanyTheme.spacingSm
+                                    // IconVector { name: "sliders"; size: 18; color: CompanyTheme.warning }
+                                    // Text {
+                                        // text: qsTr("PILOT SAFETY THRESHOLDS & ALARM LIMITS")
+                                        // color: CompanyTheme.textPrimary
+                                        // font.bold: true
+                                        // font.pointSize: CompanyTheme.fontH3
+                                    // }
+                                // }
 
                                 GridLayout {
                                     Layout.fillWidth: true
@@ -3486,9 +4746,9 @@ Item {
                                         Rectangle {
                                             Layout.fillWidth: true
                                             height: 34
-                                            radius: CompanyTheme.radiusSm
-                                            color: CompanyTheme.bgInput
-                                            border.color: CompanyTheme.borderCard
+                                            radius: SettingsStyle.radiusControl
+                                            color: SettingsStyle.bgInput
+                                            border.color: SettingsStyle.borderStrong
                                             border.width: 1
                                             TextInput {
                                                 anchors.fill: parent
@@ -3496,8 +4756,8 @@ Item {
                                                 verticalAlignment: TextInput.AlignVCenter
                                                 color: CompanyTheme.textPrimary
                                                 font.family: CompanyTheme.fontMono
-                                                text: tetherSettingsCol._tether ? tetherSettingsCol._tether.targetTension.toFixed(0) : "45"
-                                                onEditingFinished: if (tetherSettingsCol._tether) tetherSettingsCol._tether.setTargetTension(parseFloat(text))
+                                                text: tetherLimitsSection.value("tTension", tetherSettingsCol._tether ? tetherSettingsCol._tether.targetTension.toFixed(0) : "45")
+                                                onTextEdited: tetherLimitsSection.stage("tTension", text, function() { if (tetherSettingsCol._tether) tetherSettingsCol._tether.setTargetTension(parseFloat(text)) })
                                             }
                                         }
                                     }
@@ -3510,9 +4770,9 @@ Item {
                                         Rectangle {
                                             Layout.fillWidth: true
                                             height: 34
-                                            radius: CompanyTheme.radiusSm
-                                            color: CompanyTheme.bgInput
-                                            border.color: CompanyTheme.borderCard
+                                            radius: SettingsStyle.radiusControl
+                                            color: SettingsStyle.bgInput
+                                            border.color: SettingsStyle.borderStrong
                                             border.width: 1
                                             TextInput {
                                                 anchors.fill: parent
@@ -3520,8 +4780,8 @@ Item {
                                                 verticalAlignment: TextInput.AlignVCenter
                                                 color: CompanyTheme.textPrimary
                                                 font.family: CompanyTheme.fontMono
-                                                text: tetherSettingsCol._tether ? tetherSettingsCol._tether.maxTetherLength.toFixed(0) : "50"
-                                                onEditingFinished: if (tetherSettingsCol._tether) tetherSettingsCol._tether.setMaxTetherLength(parseFloat(text))
+                                                text: tetherLimitsSection.value("tMaxLen", tetherSettingsCol._tether ? tetherSettingsCol._tether.maxTetherLength.toFixed(0) : "50")
+                                                onTextEdited: tetherLimitsSection.stage("tMaxLen", text, function() { if (tetherSettingsCol._tether) tetherSettingsCol._tether.setMaxTetherLength(parseFloat(text)) })
                                             }
                                         }
                                     }
@@ -3534,9 +4794,9 @@ Item {
                                         Rectangle {
                                             Layout.fillWidth: true
                                             height: 34
-                                            radius: CompanyTheme.radiusSm
-                                            color: CompanyTheme.bgInput
-                                            border.color: CompanyTheme.borderCard
+                                            radius: SettingsStyle.radiusControl
+                                            color: SettingsStyle.bgInput
+                                            border.color: SettingsStyle.borderStrong
                                             border.width: 1
                                             TextInput {
                                                 anchors.fill: parent
@@ -3544,8 +4804,8 @@ Item {
                                                 verticalAlignment: TextInput.AlignVCenter
                                                 color: CompanyTheme.danger
                                                 font.family: CompanyTheme.fontMono
-                                                text: tetherSettingsCol._tether ? tetherSettingsCol._tether.highTensionLimit.toFixed(0) : "120"
-                                                onEditingFinished: if (tetherSettingsCol._tether) tetherSettingsCol._tether.setHighTensionLimit(parseFloat(text))
+                                                text: tetherLimitsSection.value("tHighTension", tetherSettingsCol._tether ? tetherSettingsCol._tether.highTensionLimit.toFixed(0) : "120")
+                                                onTextEdited: tetherLimitsSection.stage("tHighTension", text, function() { if (tetherSettingsCol._tether) tetherSettingsCol._tether.setHighTensionLimit(parseFloat(text)) })
                                             }
                                         }
                                     }
@@ -3554,82 +4814,90 @@ Item {
                         }
 
                         // 3. GROUND WINCH CALIBRATION & PILOT COMMANDS
-                        Rectangle {
-                            Layout.fillWidth: true
-                            radius: CompanyTheme.radiusMd
-                            color: CompanyTheme.bgCard
-                            border.color: CompanyTheme.borderCard
-                            border.width: 1
-                            implicitHeight: tetherWinchCol.implicitHeight + CompanyTheme.spacingLg * 2
+                        SettingsSection {
+                            id: tetherWinchSection
+                            title: qsTr("WINCH CONTROL, POWER & GROUND CALIBRATION")
+                            iconName: "terminal"
+                            statusText: tetherSettingsCol._tether && tetherSettingsCol._tether.powerOutputEnabled ? qsTr("400V HVDC ACTIVE") : qsTr("HVDC DISCONNECTED")
+                            statusKind: tetherSettingsCol._tether && tetherSettingsCol._tether.powerOutputEnabled ? "ok" : "error"
+                            showActions: true
+                            onHeaderClicked: root._toggleSection(tetherWinchSection)
+                            onResetRequested: {
+                                // SAFE-T default motor torque setpoint: 100 %
+                                tetherWinchSection.discard()
+                                var t = tetherSettingsCol._tether
+                                if (t) {
+                                    tetherWinchSection.stage("tTorque", "100%", function() { t.setMotorTorque(100) })
+                                }
+                            }
 
                             ColumnLayout {
                                 id: tetherWinchCol
-                                anchors.fill: parent
-                                anchors.margins: CompanyTheme.spacingLg
-                                spacing: CompanyTheme.spacingMd
+                                Layout.fillWidth: true
+                                spacing: 14
 
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: CompanyTheme.spacingSm
-                                    IconVector { name: "terminal"; size: 18; color: CompanyTheme.primary }
-                                    Text {
-                                        text: qsTr("WINCH CONTROL, POWER & GROUND CALIBRATION")
-                                        color: CompanyTheme.textPrimary
-                                        font.bold: true
-                                        font.pointSize: CompanyTheme.fontH3
-                                    }
-                                    Item { Layout.fillWidth: true }
+                                // RowLayout {
+                                    // Layout.fillWidth: true
+                                    // spacing: CompanyTheme.spacingSm
+                                    // IconVector { name: "terminal"; size: 18; color: CompanyTheme.primary }
+                                    // Text {
+                                        // text: qsTr("WINCH CONTROL, POWER & GROUND CALIBRATION")
+                                        // color: CompanyTheme.textPrimary
+                                        // font.bold: true
+                                        // font.pointSize: CompanyTheme.fontH3
+                                    // }
+                                    // Item { Layout.fillWidth: true }
 
-                                    // Power Output Status Badge
-                                    Rectangle {
-                                        height: 22
-                                        implicitWidth: pwrStatusText.implicitWidth + 12
-                                        radius: CompanyTheme.radiusSm
-                                        color: tetherSettingsCol._tether && tetherSettingsCol._tether.powerOutputEnabled ? CompanyTheme.primaryDim : Qt.rgba(CompanyTheme.danger.r, CompanyTheme.danger.g, CompanyTheme.danger.b, 0.2)
-                                        border.color: tetherSettingsCol._tether && tetherSettingsCol._tether.powerOutputEnabled ? CompanyTheme.primary : CompanyTheme.danger
-                                        border.width: 1
-                                        Text {
-                                            id: pwrStatusText
-                                            anchors.centerIn: parent
-                                            text: tetherSettingsCol._tether && tetherSettingsCol._tether.powerOutputEnabled ? qsTr("400V HVDC ACTIVE") : qsTr("HVDC DISCONNECTED")
-                                            color: tetherSettingsCol._tether && tetherSettingsCol._tether.powerOutputEnabled ? CompanyTheme.primary : CompanyTheme.danger
-                                            font.pointSize: CompanyTheme.fontTiny
-                                            font.bold: true
-                                        }
-                                    }
-                                }
+                                    // // Power Output Status Badge
+                                    // Rectangle {
+                                        // height: 22
+                                        // implicitWidth: pwrStatusText.implicitWidth + 12
+                                        // radius: CompanyTheme.radiusSm
+                                        // color: tetherSettingsCol._tether && tetherSettingsCol._tether.powerOutputEnabled ? CompanyTheme.primaryDim : Qt.rgba(CompanyTheme.danger.r, CompanyTheme.danger.g, CompanyTheme.danger.b, 0.2)
+                                        // border.color: tetherSettingsCol._tether && tetherSettingsCol._tether.powerOutputEnabled ? CompanyTheme.primary : CompanyTheme.danger
+                                        // border.width: 1
+                                        // Text {
+                                            // id: pwrStatusText
+                                            // anchors.centerIn: parent
+                                            // text: tetherSettingsCol._tether && tetherSettingsCol._tether.powerOutputEnabled ? qsTr("400V HVDC ACTIVE") : qsTr("HVDC DISCONNECTED")
+                                            // color: tetherSettingsCol._tether && tetherSettingsCol._tether.powerOutputEnabled ? CompanyTheme.primary : CompanyTheme.danger
+                                            // font.pointSize: CompanyTheme.fontTiny
+                                            // font.bold: true
+                                        // }
+                                    // }
+                                // }
 
                                 // Winch Mode & Jog Action Buttons
                                 RowLayout {
                                     Layout.fillWidth: true
                                     spacing: 8
 
-                                    CompanyButton {
+                                    SettingsButton {
                                         text: qsTr("ZERO CABLE LENGTH")
-                                        isOutline: true
+                                        // isOutline: true
                                         onClicked: if (tetherSettingsCol._tether) tetherSettingsCol._tether.zeroCableLength()
                                     }
 
-                                    CompanyButton {
+                                    SettingsButton {
                                         text: qsTr("AUTO TENSION")
                                         onClicked: if (tetherSettingsCol._tether) tetherSettingsCol._tether.autoTension()
                                     }
 
-                                    CompanyButton {
+                                    SettingsButton {
                                         text: qsTr("HOLD / BRAKE")
-                                        isOutline: true
+                                        // isOutline: true
                                         onClicked: if (tetherSettingsCol._tether) tetherSettingsCol._tether.holdTether()
                                     }
 
-                                    CompanyButton {
+                                    SettingsButton {
                                         text: qsTr("REEL IN (DESCENT)")
-                                        isOutline: true
+                                        // isOutline: true
                                         onClicked: if (tetherSettingsCol._tether) tetherSettingsCol._tether.reelIn()
                                     }
 
-                                    CompanyButton {
+                                    SettingsButton {
                                         text: qsTr("REEL OUT (CLIMB)")
-                                        isOutline: true
+                                        // isOutline: true
                                         onClicked: if (tetherSettingsCol._tether) tetherSettingsCol._tether.reelOut()
                                     }
 
@@ -3662,9 +4930,9 @@ Item {
                                     Layout.fillWidth: true
                                     spacing: CompanyTheme.spacingMd
 
-                                    CompanyButton {
+                                    SettingsButton {
                                         text: tetherSettingsCol._tether && tetherSettingsCol._tether.powerOutputEnabled ? qsTr("DISABLE HVDC POWER") : qsTr("ENABLE HVDC POWER")
-                                        isOutline: tetherSettingsCol._tether && tetherSettingsCol._tether.powerOutputEnabled
+                                        // isOutline: tetherSettingsCol._tether && tetherSettingsCol._tether.powerOutputEnabled
                                         onClicked: {
                                             if (tetherSettingsCol._tether) {
                                                 tetherSettingsCol._tether.setPowerOutput(!tetherSettingsCol._tether.powerOutputEnabled)
@@ -3681,9 +4949,9 @@ Item {
                                     Rectangle {
                                         width: 80
                                         height: 30
-                                        radius: CompanyTheme.radiusSm
-                                        color: CompanyTheme.bgInput
-                                        border.color: CompanyTheme.borderCard
+                                        radius: SettingsStyle.radiusControl
+                                        color: SettingsStyle.bgInput
+                                        border.color: SettingsStyle.borderStrong
                                         border.width: 1
                                         TextInput {
                                             anchors.fill: parent
@@ -3692,13 +4960,13 @@ Item {
                                             horizontalAlignment: TextInput.AlignHCenter
                                             color: CompanyTheme.textPrimary
                                             font.family: CompanyTheme.fontMono
-                                            text: tetherSettingsCol._tether ? tetherSettingsCol._tether.motorTorquePct.toFixed(0) + "%" : "100%"
-                                            onEditingFinished: {
+                                            text: tetherWinchSection.value("tTorque", tetherSettingsCol._tether ? tetherSettingsCol._tether.motorTorquePct.toFixed(0) + "%" : "100%")
+                                            onTextEdited: tetherWinchSection.stage("tTorque", text, function() {
                                                 if (tetherSettingsCol._tether) {
                                                     var val = parseFloat(text.replace("%", ""))
                                                     if (!isNaN(val)) tetherSettingsCol._tether.setMotorTorque(val)
                                                 }
-                                            }
+                                            })
                                         }
                                     }
                                 }
@@ -3706,49 +4974,48 @@ Item {
                         }
 
                         // 4. TETHER BLACKBOX FLIGHT RECORDER (CSV LOGGING)
-                        Rectangle {
-                            Layout.fillWidth: true
-                            radius: CompanyTheme.radiusMd
-                            color: CompanyTheme.bgCard
-                            border.color: CompanyTheme.borderCard
-                            border.width: 1
-                            implicitHeight: tetherLogCol.implicitHeight + CompanyTheme.spacingLg * 2
+                        SettingsSection {
+                            id: tetherLogSection
+                            title: qsTr("TETHER BLACKBOX DATA RECORDER")
+                            iconName: "database"
+                            statusText: tetherSettingsCol._tether && tetherSettingsCol._tether.isLogging ? qsTr("RECORDING (%1 RECS)").arg(tetherSettingsCol._tether.loggedRecordsCount) : qsTr("RECORDER IDLE")
+                            statusKind: tetherSettingsCol._tether && tetherSettingsCol._tether.isLogging ? "error" : "idle"
+                            onHeaderClicked: root._toggleSection(tetherLogSection)
 
                             ColumnLayout {
                                 id: tetherLogCol
-                                anchors.fill: parent
-                                anchors.margins: CompanyTheme.spacingLg
-                                spacing: CompanyTheme.spacingMd
+                                Layout.fillWidth: true
+                                spacing: 14
 
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: CompanyTheme.spacingSm
-                                    IconVector { name: "database"; size: 18; color: CompanyTheme.primary }
-                                    Text {
-                                        text: qsTr("TETHER BLACKBOX DATA RECORDER")
-                                        color: CompanyTheme.textPrimary
-                                        font.bold: true
-                                        font.pointSize: CompanyTheme.fontH3
-                                    }
-                                    Item { Layout.fillWidth: true }
+                                // RowLayout {
+                                    // Layout.fillWidth: true
+                                    // spacing: CompanyTheme.spacingSm
+                                    // IconVector { name: "database"; size: 18; color: CompanyTheme.primary }
+                                    // Text {
+                                        // text: qsTr("TETHER BLACKBOX DATA RECORDER")
+                                        // color: CompanyTheme.textPrimary
+                                        // font.bold: true
+                                        // font.pointSize: CompanyTheme.fontH3
+                                    // }
+                                    // Item { Layout.fillWidth: true }
 
-                                    Rectangle {
-                                        height: 22
-                                        implicitWidth: logBadgeText.implicitWidth + 12
-                                        radius: CompanyTheme.radiusSm
-                                        color: tetherSettingsCol._tether && tetherSettingsCol._tether.isLogging ? Qt.rgba(CompanyTheme.danger.r, CompanyTheme.danger.g, CompanyTheme.danger.b, 0.25) : CompanyTheme.bgCardSecondary
-                                        border.color: tetherSettingsCol._tether && tetherSettingsCol._tether.isLogging ? CompanyTheme.danger : CompanyTheme.borderCard
-                                        border.width: 1
-                                        Text {
-                                            id: logBadgeText
-                                            anchors.centerIn: parent
-                                            text: tetherSettingsCol._tether && tetherSettingsCol._tether.isLogging ? qsTr("RECORDING (%1 RECS)").arg(tetherSettingsCol._tether.loggedRecordsCount) : qsTr("RECORDER IDLE")
-                                            color: tetherSettingsCol._tether && tetherSettingsCol._tether.isLogging ? CompanyTheme.danger : CompanyTheme.textMuted
-                                            font.pointSize: CompanyTheme.fontTiny
-                                            font.bold: true
-                                        }
-                                    }
-                                }
+                                    // Rectangle {
+                                        // height: 22
+                                        // implicitWidth: logBadgeText.implicitWidth + 12
+                                        // radius: CompanyTheme.radiusSm
+                                        // color: tetherSettingsCol._tether && tetherSettingsCol._tether.isLogging ? Qt.rgba(CompanyTheme.danger.r, CompanyTheme.danger.g, CompanyTheme.danger.b, 0.25) : CompanyTheme.bgCardSecondary
+                                        // border.color: tetherSettingsCol._tether && tetherSettingsCol._tether.isLogging ? CompanyTheme.danger : CompanyTheme.borderCard
+                                        // border.width: 1
+                                        // Text {
+                                            // id: logBadgeText
+                                            // anchors.centerIn: parent
+                                            // text: tetherSettingsCol._tether && tetherSettingsCol._tether.isLogging ? qsTr("RECORDING (%1 RECS)").arg(tetherSettingsCol._tether.loggedRecordsCount) : qsTr("RECORDER IDLE")
+                                            // color: tetherSettingsCol._tether && tetherSettingsCol._tether.isLogging ? CompanyTheme.danger : CompanyTheme.textMuted
+                                            // font.pointSize: CompanyTheme.fontTiny
+                                            // font.bold: true
+                                        // }
+                                    // }
+                                // }
 
                                 Text {
                                     text: qsTr("Log File: ") + (tetherSettingsCol._tether && tetherSettingsCol._tether.currentLogFile !== "" ? tetherSettingsCol._tether.currentLogFile : qsTr("None (Saved to Documents/QGroundControl/TetherLogs)"))
@@ -3763,9 +5030,9 @@ Item {
                                     Layout.fillWidth: true
                                     spacing: CompanyTheme.spacingMd
 
-                                    CompanyButton {
+                                    SettingsButton {
                                         text: tetherSettingsCol._tether && tetherSettingsCol._tether.isLogging ? qsTr("STOP RECORDING") : qsTr("START BLACKBOX RECORDING")
-                                        isOutline: tetherSettingsCol._tether && tetherSettingsCol._tether.isLogging
+                                        // isOutline: tetherSettingsCol._tether && tetherSettingsCol._tether.isLogging
                                         onClicked: {
                                             if (tetherSettingsCol._tether) {
                                                 if (tetherSettingsCol._tether.isLogging) {
@@ -3777,9 +5044,9 @@ Item {
                                         }
                                     }
 
-                                    CompanyButton {
+                                    SettingsButton {
                                         text: tetherSettingsCol._tether && tetherSettingsCol._tether.autoLogOnConnect ? qsTr("AUTO-LOG ON CONNECT: ENABLED") : qsTr("AUTO-LOG ON CONNECT: DISABLED")
-                                        isOutline: !(tetherSettingsCol._tether && tetherSettingsCol._tether.autoLogOnConnect)
+                                        // isOutline: !(tetherSettingsCol._tether && tetherSettingsCol._tether.autoLogOnConnect)
                                         onClicked: {
                                             if (tetherSettingsCol._tether) {
                                                 tetherSettingsCol._tether.setAutoLogOnConnect(!tetherSettingsCol._tether.autoLogOnConnect)
@@ -3791,37 +5058,34 @@ Item {
                         }
 
                         // 5. TETHER PAYLOAD IP CAMERA (RTSP STREAM CONFIGURATION)
-                        Rectangle {
-                            Layout.fillWidth: true
-                            radius: CompanyTheme.radiusMd
-                            color: CompanyTheme.bgCard
-                            border.color: CompanyTheme.borderCard
-                            border.width: 1
-                            implicitHeight: tetherRtspCol.implicitHeight + CompanyTheme.spacingLg * 2
+                        SettingsSection {
+                            id: tetherRtspSection
+                            title: qsTr("PAYLOAD IP CAMERA (RTSP STREAM CONFIGURATION)")
+                            iconName: "video"
+                            onHeaderClicked: root._toggleSection(tetherRtspSection)
 
                             ColumnLayout {
                                 id: tetherRtspCol
-                                anchors.fill: parent
-                                anchors.margins: CompanyTheme.spacingLg
-                                spacing: CompanyTheme.spacingMd
+                                Layout.fillWidth: true
+                                spacing: 14
 
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: CompanyTheme.spacingSm
-                                    IconVector { name: "video"; size: 18; color: CompanyTheme.primary }
-                                    Text {
-                                        text: qsTr("PAYLOAD IP CAMERA (RTSP STREAM CONFIGURATION)")
-                                        color: CompanyTheme.textPrimary
-                                        font.bold: true
-                                        font.pointSize: CompanyTheme.fontH3
-                                    }
-                                }
+                                // RowLayout {
+                                    // Layout.fillWidth: true
+                                    // spacing: CompanyTheme.spacingSm
+                                    // IconVector { name: "video"; size: 18; color: CompanyTheme.primary }
+                                    // Text {
+                                        // text: qsTr("PAYLOAD IP CAMERA (RTSP STREAM CONFIGURATION)")
+                                        // color: CompanyTheme.textPrimary
+                                        // font.bold: true
+                                        // font.pointSize: CompanyTheme.fontH3
+                                    // }
+                                // }
 
-                                Text {
-                                    text: qsTr("Configure high-definition RTSP video ingestion transmitted over the tether optical / Ethernet link.")
-                                    color: CompanyTheme.textMuted
-                                    font.pointSize: CompanyTheme.fontSmall
-                                }
+                                // Text {
+                                    // text: qsTr("Configure high-definition RTSP video ingestion transmitted over the tether optical / Ethernet link.")
+                                    // color: CompanyTheme.textMuted
+                                    // font.pointSize: CompanyTheme.fontSmall
+                                // }
 
                                 RowLayout {
                                     Layout.fillWidth: true
@@ -3830,9 +5094,9 @@ Item {
                                     Rectangle {
                                         Layout.fillWidth: true
                                         height: 34
-                                        radius: CompanyTheme.radiusSm
-                                        color: CompanyTheme.bgInput
-                                        border.color: CompanyTheme.borderCard
+                                        radius: SettingsStyle.radiusControl
+                                        color: SettingsStyle.bgInput
+                                        border.color: SettingsStyle.borderStrong
                                         border.width: 1
                                         TextInput {
                                             id: tetherRtspUrlInput
@@ -3846,8 +5110,9 @@ Item {
                                         }
                                     }
 
-                                    CompanyButton {
+                                    SettingsButton {
                                         text: qsTr("APPLY & CONNECT RTSP")
+                                        primary: true
                                         onClicked: {
                                             if (root._videoSettings) {
                                                 root._videoSettings.rtspUrl.rawValue = tetherRtspUrlInput.text
@@ -3860,39 +5125,36 @@ Item {
                         }
 
                         // 6. BENCH TESTING, SIMULATION & VOICE ANNUNCIATOR
-                        Rectangle {
-                            Layout.fillWidth: true
-                            radius: CompanyTheme.radiusMd
-                            color: CompanyTheme.bgCard
-                            border.color: CompanyTheme.borderCard
-                            border.width: 1
-                            implicitHeight: tetherBenchCol.implicitHeight + CompanyTheme.spacingLg * 2
+                        SettingsSection {
+                            id: tetherBenchSection
+                            title: qsTr("AUDIO ANNUNCIATOR & SIMULATION FAULT INJECTION")
+                            iconName: "volume-2"
+                            onHeaderClicked: root._toggleSection(tetherBenchSection)
 
                             ColumnLayout {
                                 id: tetherBenchCol
-                                anchors.fill: parent
-                                anchors.margins: CompanyTheme.spacingLg
-                                spacing: CompanyTheme.spacingMd
+                                Layout.fillWidth: true
+                                spacing: 14
 
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: CompanyTheme.spacingSm
-                                    IconVector { name: "volume-2"; size: 18; color: CompanyTheme.warning }
-                                    Text {
-                                        text: qsTr("AUDIO ANNUNCIATOR & SIMULATION FAULT INJECTION")
-                                        color: CompanyTheme.textPrimary
-                                        font.bold: true
-                                        font.pointSize: CompanyTheme.fontH3
-                                    }
-                                }
+                                // RowLayout {
+                                    // Layout.fillWidth: true
+                                    // spacing: CompanyTheme.spacingSm
+                                    // IconVector { name: "volume-2"; size: 18; color: CompanyTheme.warning }
+                                    // Text {
+                                        // text: qsTr("AUDIO ANNUNCIATOR & SIMULATION FAULT INJECTION")
+                                        // color: CompanyTheme.textPrimary
+                                        // font.bold: true
+                                        // font.pointSize: CompanyTheme.fontH3
+                                    // }
+                                // }
 
                                 RowLayout {
                                     Layout.fillWidth: true
                                     spacing: CompanyTheme.spacingMd
 
-                                    CompanyButton {
+                                    SettingsButton {
                                         text: tetherSettingsCol._tether && tetherSettingsCol._tether.voiceAlertsEnabled ? qsTr("VOICE ALERTS: ACTIVE") : qsTr("VOICE ALERTS: MUTED")
-                                        isOutline: !(tetherSettingsCol._tether && tetherSettingsCol._tether.voiceAlertsEnabled)
+                                        // isOutline: !(tetherSettingsCol._tether && tetherSettingsCol._tether.voiceAlertsEnabled)
                                         onClicked: {
                                             if (tetherSettingsCol._tether) {
                                                 tetherSettingsCol._tether.setVoiceAlertsEnabled(!tetherSettingsCol._tether.voiceAlertsEnabled)
@@ -3900,9 +5162,9 @@ Item {
                                         }
                                     }
 
-                                    CompanyButton {
+                                    SettingsButton {
                                         text: qsTr("TEST VOICE ALERT")
-                                        isOutline: true
+                                        // isOutline: true
                                         onClicked: {
                                             if (tetherSettingsCol._tether) {
                                                 tetherSettingsCol._tether.testVoiceAlert()
@@ -3910,9 +5172,9 @@ Item {
                                         }
                                     }
 
-                                    CompanyButton {
+                                    SettingsButton {
                                         text: qsTr("RESET HOVER TIMER")
-                                        isOutline: true
+                                        // isOutline: true
                                         onClicked: {
                                             if (tetherSettingsCol._tether) {
                                                 tetherSettingsCol._tether.resetHoverTimer()
@@ -3931,27 +5193,27 @@ Item {
                                     Layout.fillWidth: true
                                     spacing: 8
 
-                                    CompanyButton {
+                                    SettingsButton {
                                         text: qsTr("NORMAL FLIGHT")
-                                        isOutline: true
+                                        // isOutline: true
                                         onClicked: if (tetherSettingsCol._tether) tetherSettingsCol._tether.simulateFault("NORMAL")
                                     }
 
-                                    CompanyButton {
+                                    SettingsButton {
                                         text: qsTr("SIMULATE HIGH TENSION (138 N)")
-                                        isOutline: true
+                                        // isOutline: true
                                         onClicked: if (tetherSettingsCol._tether) tetherSettingsCol._tether.simulateFault("HIGH_TENSION")
                                     }
 
-                                    CompanyButton {
+                                    SettingsButton {
                                         text: qsTr("SIMULATE POWER SAG (280 V)")
-                                        isOutline: true
+                                        // isOutline: true
                                         onClicked: if (tetherSettingsCol._tether) tetherSettingsCol._tether.simulateFault("POWER_DROP")
                                     }
 
-                                    CompanyButton {
+                                    SettingsButton {
                                         text: qsTr("SIMULATE CABLE SLACK (8 N)")
-                                        isOutline: true
+                                        // isOutline: true
                                         onClicked: if (tetherSettingsCol._tether) tetherSettingsCol._tether.simulateFault("SLACK")
                                     }
                                 }
@@ -3970,6 +5232,8 @@ Item {
                 spacing: CompanyTheme.spacingMd
                 visible: root.activeSubTab === "JOYSTICK"
 
+                SectionToolbar { title: qsTr("JOYSTICK & RC") }
+
                 readonly property var _activeJoystick: (typeof joystickManager !== "undefined" && joystickManager) ? joystickManager.activeJoystick : null
                 readonly property bool _hasJoystick: _activeJoystick !== null
                 readonly property bool _isEnabled: _hasJoystick && (typeof joystickManager !== "undefined") && joystickManager.activeJoystickEnabledForActiveVehicle
@@ -3983,6 +5247,9 @@ Item {
                 property var liveRawValues: []
                 property var pressedButtonsMap: ({})
                 property bool isConfigPolling: false
+                property bool pendingEnableOnVehicle: false
+                property int selectedTransmitterMode: (_hasJoystick && _activeJoystick.settings && _activeJoystick.settings.transmitterMode) ? _activeJoystick.settings.transmitterMode.rawValue : 2
+                property string modeSaveStatus: ""
 
                 function startPolling() {
                     if (_activeJoystick && !isConfigPolling) {
@@ -4002,8 +5269,18 @@ Item {
                     }
                 }
 
+                function syncTransmitterModeFromSettings() {
+                    if (_activeJoystick && _activeJoystick.settings && _activeJoystick.settings.transmitterMode) {
+                        var m = _activeJoystick.settings.transmitterMode.rawValue
+                        if (m >= 1 && m <= 4) {
+                            selectedTransmitterMode = m
+                        }
+                    }
+                }
+
                 Component.onCompleted: {
-                    if (root.activeSubTab === "JOYSTICK") startPolling()
+                    syncTransmitterModeFromSettings()
+                    if (root.visible && root.activeSubTab === "JOYSTICK") startPolling()
                 }
 
                 Component.onDestruction: {
@@ -4013,10 +5290,52 @@ Item {
                 Connections {
                     target: root
                     function onActiveSubTabChanged() {
-                        if (root.activeSubTab === "JOYSTICK") {
+                        if (root.visible && root.activeSubTab === "JOYSTICK") {
                             joystickSubTabCol.startPolling()
                         } else {
                             joystickSubTabCol.stopPolling()
+                        }
+                    }
+                    function onVisibleChanged() {
+                        if (root.visible && root.activeSubTab === "JOYSTICK") {
+                            joystickSubTabCol.syncTransmitterModeFromSettings()
+                            joystickSubTabCol.startPolling()
+                        } else {
+                            joystickSubTabCol.stopPolling()
+                        }
+                    }
+                }
+
+                Connections {
+                    target: (joystickSubTabCol._activeJoystick && joystickSubTabCol._activeJoystick.settings) ? joystickSubTabCol._activeJoystick.settings.transmitterMode : null
+                    ignoreUnknownSignals: true
+                    function onRawValueChanged() {
+                        joystickSubTabCol.syncTransmitterModeFromSettings()
+                    }
+                }
+
+                Connections {
+                    target: joystickSubTabCol
+                    function on_ActiveJoystickChanged() {
+                        joystickSubTabCol.isConfigPolling = false
+                        if (joystickSubTabCol._activeJoystick && joystickSubTabCol._activeJoystick.settings && joystickSubTabCol._activeJoystick.settings.transmitterMode) {
+                            joystickSubTabCol.selectedTransmitterMode = joystickSubTabCol._activeJoystick.settings.transmitterMode.rawValue
+                        }
+                        if (root.visible && root.activeSubTab === "JOYSTICK") {
+                            joystickSubTabCol.startPolling()
+                        }
+                    }
+                }
+
+                Connections {
+                    target: CompanyTelemetry
+                    function onHasVehicleChanged() {
+                        if (CompanyTelemetry.hasVehicle && joystickSubTabCol.pendingEnableOnVehicle && typeof joystickManager !== "undefined" && joystickManager) {
+                            if (!joystickSubTabCol._isCalibrated && joystickSubTabCol._activeJoystick && joystickSubTabCol._activeJoystick.settings && joystickSubTabCol._activeJoystick.settings.calibrated) {
+                                joystickSubTabCol._activeJoystick.settings.calibrated.rawValue = true
+                            }
+                            joystickManager.activeJoystickEnabledForActiveVehicle = true
+                            joystickSubTabCol.pendingEnableOnVehicle = false
                         }
                     }
                 }
@@ -4048,47 +5367,58 @@ Item {
                 // ------------------------------------------------------------
                 // 1. DEVICE IDENTIFICATION & SELECTION CARD
                 // ------------------------------------------------------------
-                Rectangle {
-                    Layout.fillWidth: true
-                    radius: CompanyTheme.radiusMd
-                    color: CompanyTheme.bgCard
-                    border.color: CompanyTheme.borderCard
-                    border.width: 1
-                    implicitHeight: devCardCol.implicitHeight + CompanyTheme.spacingLg * 2
+                SettingsSection {
+                    id: transmitterSection
+                    title: qsTr("HARDWARE TRANSMITTER & JOYSTICK SUBSYSTEM")
+                    iconName: "joystick"
+                    statusText: !joystickSubTabCol._hasJoystick ? qsTr("NO CONTROLLER") : (joystickSubTabCol._isEnabled ? qsTr("ACTIVE") : qsTr("CONNECTED"))
+                    statusKind: !joystickSubTabCol._hasJoystick ? "error" : (joystickSubTabCol._isEnabled ? "ok" : "idle")
+                    expanded: true
+                    showActions: joystickSubTabCol._availableNames.length > 1
+                    onHeaderClicked: root._toggleSection(transmitterSection)
+                    onResetRequested: {
+                        // JoystickManagerSettings default active controller
+                        transmitterSection.discard()
+                        var jms = QGroundControl.settingsManager.joystickManagerSettings
+                        if (jms) {
+                            transmitterSection.stage("joyName", jms.activeJoystickName.defaultValue, function() { jms.activeJoystickName.rawValue = jms.activeJoystickName.defaultValue })
+                        }
+                    }
 
                     ColumnLayout {
                         id: devCardCol
-                        anchors.fill: parent
-                        anchors.margins: CompanyTheme.spacingLg
-                        spacing: CompanyTheme.spacingMd
+                        Layout.fillWidth: true
+                        spacing: 14
 
                         // Header
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: CompanyTheme.spacingSm
 
-                            IconVector {
-                                name: "joystick"
-                                size: 18
-                                color: joystickSubTabCol._isEnabled ? CompanyTheme.success : (joystickSubTabCol._hasJoystick ? CompanyTheme.primary : CompanyTheme.textSecondary)
-                            }
+                            // IconVector {
+                                // name: "joystick"
+                                // size: 18
+                                // color: joystickSubTabCol._isEnabled ? CompanyTheme.success : (joystickSubTabCol._hasJoystick ? CompanyTheme.primary : CompanyTheme.textSecondary)
+                            // }
 
-                            ColumnLayout {
-                                spacing: 2
-                                Layout.fillWidth: true
+                            // ColumnLayout {
+                                // spacing: 2
+                                // Layout.fillWidth: true
 
-                                Text {
-                                    text: qsTr("HARDWARE TRANSMITTER & JOYSTICK SUBSYSTEM")
-                                    color: CompanyTheme.textPrimary
-                                    font.pointSize: CompanyTheme.fontH2
-                                    font.bold: true
-                                }
-                                Text {
-                                    text: qsTr("Direct USB HID, Bluetooth, and handheld transmitter stick controls")
-                                    color: CompanyTheme.textSecondary
-                                    font.pointSize: CompanyTheme.fontSmall
-                                }
-                            }
+                                // Text {
+                                    // text: qsTr("HARDWARE TRANSMITTER & JOYSTICK SUBSYSTEM")
+                                    // color: CompanyTheme.textPrimary
+                                    // font.pointSize: CompanyTheme.fontH2
+                                    // font.bold: true
+                                // }
+                                // Text {
+                                    // text: qsTr("Direct USB HID, Bluetooth, and handheld transmitter stick controls")
+                                    // color: CompanyTheme.textSecondary
+                                    // font.pointSize: CompanyTheme.fontSmall
+                                // }
+                            // }
+
+                            Item { Layout.fillWidth: true }
 
                             // Status Badges
                             RowLayout {
@@ -4129,11 +5459,11 @@ Item {
                             }
                         }
 
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 1
-                            color: CompanyTheme.borderSubtle
-                        }
+                        // Rectangle {
+                            // Layout.fillWidth: true
+                            // Layout.preferredHeight: 1
+                            // color: CompanyTheme.borderSubtle
+                        // }
 
                         // Controller Selector (if multiple available)
                         RowLayout {
@@ -4155,19 +5485,20 @@ Item {
                                     delegate: Rectangle {
                                         id: joySelBtn
                                         required property string modelData
-                                        readonly property bool isSelected: joystickSubTabCol._activeJoystick && joystickSubTabCol._activeJoystick.name === joySelBtn.modelData
+                                        // readonly property bool isSelected: joystickSubTabCol._activeJoystick && joystickSubTabCol._activeJoystick.name === joySelBtn.modelData
+                                        readonly property bool isSelected: transmitterSection.value("joyName", joystickSubTabCol._activeJoystick ? joystickSubTabCol._activeJoystick.name : "") === joySelBtn.modelData
                                         implicitWidth: joySelText.implicitWidth + 16
                                         implicitHeight: 28
                                         radius: CompanyTheme.radiusSm
-                                        color: isSelected ? CompanyTheme.primary : CompanyTheme.bgCardSecondary
-                                        border.color: isSelected ? CompanyTheme.primary : CompanyTheme.borderCard
+                                        color: isSelected ? SettingsStyle.bgSelected : SettingsStyle.bgInput
+                                        border.color: isSelected ? SettingsStyle.borderStrong : SettingsStyle.border
                                         border.width: 1
 
                                         Text {
                                             id: joySelText
                                             anchors.centerIn: parent
                                             text: joySelBtn.modelData
-                                            color: joySelBtn.isSelected ? CompanyTheme.textLight : CompanyTheme.textSecondary
+                                            color: joySelBtn.isSelected ? SettingsStyle.textPrimary : SettingsStyle.textSecondary
                                             font.pointSize: 8
                                             font.bold: joySelBtn.isSelected
                                         }
@@ -4175,11 +5506,11 @@ Item {
                                         MouseArea {
                                             anchors.fill: parent
                                             cursorShape: Qt.PointingHandCursor
-                                            onClicked: {
+                                            onClicked: transmitterSection.stage("joyName", joySelBtn.modelData, function() {
                                                 if (QGroundControl.settingsManager.joystickManagerSettings) {
                                                     QGroundControl.settingsManager.joystickManagerSettings.activeJoystickName.rawValue = joySelBtn.modelData
                                                 }
-                                            }
+                                            })
                                         }
                                     }
                                 }
@@ -4194,9 +5525,9 @@ Item {
                             Rectangle {
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 46
-                                radius: CompanyTheme.radiusSm
-                                color: CompanyTheme.bgCardSecondary
-                                border.color: CompanyTheme.borderCard
+                                radius: 8
+                                color: SettingsStyle.bgInput
+                                border.color: SettingsStyle.border
 
                                 ColumnLayout {
                                     anchors.centerIn: parent
@@ -4212,9 +5543,9 @@ Item {
                             Rectangle {
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 46
-                                radius: CompanyTheme.radiusSm
-                                color: CompanyTheme.bgCardSecondary
-                                border.color: CompanyTheme.borderCard
+                                radius: 8
+                                color: SettingsStyle.bgInput
+                                border.color: SettingsStyle.border
 
                                 ColumnLayout {
                                     anchors.centerIn: parent
@@ -4230,9 +5561,9 @@ Item {
                             Rectangle {
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 46
-                                radius: CompanyTheme.radiusSm
-                                color: CompanyTheme.bgCardSecondary
-                                border.color: CompanyTheme.borderCard
+                                radius: 8
+                                color: SettingsStyle.bgInput
+                                border.color: SettingsStyle.border
 
                                 ColumnLayout {
                                     anchors.centerIn: parent
@@ -4248,9 +5579,9 @@ Item {
                             Rectangle {
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 46
-                                radius: CompanyTheme.radiusSm
-                                color: CompanyTheme.bgCardSecondary
-                                border.color: CompanyTheme.borderCard
+                                radius: 8
+                                color: SettingsStyle.bgInput
+                                border.color: SettingsStyle.border
 
                                 ColumnLayout {
                                     anchors.centerIn: parent
@@ -4281,7 +5612,7 @@ Item {
 
                                 IconVector { name: "alert-triangle"; size: 16; color: CompanyTheme.warning }
                                 Text {
-                                    text: qsTr("No physical HID controller detected. Connect a USB gamepad or ensure the Skydroid transmitter is in HID Mode.")
+                                    text: qsTr("No physical HID controller detected. Connect a USB gamepad or joystick.")
                                     color: CompanyTheme.textPrimary
                                     font.pointSize: CompanyTheme.fontSmall
                                     Layout.fillWidth: true
@@ -4294,39 +5625,39 @@ Item {
                 // ------------------------------------------------------------
                 // 2. MASTER FLIGHT CONTROL & SAFETY INTERLOCKS CARD
                 // ------------------------------------------------------------
-                Rectangle {
-                    Layout.fillWidth: true
-                    radius: CompanyTheme.radiusMd
-                    color: CompanyTheme.bgCard
-                    border.color: CompanyTheme.borderCard
-                    border.width: 1
-                    implicitHeight: controlCardCol.implicitHeight + CompanyTheme.spacingLg * 2
+                SettingsSection {
+                    id: flightControlSection
+                    title: qsTr("FLIGHT CONTROL & SAFETY INTERLOCKS")
+                    iconName: "shield"
+                    statusText: joystickSubTabCol._isEnabled ? qsTr("ENABLED") : qsTr("DISABLED")
+                    statusKind: joystickSubTabCol._isEnabled ? "ok" : "idle"
+                    showActions: false
+                    onHeaderClicked: root._toggleSection(flightControlSection)
 
                     ColumnLayout {
                         id: controlCardCol
-                        anchors.fill: parent
-                        anchors.margins: CompanyTheme.spacingLg
-                        spacing: CompanyTheme.spacingMd
+                        Layout.fillWidth: true
+                        spacing: 14
 
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: CompanyTheme.spacingSm
+                        // RowLayout {
+                            // Layout.fillWidth: true
+                            // spacing: CompanyTheme.spacingSm
 
-                            IconVector { name: "shield"; size: 18; color: CompanyTheme.primary }
-                            Text {
-                                text: qsTr("FLIGHT CONTROL & SAFETY INTERLOCKS")
-                                color: CompanyTheme.textPrimary
-                                font.pointSize: CompanyTheme.fontH2
-                                font.bold: true
-                                Layout.fillWidth: true
-                            }
-                        }
+                            // IconVector { name: "shield"; size: 18; color: CompanyTheme.primary }
+                            // Text {
+                                // text: qsTr("FLIGHT CONTROL & SAFETY INTERLOCKS")
+                                // color: CompanyTheme.textPrimary
+                                // font.pointSize: CompanyTheme.fontH2
+                                // font.bold: true
+                                // Layout.fillWidth: true
+                            // }
+                        // }
 
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 1
-                            color: CompanyTheme.borderSubtle
-                        }
+                        // Rectangle {
+                            // Layout.fillWidth: true
+                            // Layout.preferredHeight: 1
+                            // color: CompanyTheme.borderSubtle
+                        // }
 
                         // Master Toggle Row
                         RowLayout {
@@ -4344,17 +5675,34 @@ Item {
                                     font.bold: true
                                 }
                                 Text {
-                                    text: qsTr("Streams MAVLink MANUAL_CONTROL packets to the Cube Orange autopilot in real time")
-                                    color: CompanyTheme.textSecondary
-                                    font.pointSize: CompanyTheme.fontSmall
+                                    text: {
+                                        if (!root._hasVehicle) {
+                                            return joystickSubTabCol.pendingEnableOnVehicle
+                                                ? qsTr("No vehicle connected yet — joystick is armed and will auto-enable when a vehicle connects")
+                                                : qsTr("Connect a vehicle (or click to arm auto-enable on next vehicle connection)")
+                                        }
+                                        return qsTr("Streams MAVLink MANUAL_CONTROL packets to the autopilot in real time")
+                                    }
+                                    color: (!root._hasVehicle && joystickSubTabCol.pendingEnableOnVehicle) ? CompanyTheme.warning : SettingsStyle.textSecondary
+                                    font.family: SettingsStyle.fontUi
+                                    font.pixelSize: 11
                                 }
                             }
 
-                            CompanyButton {
-                                text: joystickSubTabCol._isEnabled ? qsTr("JOYSTICK: ENABLED (ACTIVE)") : qsTr("JOYSTICK: DISABLED (OFF)")
-                                isOutline: !joystickSubTabCol._isEnabled
+                            SettingsButton {
+                                text: {
+                                    if (joystickSubTabCol._isEnabled) return qsTr("JOYSTICK: ENABLED (ACTIVE)")
+                                    if (!root._hasVehicle && joystickSubTabCol.pendingEnableOnVehicle) return qsTr("JOYSTICK: ARMED (ON CONNECT)")
+                                    return qsTr("JOYSTICK: DISABLED (OFF)")
+                                }
+                                primary: joystickSubTabCol._isEnabled || joystickSubTabCol.pendingEnableOnVehicle
                                 enabled: joystickSubTabCol._hasJoystick
                                 onClicked: {
+                                    if (!joystickSubTabCol._hasJoystick) return
+                                    if (!root._hasVehicle) {
+                                        joystickSubTabCol.pendingEnableOnVehicle = !joystickSubTabCol.pendingEnableOnVehicle
+                                        return
+                                    }
                                     if (typeof joystickManager !== "undefined" && joystickManager) {
                                         if (!joystickSubTabCol._isCalibrated && !joystickSubTabCol._isEnabled) {
                                             if (joystickSubTabCol._activeJoystick && joystickSubTabCol._activeJoystick.settings && joystickSubTabCol._activeJoystick.settings.calibrated) {
@@ -4367,11 +5715,11 @@ Item {
                             }
                         }
 
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 1
-                            color: CompanyTheme.borderSubtle
-                        }
+                        // Rectangle {
+                            // Layout.fillWidth: true
+                            // Layout.preferredHeight: 1
+                            // color: CompanyTheme.borderSubtle
+                        // }
 
                         // Calibration Bypass / Quick Zero
                         RowLayout {
@@ -4388,16 +5736,16 @@ Item {
                                     font.pointSize: CompanyTheme.fontBody
                                     font.bold: true
                                 }
-                                Text {
-                                    text: qsTr("Marks the controller as calibrated to allow bench testing without completing the 10-step wizard")
-                                    color: CompanyTheme.textSecondary
-                                    font.pointSize: CompanyTheme.fontSmall
-                                }
+                                // Text {
+                                    // text: qsTr("Marks the controller as calibrated to allow bench testing without completing the 10-step wizard")
+                                    // color: CompanyTheme.textSecondary
+                                    // font.pointSize: CompanyTheme.fontSmall
+                                // }
                             }
 
-                            CompanyButton {
+                            SettingsButton {
                                 text: qsTr("SET CALIBRATED (BYPASS)")
-                                isOutline: true
+                                // isOutline: true
                                 enabled: joystickSubTabCol._hasJoystick
                                 onClicked: {
                                     if (joystickSubTabCol._activeJoystick && joystickSubTabCol._activeJoystick.settings && joystickSubTabCol._activeJoystick.settings.calibrated) {
@@ -4412,44 +5760,42 @@ Item {
                 // ------------------------------------------------------------
                 // 3. REAL-TIME MULTI-AXIS TELEMETRY VISUALIZER
                 // ------------------------------------------------------------
-                Rectangle {
-                    Layout.fillWidth: true
-                    radius: CompanyTheme.radiusMd
-                    color: CompanyTheme.bgCard
-                    border.color: CompanyTheme.borderCard
-                    border.width: 1
-                    implicitHeight: axisCardCol.implicitHeight + CompanyTheme.spacingLg * 2
+                SettingsSection {
+                    id: axisSection
+                    title: qsTr("REAL-TIME AXIS DEFLECTION TELEMETRY")
+                    iconName: "flight"
+                    showActions: false
+                    onHeaderClicked: root._toggleSection(axisSection)
 
                     ColumnLayout {
                         id: axisCardCol
-                        anchors.fill: parent
-                        anchors.margins: CompanyTheme.spacingLg
-                        spacing: CompanyTheme.spacingMd
+                        Layout.fillWidth: true
+                        spacing: 14
 
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: CompanyTheme.spacingSm
+                        // RowLayout {
+                            // Layout.fillWidth: true
+                            // spacing: CompanyTheme.spacingSm
 
-                            IconVector { name: "flight"; size: 18; color: CompanyTheme.primary }
-                            Text {
-                                text: qsTr("REAL-TIME AXIS DEFLECTION TELEMETRY")
-                                color: CompanyTheme.textPrimary
-                                font.pointSize: CompanyTheme.fontH2
-                                font.bold: true
-                                Layout.fillWidth: true
-                            }
-                            Text {
-                                text: qsTr("Deflect sticks to observe live telemetry")
-                                color: CompanyTheme.textMuted
-                                font.pointSize: CompanyTheme.fontSmall
-                            }
-                        }
+                            // IconVector { name: "flight"; size: 18; color: CompanyTheme.primary }
+                            // Text {
+                                // text: qsTr("REAL-TIME AXIS DEFLECTION TELEMETRY")
+                                // color: CompanyTheme.textPrimary
+                                // font.pointSize: CompanyTheme.fontH2
+                                // font.bold: true
+                                // Layout.fillWidth: true
+                            // }
+                            // Text {
+                                // text: qsTr("Deflect sticks to observe live telemetry")
+                                // color: CompanyTheme.textMuted
+                                // font.pointSize: CompanyTheme.fontSmall
+                            // }
+                        // }
 
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 1
-                            color: CompanyTheme.borderSubtle
-                        }
+                        // Rectangle {
+                            // Layout.fillWidth: true
+                            // Layout.preferredHeight: 1
+                            // color: CompanyTheme.borderSubtle
+                        // }
 
                         // 4 Primary Flight Axes
                         ColumnLayout {
@@ -4462,7 +5808,7 @@ Item {
                                 spacing: 12
                                 Text { text: "ROLL (CH 1)"; color: CompanyTheme.textPrimary; font.pointSize: 10; font.bold: true; font.family: CompanyTheme.fontMono; Layout.preferredWidth: 100 }
                                 Rectangle {
-                                    Layout.fillWidth: true; Layout.preferredHeight: 14; radius: 7; color: CompanyTheme.bgCardSecondary
+                                    Layout.fillWidth: true; Layout.preferredHeight: 14; radius: 7; color: SettingsStyle.bgInput
                                     Rectangle {
                                         anchors.centerIn: parent
                                         width: Math.abs(joystickSubTabCol.liveRoll) * (parent.width / 2)
@@ -4481,7 +5827,7 @@ Item {
                                 spacing: 12
                                 Text { text: "PITCH (CH 2)"; color: CompanyTheme.textPrimary; font.pointSize: 10; font.bold: true; font.family: CompanyTheme.fontMono; Layout.preferredWidth: 100 }
                                 Rectangle {
-                                    Layout.fillWidth: true; Layout.preferredHeight: 14; radius: 7; color: CompanyTheme.bgCardSecondary
+                                    Layout.fillWidth: true; Layout.preferredHeight: 14; radius: 7; color: SettingsStyle.bgInput
                                     Rectangle {
                                         anchors.centerIn: parent
                                         width: Math.abs(joystickSubTabCol.livePitch) * (parent.width / 2)
@@ -4500,7 +5846,7 @@ Item {
                                 spacing: 12
                                 Text { text: "YAW (CH 3)"; color: CompanyTheme.textPrimary; font.pointSize: 10; font.bold: true; font.family: CompanyTheme.fontMono; Layout.preferredWidth: 100 }
                                 Rectangle {
-                                    Layout.fillWidth: true; Layout.preferredHeight: 14; radius: 7; color: CompanyTheme.bgCardSecondary
+                                    Layout.fillWidth: true; Layout.preferredHeight: 14; radius: 7; color: SettingsStyle.bgInput
                                     Rectangle {
                                         anchors.centerIn: parent
                                         width: Math.abs(joystickSubTabCol.liveYaw) * (parent.width / 2)
@@ -4519,7 +5865,7 @@ Item {
                                 spacing: 12
                                 Text { text: "THROTTLE (CH 4)"; color: CompanyTheme.textPrimary; font.pointSize: 10; font.bold: true; font.family: CompanyTheme.fontMono; Layout.preferredWidth: 100 }
                                 Rectangle {
-                                    Layout.fillWidth: true; Layout.preferredHeight: 14; radius: 7; color: CompanyTheme.bgCardSecondary
+                                    Layout.fillWidth: true; Layout.preferredHeight: 14; radius: 7; color: SettingsStyle.bgInput
                                     Rectangle {
                                         anchors.left: parent.left
                                         width: Math.max(0, Math.min(parent.width, joystickSubTabCol.liveThrottle * parent.width))
@@ -4536,44 +5882,42 @@ Item {
                 // ------------------------------------------------------------
                 // 4. HARDWARE BUTTON & SWITCH MATRIX
                 // ------------------------------------------------------------
-                Rectangle {
-                    Layout.fillWidth: true
-                    radius: CompanyTheme.radiusMd
-                    color: CompanyTheme.bgCard
-                    border.color: CompanyTheme.borderCard
-                    border.width: 1
-                    implicitHeight: btnCardCol.implicitHeight + CompanyTheme.spacingLg * 2
+                SettingsSection {
+                    id: joyButtonsSection
+                    title: qsTr("TRANSMITTER BUTTONS & FLIGHT SWITCHES")
+                    iconName: "rc"
+                    showActions: false
+                    onHeaderClicked: root._toggleSection(joyButtonsSection)
 
                     ColumnLayout {
                         id: btnCardCol
-                        anchors.fill: parent
-                        anchors.margins: CompanyTheme.spacingLg
-                        spacing: CompanyTheme.spacingMd
+                        Layout.fillWidth: true
+                        spacing: 14
 
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: CompanyTheme.spacingSm
+                        // RowLayout {
+                            // Layout.fillWidth: true
+                            // spacing: CompanyTheme.spacingSm
 
-                            IconVector { name: "rc"; size: 18; color: CompanyTheme.primary }
-                            Text {
-                                text: qsTr("TRANSMITTER BUTTONS & FLIGHT SWITCHES")
-                                color: CompanyTheme.textPrimary
-                                font.pointSize: CompanyTheme.fontH2
-                                font.bold: true
-                                Layout.fillWidth: true
-                            }
-                            Text {
-                                text: qsTr("Indicators illuminate when physical buttons/switches are engaged")
-                                color: CompanyTheme.textMuted
-                                font.pointSize: CompanyTheme.fontSmall
-                            }
-                        }
+                            // IconVector { name: "rc"; size: 18; color: CompanyTheme.primary }
+                            // Text {
+                                // text: qsTr("TRANSMITTER BUTTONS & FLIGHT SWITCHES")
+                                // color: CompanyTheme.textPrimary
+                                // font.pointSize: CompanyTheme.fontH2
+                                // font.bold: true
+                                // Layout.fillWidth: true
+                            // }
+                            // Text {
+                                // text: qsTr("Indicators illuminate when physical buttons/switches are engaged")
+                                // color: CompanyTheme.textMuted
+                                // font.pointSize: CompanyTheme.fontSmall
+                            // }
+                        // }
 
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 1
-                            color: CompanyTheme.borderSubtle
-                        }
+                        // Rectangle {
+                            // Layout.fillWidth: true
+                            // Layout.preferredHeight: 1
+                            // color: CompanyTheme.borderSubtle
+                        // }
 
                         Flow {
                             Layout.fillWidth: true
@@ -4589,8 +5933,8 @@ Item {
                                     width: 48
                                     height: 34
                                     radius: CompanyTheme.radiusSm
-                                    color: isPressed ? CompanyTheme.primary : CompanyTheme.bgCardSecondary
-                                    border.color: isPressed ? CompanyTheme.primary : CompanyTheme.borderCard
+                                    color: isPressed ? SettingsStyle.accent : SettingsStyle.bgInput
+                                    border.color: isPressed ? SettingsStyle.accent : SettingsStyle.border
                                     border.width: 1
 
                                     ColumnLayout {
@@ -4615,33 +5959,182 @@ Item {
                 }
 
                 // ------------------------------------------------------------
-                // 5. SKYDROID G30 HARDWARE SETUP & TROUBLESHOOTING GUIDE
+                // 5. TRANSMITTER MODE & SAVED SETTINGS
                 // ------------------------------------------------------------
-                Rectangle {
-                    Layout.fillWidth: true
-                    radius: CompanyTheme.radiusMd
-                    color: CompanyTheme.bgCard
-                    border.color: CompanyTheme.borderCard
-                    border.width: 1
-                    implicitHeight: skyGuideCol.implicitHeight + CompanyTheme.spacingLg * 2
+                SettingsSection {
+                    id: joyModeSection
+                    title: qsTr("TRANSMITTER MODE & SAVED SETTINGS")
+                    iconName: "settings"
+                    showActions: false
+                    onHeaderClicked: root._toggleSection(joyModeSection)
 
                     ColumnLayout {
-                        id: skyGuideCol
-                        anchors.fill: parent
-                        anchors.margins: CompanyTheme.spacingLg
-                        spacing: CompanyTheme.spacingMd
+                        id: joyModeCardCol
+                        Layout.fillWidth: true
+                        spacing: 14
 
+                        Text {
+                            visible: joystickSubTabCol.modeSaveStatus !== ""
+                            text: joystickSubTabCol.modeSaveStatus
+                            color: CompanyTheme.success
+                            font.family: SettingsStyle.fontUi
+                            font.pixelSize: 11
+                            font.weight: Font.Bold
+                        }
+
+                        // Rectangle {
+                            // Layout.fillWidth: true
+                            // Layout.preferredHeight: 1
+                            // color: CompanyTheme.borderSubtle
+                        // }
+
+                        // Stick Mode 1..4 Selector
                         RowLayout {
                             Layout.fillWidth: true
-                            spacing: CompanyTheme.spacingSm
+                            spacing: CompanyTheme.spacingMd
 
-                            IconVector { name: "settings"; size: 18; color: CompanyTheme.info }
-                            Text {
-                                text: qsTr("SKYDROID G30 TRANSMITTER SETUP GUIDE")
-                                color: CompanyTheme.textPrimary
-                                font.pointSize: CompanyTheme.fontH2
-                                font.bold: true
+                            ColumnLayout {
                                 Layout.fillWidth: true
+                                spacing: 2
+                                Text {
+                                    text: qsTr("Transmitter Stick Mode")
+                                    color: CompanyTheme.textPrimary
+                                    font.pointSize: CompanyTheme.fontBody
+                                    font.bold: true
+                                }
+                                Text {
+                                    text: qsTr("Select Mode 1-4 stick layout (Mode 2: Left Throttle/Yaw, Right Pitch/Roll)")
+                                    color: CompanyTheme.textSecondary
+                                    font.pointSize: CompanyTheme.fontSmall
+                                }
+                            }
+
+                            RowLayout {
+                                spacing: 6
+                                Repeater {
+                                    model: [1, 2, 3, 4]
+                                    delegate: CompanyButton {
+                                        required property int modelData
+                                        text: qsTr("MODE %1").arg(modelData)
+                                        isPrimary: joystickSubTabCol.selectedTransmitterMode === modelData
+                                        isOutline: joystickSubTabCol.selectedTransmitterMode !== modelData
+                                        enabled: joystickSubTabCol._hasJoystick
+                                        onClicked: {
+                                            joystickSubTabCol.selectedTransmitterMode = modelData
+                                            if (joystickSubTabCol._activeJoystick && joystickSubTabCol._activeJoystick.settings && joystickSubTabCol._activeJoystick.settings.transmitterMode) {
+                                                joystickSubTabCol._activeJoystick.settings.transmitterMode.rawValue = modelData
+                                                if (joystickSubTabCol._activeJoystick.saveAllSettings) {
+                                                    joystickSubTabCol._activeJoystick.saveAllSettings()
+                                                }
+                                                joystickSubTabCol.modeSaveStatus = qsTr("Saved Mode %1").arg(modelData)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Throttle Center Zero & Deadband Toggles
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: 2
+                            columnSpacing: CompanyTheme.spacingLg
+                            rowSpacing: CompanyTheme.spacingSm
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: CompanyTheme.spacingMd
+                                ColumnLayout {
+                                    Layout.fillWidth: true; spacing: 2
+                                    Text { text: qsTr("Center Stick Zero Throttle"); color: CompanyTheme.textPrimary; font.pointSize: CompanyTheme.fontSmall; font.bold: true }
+                                    Text { text: qsTr("For spring-centered gamepads (e.g. Logitech F310 / Xbox)"); color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny }
+                                }
+                                CompanyButton {
+                                    readonly property bool _val: joystickSubTabCol._hasJoystick && joystickSubTabCol._activeJoystick.settings && joystickSubTabCol._activeJoystick.settings.throttleModeCenterZero ? joystickSubTabCol._activeJoystick.settings.throttleModeCenterZero.rawValue : false
+                                    text: _val ? qsTr("CENTER ZERO: ON") : qsTr("CENTER ZERO: OFF")
+                                    isOutline: !_val
+                                    enabled: joystickSubTabCol._hasJoystick
+                                    onClicked: {
+                                        if (joystickSubTabCol._activeJoystick && joystickSubTabCol._activeJoystick.settings && joystickSubTabCol._activeJoystick.settings.throttleModeCenterZero) {
+                                            joystickSubTabCol._activeJoystick.settings.throttleModeCenterZero.rawValue = !_val
+                                            joystickSubTabCol.modeSaveStatus = qsTr("Throttle mode saved")
+                                        }
+                                    }
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: CompanyTheme.spacingMd
+                                ColumnLayout {
+                                    Layout.fillWidth: true; spacing: 2
+                                    Text { text: qsTr("Stick Deadband"); color: CompanyTheme.textPrimary; font.pointSize: CompanyTheme.fontSmall; font.bold: true }
+                                    Text { text: qsTr("Filters center stick jitter and drift"); color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny }
+                                }
+                                CompanyButton {
+                                    readonly property bool _val: joystickSubTabCol._hasJoystick && joystickSubTabCol._activeJoystick.settings && joystickSubTabCol._activeJoystick.settings.useDeadband ? joystickSubTabCol._activeJoystick.settings.useDeadband.rawValue : false
+                                    text: _val ? qsTr("DEADBAND: ON") : qsTr("DEADBAND: OFF")
+                                    isOutline: !_val
+                                    enabled: joystickSubTabCol._hasJoystick
+                                    onClicked: {
+                                        if (joystickSubTabCol._activeJoystick && joystickSubTabCol._activeJoystick.settings && joystickSubTabCol._activeJoystick.settings.useDeadband) {
+                                            joystickSubTabCol._activeJoystick.settings.useDeadband.rawValue = !_val
+                                            joystickSubTabCol.modeSaveStatus = qsTr("Deadband setting saved")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Throttle Smoothing & Circle Correction Toggles
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: 2
+                            columnSpacing: CompanyTheme.spacingLg
+                            rowSpacing: CompanyTheme.spacingSm
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: CompanyTheme.spacingMd
+                                ColumnLayout {
+                                    Layout.fillWidth: true; spacing: 2
+                                    Text { text: qsTr("Throttle Smoothing"); color: CompanyTheme.textPrimary; font.pointSize: CompanyTheme.fontSmall; font.bold: true }
+                                    Text { text: qsTr("Smooths spring-centered throttle input"); color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny }
+                                }
+                                CompanyButton {
+                                    readonly property bool _val: joystickSubTabCol._hasJoystick && joystickSubTabCol._activeJoystick.settings && joystickSubTabCol._activeJoystick.settings.throttleSmoothing ? joystickSubTabCol._activeJoystick.settings.throttleSmoothing.rawValue : false
+                                    text: _val ? qsTr("SMOOTH: ON") : qsTr("SMOOTH: OFF")
+                                    isOutline: !_val
+                                    enabled: joystickSubTabCol._hasJoystick
+                                    onClicked: {
+                                        if (joystickSubTabCol._activeJoystick && joystickSubTabCol._activeJoystick.settings && joystickSubTabCol._activeJoystick.settings.throttleSmoothing) {
+                                            joystickSubTabCol._activeJoystick.settings.throttleSmoothing.rawValue = !_val
+                                            joystickSubTabCol.modeSaveStatus = qsTr("Throttle smoothing saved")
+                                        }
+                                    }
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: CompanyTheme.spacingMd
+                                ColumnLayout {
+                                    Layout.fillWidth: true; spacing: 2
+                                    Text { text: qsTr("Circle Correction"); color: CompanyTheme.textPrimary; font.pointSize: CompanyTheme.fontSmall; font.bold: true }
+                                    Text { text: qsTr("Normalizes circular stick throw to square range"); color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny }
+                                }
+                                CompanyButton {
+                                    readonly property bool _val: joystickSubTabCol._hasJoystick && joystickSubTabCol._activeJoystick.settings && joystickSubTabCol._activeJoystick.settings.circleCorrection ? joystickSubTabCol._activeJoystick.settings.circleCorrection.rawValue : false
+                                    text: _val ? qsTr("CIRCLE: ON") : qsTr("CIRCLE: OFF")
+                                    isOutline: !_val
+                                    enabled: joystickSubTabCol._hasJoystick
+                                    onClicked: {
+                                        if (joystickSubTabCol._activeJoystick && joystickSubTabCol._activeJoystick.settings && joystickSubTabCol._activeJoystick.settings.circleCorrection) {
+                                            joystickSubTabCol._activeJoystick.settings.circleCorrection.rawValue = !_val
+                                            joystickSubTabCol.modeSaveStatus = qsTr("Circle correction saved")
+                                        }
+                                    }
+                                }
                             }
                         }
 
@@ -4651,32 +6144,127 @@ Item {
                             color: CompanyTheme.borderSubtle
                         }
 
+                        // Button Action & Flight Mode Assignment
                         ColumnLayout {
                             Layout.fillWidth: true
-                            spacing: 8
+                            spacing: CompanyTheme.spacingSm
+                            visible: joystickSubTabCol._hasJoystick
 
-                            RowLayout {
-                                spacing: 8
-                                Rectangle { width: 20; height: 20; radius: 10; color: CompanyTheme.primaryDim; Text { anchors.centerIn: parent; text: "1"; color: CompanyTheme.primary; font.bold: true; font.pointSize: 8 } }
-                                Text { text: qsTr("Open the built-in <b>Device Assistant</b> (or Skydroid Assistant) system app on the G30 transmitter."); color: CompanyTheme.textPrimary; font.pointSize: CompanyTheme.fontSmall; Layout.fillWidth: true }
+                            Text {
+                                text: qsTr("ASSIGN BUTTON ACTIONS & FLIGHT MODES")
+                                color: CompanyTheme.primary
+                                font.pointSize: CompanyTheme.fontSmall
+                                font.bold: true
                             }
 
                             RowLayout {
-                                spacing: 8
-                                Rectangle { width: 20; height: 20; radius: 10; color: CompanyTheme.primaryDim; Text { anchors.centerIn: parent; text: "2"; color: CompanyTheme.primary; font.bold: true; font.pointSize: 8 } }
-                                Text { text: qsTr("Navigate to <b>Settings ➔ Output Mode</b> and select <b>HID / Gamepad</b> (do not select UART, SBUS, or Trainer)."); color: CompanyTheme.textPrimary; font.pointSize: CompanyTheme.fontSmall; Layout.fillWidth: true }
+                                Layout.fillWidth: true
+                                spacing: CompanyTheme.spacingSm
+
+                                ComboBox {
+                                    id: joyAssignBtnCombo
+                                    Layout.preferredWidth: 110
+                                    Layout.preferredHeight: 34
+                                    model: joystickSubTabCol._activeJoystick ? Math.max(1, joystickSubTabCol._activeJoystick.buttonCount) : 16
+                                    delegate: ItemDelegate {
+                                        required property int index
+                                        width: joyAssignBtnCombo.width
+                                        contentItem: Text {
+                                            text: qsTr("Button %1").arg(index + 1)
+                                            color: CompanyTheme.textPrimary
+                                            font.pointSize: CompanyTheme.fontSmall
+                                        }
+                                        background: Rectangle {
+                                            color: highlighted ? CompanyTheme.bgCardElevated : CompanyTheme.bgSidebar
+                                        }
+                                    }
+                                    contentItem: Text {
+                                        leftPadding: 10
+                                        text: qsTr("Button %1").arg(joyAssignBtnCombo.currentIndex + 1)
+                                        color: CompanyTheme.textPrimary
+                                        font.pointSize: CompanyTheme.fontSmall
+                                        font.bold: true
+                                        verticalAlignment: Text.AlignVCenter
+                                    }
+                                    background: Rectangle {
+                                        radius: CompanyTheme.radiusSm
+                                        color: CompanyTheme.bgInput
+                                        border.color: CompanyTheme.borderCard
+                                        border.width: 1
+                                    }
+                                }
+
+                                ComboBox {
+                                    id: joyAssignActionCombo
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 34
+                                    model: (joystickSubTabCol._activeJoystick && joystickSubTabCol._activeJoystick.assignableActionTitles) ? joystickSubTabCol._activeJoystick.assignableActionTitles : ["No Action"]
+                                    contentItem: Text {
+                                        leftPadding: 10
+                                        rightPadding: 24
+                                        text: joyAssignActionCombo.displayText
+                                        color: CompanyTheme.textPrimary
+                                        font.pointSize: CompanyTheme.fontSmall
+                                        verticalAlignment: Text.AlignVCenter
+                                        elide: Text.ElideRight
+                                    }
+                                    background: Rectangle {
+                                        radius: CompanyTheme.radiusSm
+                                        color: CompanyTheme.bgInput
+                                        border.color: CompanyTheme.borderCard
+                                        border.width: 1
+                                    }
+                                }
+
+                                CompanyButton {
+                                    text: qsTr("ASSIGN")
+                                    isPrimary: true
+                                    onClicked: {
+                                        if (joystickSubTabCol._activeJoystick && joyAssignActionCombo.currentText !== "") {
+                                            joystickSubTabCol._activeJoystick.setButtonAction(joyAssignBtnCombo.currentIndex, joyAssignActionCombo.currentText)
+                                            joystickSubTabCol.modeSaveStatus = qsTr("Assigned B%1 ➔ %2").arg(joyAssignBtnCombo.currentIndex + 1).arg(joyAssignActionCombo.currentText)
+                                        }
+                                    }
+                                }
+
+                                CompanyButton {
+                                    text: qsTr("CLEAR")
+                                    isOutline: true
+                                    onClicked: {
+                                        if (joystickSubTabCol._activeJoystick) {
+                                            joystickSubTabCol._activeJoystick.setButtonAction(joyAssignBtnCombo.currentIndex, "No Action")
+                                            joystickSubTabCol.modeSaveStatus = qsTr("Cleared B%1").arg(joyAssignBtnCombo.currentIndex + 1)
+                                        }
+                                    }
+                                }
                             }
 
-                            RowLayout {
-                                spacing: 8
-                                Rectangle { width: 20; height: 20; radius: 10; color: CompanyTheme.primaryDim; Text { anchors.centerIn: parent; text: "3"; color: CompanyTheme.primary; font.bold: true; font.pointSize: 8 } }
-                                Text { text: qsTr("Perform full circular stick calibration in Device Assistant and tap <b>Save / Finish</b>."); color: CompanyTheme.textPrimary; font.pointSize: CompanyTheme.fontSmall; Layout.fillWidth: true }
-                            }
-
-                            RowLayout {
-                                spacing: 8
-                                Rectangle { width: 20; height: 20; radius: 10; color: CompanyTheme.primaryDim; Text { anchors.centerIn: parent; text: "4"; color: CompanyTheme.primary; font.bold: true; font.pointSize: 8 } }
-                                Text { text: qsTr("Return to IZi GCS and verify the Roll, Pitch, Yaw, and Throttle meters above deflect smoothly."); color: CompanyTheme.textPrimary; font.pointSize: CompanyTheme.fontSmall; Layout.fillWidth: true }
+                            // Active button assignments summary
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 6
+                                Repeater {
+                                    model: (joystickSubTabCol._activeJoystick && joystickSubTabCol._activeJoystick.buttonActions) ? joystickSubTabCol._activeJoystick.buttonActions : []
+                                    delegate: Rectangle {
+                                        required property int index
+                                        required property string modelData
+                                        visible: modelData !== "" && modelData !== "No Action"
+                                        implicitWidth: assignedTagText.implicitWidth + 14
+                                        implicitHeight: 24
+                                        radius: CompanyTheme.radiusSm
+                                        color: CompanyTheme.primaryDim
+                                        border.color: CompanyTheme.primary
+                                        border.width: 1
+                                        Text {
+                                            id: assignedTagText
+                                            anchors.centerIn: parent
+                                            text: qsTr("B%1: %2").arg(index + 1).arg(modelData)
+                                            color: CompanyTheme.primary
+                                            font.pointSize: 8
+                                            font.bold: true
+                                        }
+                                    }
+                                }
                             }
                         }
 
@@ -4684,11 +6272,31 @@ Item {
                             Layout.fillWidth: true
                             spacing: CompanyTheme.spacingMd
 
+                            CompanyButton {
+                                text: qsTr("SAVE ALL JOYSTICK SETTINGS")
+                                isPrimary: true
+                                enabled: joystickSubTabCol._hasJoystick
+                                onClicked: {
+                                    if (joystickSubTabCol._activeJoystick && joystickSubTabCol._activeJoystick.settings) {
+                                        if (joystickSubTabCol._activeJoystick.settings.transmitterMode) {
+                                            joystickSubTabCol._activeJoystick.settings.transmitterMode.rawValue = joystickSubTabCol.selectedTransmitterMode
+                                        }
+                                        if (joyAssignActionCombo.currentText !== "" && joyAssignActionCombo.currentText !== "No Action") {
+                                            joystickSubTabCol._activeJoystick.setButtonAction(joyAssignBtnCombo.currentIndex, joyAssignActionCombo.currentText)
+                                        }
+                                        if (joystickSubTabCol._activeJoystick.saveAllSettings) {
+                                            joystickSubTabCol._activeJoystick.saveAllSettings()
+                                        }
+                                        joystickSubTabCol.modeSaveStatus = qsTr("All joystick modes, settings & button mappings saved")
+                                    }
+                                }
+                            }
+
                             Item { Layout.fillWidth: true }
 
-                            CompanyButton {
-                                text: qsTr("LAUNCH VEHICLE SETUP JOYSTICK CALIBRATION ➔")
-                                isOutline: false
+                            SettingsButton {
+                                text: qsTr("LAUNCH FULL JOYSTICK CALIBRATION ➔")
+                                primary: true
                                 onClicked: {
                                     if (typeof contentArea !== "undefined" && contentArea.switchTab) {
                                         contentArea.switchTab(7) // Tab 7: Vehicle Setup
@@ -4705,7 +6313,7 @@ Item {
     QGCFileDialog {
         id: mapImportDialog
         folder: QGroundControl.settingsManager.appSettings.missionSavePath
-        nameFilters: [ qsTr("Map Tile Sets (*.qct *.zip *.tar.gz *.tgz *.db)") ]
+        nameFilters: [ qsTr("Map Tile & Raster Sets (*.qct *.zip *.tar.gz *.tgz *.db *.tif *.tiff *.gif)"), qsTr("GeoTIFF / Raster Maps (*.tif *.tiff *.gif)") ]
         title: qsTr("Select Offline Map Package")
 
         onAcceptedForLoad: (file) => {
