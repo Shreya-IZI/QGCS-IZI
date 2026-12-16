@@ -15,6 +15,7 @@
 #include "CompanyNetworkSettings.h"
 #include "Fact.h"
 #include "GremsyVioLink.h"
+#include "MAVLinkProtocol.h"
 #include "MultiVehicleManager.h"
 #include "SettingsManager.h"
 #include "Vehicle.h"
@@ -888,6 +889,62 @@ void GremsyVioPayloadAdapter::_handleGimbalAttitude(float pitchDeg, float rollDe
         emit statusChanged();
     }
     emit attitudeChanged();
+    _forwardGimbalAttitudeToVehicle(pitchDeg, rollDeg, yawDeg);
+}
+
+void GremsyVioPayloadAdapter::_forwardGimbalAttitudeToVehicle(float pitchDeg, float rollDeg, float yawDeg)
+{
+    const qint64 nowMs = _clock.elapsed();
+    if ((_lastGimbalForwardMs >= 0) && ((nowMs - _lastGimbalForwardMs) < 100)) {
+        return; // Rate-limit forwarding to 10 Hz
+    }
+
+    MultiVehicleManager *mvm = MultiVehicleManager::instance();
+    Vehicle *vehicle = mvm ? mvm->activeVehicle() : nullptr;
+    if (!vehicle || !vehicle->vehicleLinkManager()) {
+        return;
+    }
+
+    SharedLinkInterfacePtr sharedLink = vehicle->vehicleLinkManager()->primaryLink().lock();
+    if (!sharedLink) {
+        return;
+    }
+
+    _lastGimbalForwardMs = nowMs;
+
+    const float rollRad = qDegreesToRadians(rollDeg);
+    const float pitchRad = qDegreesToRadians(pitchDeg);
+    const float yawRad = qDegreesToRadians(yawDeg);
+    const float cr = std::cos(rollRad * 0.5f);
+    const float sr = std::sin(rollRad * 0.5f);
+    const float cp = std::cos(pitchRad * 0.5f);
+    const float sp = std::sin(pitchRad * 0.5f);
+    const float cy = std::cos(yawRad * 0.5f);
+    const float sy = std::sin(yawRad * 0.5f);
+    const float q[4] = {
+        cr * cp * cy + sr * sp * sy,
+        sr * cp * cy - cr * sp * sy,
+        cr * sp * cy + sr * cp * sy,
+        cr * cp * sy - sr * sp * cy,
+    };
+
+    mavlink_message_t msg{};
+    mavlink_msg_gimbal_device_attitude_status_pack_chan(
+        MAVLinkProtocol::instance()->getSystemId(),
+        MAV_COMP_ID_GIMBAL,
+        sharedLink->mavlinkChannel(),
+        &msg,
+        static_cast<uint8_t>(vehicle->id()),
+        MAV_COMP_ID_AUTOPILOT1,
+        static_cast<uint32_t>(nowMs),
+        0,
+        q,
+        0.0f, 0.0f, 0.0f,
+        0,
+        0.0f, 0.0f,
+        0);
+
+    vehicle->sendMessageOnLinkThreadSafe(sharedLink.get(), msg);
 }
 
 void GremsyVioPayloadAdapter::_handleLrfMeters(float meters)

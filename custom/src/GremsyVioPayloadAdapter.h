@@ -131,6 +131,7 @@ private:
     void _setError(const QString &error);
     void _setRecording(bool recording);
     void _handleGimbalAttitude(float pitchDeg, float rollDeg, float yawDeg);
+    void _forwardGimbalAttitudeToVehicle(float pitchDeg, float rollDeg, float yawDeg);
     /// NaN leaves that axis unchanged
     void _sendGimbalAngles(float pitchDeg, float yawDeg);
     /// Gremsy speed units; the control timer keeps resending while non-zero
@@ -168,6 +169,7 @@ private:
     float _gimbalYawSpeed = 0.0f;
     int _gimbalStopRepeats = 0;
     bool _hasGimbalTarget = false;
+    qint64 _lastGimbalForwardMs = -1;
     float _gimbalTargetPitch = 0.0f;
     float _gimbalTargetYaw = 0.0f;
     qint64 _gimbalTargetDeadlineMs = 0;
