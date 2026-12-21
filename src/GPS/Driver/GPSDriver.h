@@ -25,6 +25,7 @@ struct GPSReceiverConfig
     float fixedBaseAltitudeMeters = 0.0f;
     float fixedBaseAccuracyMeters = 0.0f;
     float headingOffsetDeg = 5.0f;  // dual-antenna heading offset; consumed only by the Septentrio (SBF) driver
+    bool enablePpkOutput = true;    // enable u-blox RXM-RAWX/RXM-SFRBX PPK raw observations
 };
 
 /// Survey-in progress, translated from the px4 SurveyInStatus.

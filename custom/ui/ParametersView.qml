@@ -1,147 +1,169 @@
 // qmllint disable unqualified
 
-import QtQuick
-import QtQuick.Controls
-import QtQuick.Layouts
-import QtQuick.Dialogs
+import Company.UI
 
 import QGroundControl
 import QGroundControl.Controls
 import QGroundControl.FactControls
-import Company.UI
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Dialogs
+import QtQuick.Layouts
 
 Rectangle {
     id: root
-    anchors.fill: parent
 
-    color: CompanyTheme.bgApp
-
-    readonly property var  _activeVehicle: QGroundControl.multiVehicleManager.activeVehicle
-    readonly property bool _hasVehicle:    _activeVehicle !== null
-    readonly property bool _paramsReady:   _hasVehicle && _activeVehicle.parameterManager && _activeVehicle.parameterManager.parametersReady
-    readonly property bool _showRCToParam: _hasVehicle && _activeVehicle.px4Firmware
-    readonly property var  _appSettings:   QGroundControl.settingsManager.appSettings
-
-    property Fact   selectedFact:       null
-    property string candidateValue:     ""
-    property int    candidateEnumIndex: -1
-    property string validationError:    ""
-    property bool   advancedChecked:    false
-    property bool   forceSaveChecked:   false
-    property bool   forceEditChecked:   false
-
+    readonly property var _activeVehicle: QGroundControl.multiVehicleManager.activeVehicle
+    readonly property var _appSettings: QGroundControl.settingsManager.appSettings
+    readonly property bool _hasVehicle: _activeVehicle !== null
     readonly property bool _isNarrow: width < 1024 || ScreenTools.isMobile
-    property bool showCategoriesOnMobile: false
-
-    readonly property bool isSearching: controller.searchText.trim() !== "" || controller.showModifiedOnly || controller.showFavoritesOnly
-
+    readonly property real _loadProgress: (_hasVehicle && _activeVehicle.parameterManager) ? _activeVehicle.parameterManager.loadProgress : 0
+    readonly property int _paramCount: (controller.parameters && controller.parameters.rowCount !== undefined) ? controller.parameters.rowCount : 0
+    readonly property bool _paramsReady: _hasVehicle && _activeVehicle.parameterManager && _activeVehicle.parameterManager.parametersReady
+    readonly property bool _showRCToParam: _hasVehicle && _activeVehicle.px4Firmware
+    property bool advancedChecked: false
+    property int candidateEnumIndex: -1
+    property string candidateValue: ""
     readonly property string constraintsString: {
-        if (!selectedFact) return ""
-        var parts = []
+        if (!selectedFact)
+            return "";
+        var parts = [];
         if (!selectedFact.minIsDefaultForType && selectedFact.minString !== "") {
-            parts.push("Min: " + selectedFact.minString)
+            parts.push("Min: " + selectedFact.minString);
         }
         if (!selectedFact.maxIsDefaultForType && selectedFact.maxString !== "") {
-            parts.push("Max: " + selectedFact.maxString)
+            parts.push("Max: " + selectedFact.maxString);
         }
         if (selectedFact.defaultValueAvailable && selectedFact.defaultValueString !== "") {
-            parts.push("Default: " + selectedFact.defaultValueString)
+            parts.push("Default: " + selectedFact.defaultValueString);
         }
-        return parts.join("  ")
+        return parts.join("  ");
+    }
+    property bool forceEditChecked: false
+    property bool forceSaveChecked: false
+    readonly property bool isSearching: controller.searchText.trim() !== "" || controller.showModifiedOnly || controller.showFavoritesOnly
+    property Fact selectedFact: null
+    property bool showCategoriesOnMobile: false
+    property string validationError: ""
+
+    function applySelectedFact() {
+        if (!selectedFact)
+            return;
+        if (selectedFact.readOnly && !forceEditChecked)
+            return;
+        if (selectedFact.enumStrings && selectedFact.enumStrings.length > 0 && selectedFact.bitmaskStrings.length === 0) {
+            selectedFact.enumIndex = candidateEnumIndex;
+            selectedFact = null;
+            return;
+        }
+
+        var err = selectedFact.validate(candidateValue, forceSaveChecked);
+        if (err === "") {
+            selectedFact.value = candidateValue;
+            selectedFact.valueChanged(selectedFact.value);
+            selectedFact = null;
+        } else {
+            validationError = err;
+        }
     }
 
-    onSelectedFactChanged: {
-        validationError = ""
-        advancedChecked = false
-        forceSaveChecked = false
-        forceEditChecked = false
-        if (selectedFact) {
-            candidateValue = selectedFact.valueString
-            candidateEnumIndex = selectedFact.enumIndex
+    function ensureInitialSelection() {
+        if (root.isSearching || controller.showAll)
+            return;
+        if (!controller.currentCategory && controller.categories && controller.categories.count > 0) {
+            controller.currentCategory = controller.categories.get(0);
+        }
+        if (controller.currentCategory && !controller.currentGroup && controller.currentCategory.groups && controller.currentCategory.groups.count > 0) {
+            controller.currentGroup = controller.currentCategory.groups.get(0);
+        }
+    }
+
+    function resetSelectedFactToDefault() {
+        if (!selectedFact || !selectedFact.defaultValueAvailable)
+            return;
+        if (selectedFact.enumStrings && selectedFact.enumStrings.length > 0) {
+            var defaultStr = selectedFact.defaultValueString;
+            var idx = selectedFact.enumStrings.indexOf(defaultStr);
+            if (idx >= 0)
+                candidateEnumIndex = idx;
         } else {
-            candidateValue = ""
-            candidateEnumIndex = -1
+            candidateValue = selectedFact.defaultValueString;
+            if (editField)
+                editField.text = candidateValue;
+        }
+        validationError = "";
+    }
+
+    function showAllParameters() {
+        searchInput.text = "";
+        controller.searchText = "";
+        controller.showModifiedOnly = false;
+        controller.showFavoritesOnly = false;
+        controller.showAll = true;
+    }
+
+    anchors.fill: parent
+    color: CompanyTheme.bgApp
+
+    Component.onCompleted: {
+        controller.showAll = true;
+    }
+    onSelectedFactChanged: {
+        validationError = "";
+        advancedChecked = false;
+        forceSaveChecked = false;
+        forceEditChecked = false;
+        if (selectedFact) {
+            candidateValue = selectedFact.valueString;
+            candidateEnumIndex = selectedFact.enumIndex;
+        } else {
+            candidateValue = "";
+            candidateEnumIndex = -1;
         }
     }
 
     ParameterEditorController {
         id: controller
-    }
 
-    function applySelectedFact() {
-        if (!selectedFact) return
-        if (selectedFact.readOnly && !forceEditChecked) return
-
-        if (selectedFact.enumStrings && selectedFact.enumStrings.length > 0 && selectedFact.bitmaskStrings.length === 0) {
-            selectedFact.enumIndex = candidateEnumIndex
-            selectedFact = null
-            return
-        }
-
-        var err = selectedFact.validate(candidateValue, forceSaveChecked)
-        if (err === "") {
-            selectedFact.value = candidateValue
-            selectedFact.valueChanged(selectedFact.value)
-            selectedFact = null
-        } else {
-            validationError = err
-        }
-    }
-
-    function resetSelectedFactToDefault() {
-        if (!selectedFact || !selectedFact.defaultValueAvailable) return
-        if (selectedFact.enumStrings && selectedFact.enumStrings.length > 0) {
-            var defaultStr = selectedFact.defaultValueString
-            var idx = selectedFact.enumStrings.indexOf(defaultStr)
-            if (idx >= 0) candidateEnumIndex = idx
-        } else {
-            candidateValue = selectedFact.defaultValueString
-            if (editField) editField.text = candidateValue
-        }
-        validationError = ""
-    }
-
-    function ensureInitialSelection() {
-        if (root.isSearching) return
-        if (!controller.currentCategory && controller.categories && controller.categories.count > 0) {
-            controller.currentCategory = controller.categories.get(0)
-        }
-        if (controller.currentCategory && !controller.currentGroup && controller.currentCategory.groups && controller.currentCategory.groups.count > 0) {
-            controller.currentGroup = controller.currentCategory.groups.get(0)
-        }
-    }
-
-    Component.onCompleted: {
-        ensureInitialSelection()
+        showAll: true
     }
 
     Connections {
-        target: controller
         function onCurrentCategoryChanged() {
-            if (root.isSearching) return
+            if (root.isSearching || controller.showAll)
+                return;
             if (controller.currentCategory && controller.currentCategory.groups && controller.currentCategory.groups.count > 0) {
                 if (!controller.currentGroup || controller.currentCategory.groups.indexOf(controller.currentGroup) === -1) {
-                    controller.currentGroup = controller.currentCategory.groups.get(0)
+                    controller.currentGroup = controller.currentCategory.groups.get(0);
                 }
             }
         }
+
+        target: controller
     }
 
     Connections {
-        target: controller.categories
         function onCountChanged() {
-            ensureInitialSelection()
+            ensureInitialSelection();
         }
+
+        target: controller.categories
     }
 
     Connections {
-        target: root._activeVehicle ? root._activeVehicle.parameterManager : null
         function onParametersReadyChanged() {
             if (root._paramsReady) {
-                controller.refresh()
-                ensureInitialSelection()
+                if (controller.showAll) {
+                    controller.showAll = false;
+                    controller.showAll = true;
+                } else {
+                    ensureInitialSelection();
+                }
             }
         }
+
+        target: root._activeVehicle ? root._activeVehicle.parameterManager : null
     }
 
     // ========================================================================
@@ -152,83 +174,95 @@ Rectangle {
 
         QGCMenuItem {
             text: qsTr("Refresh")
+
             onTriggered: controller.refresh()
         }
+
         QGCMenuItem {
             text: qsTr("Reset all to defaults")
-            onTriggered: QGroundControl.showMessageDialog(root, qsTr("Reset All"),
-                qsTr("Select Reset to reset all parameters to their defaults.\n\nNote that this will also completely reset everything, including UAVCAN nodes, all vehicle settings, setup and calibrations."),
-                Dialog.Cancel | Dialog.Reset,
-                function() { controller.resetAllToDefaults() })
+
+            onTriggered: QGroundControl.showMessageDialog(root, qsTr("Reset All"), qsTr("Select Reset to reset all parameters to their defaults.\n\nNote that this will also completely reset everything, including UAVCAN nodes, all vehicle settings, setup and calibrations."), Dialog.Cancel | Dialog.Reset, function () {
+                controller.resetAllToDefaults();
+            })
         }
-        QGCMenuSeparator { }
+
+        QGCMenuSeparator {
+        }
+
         QGCMenuItem {
             text: qsTr("Load from file...")
+
             onTriggered: {
-                fileDialog.title = qsTr("Load Parameters")
-                fileDialog.openForLoad()
+                fileDialog.title = qsTr("Load Parameters");
+                fileDialog.openForLoad();
             }
         }
+
         QGCMenuItem {
             text: qsTr("Save to file...")
+
             onTriggered: {
-                fileDialog.title = qsTr("Save Parameters")
-                fileDialog.openForSave()
+                fileDialog.title = qsTr("Save Parameters");
+                fileDialog.openForSave();
             }
         }
-        QGCMenuSeparator { visible: root._showRCToParam }
+
+        QGCMenuSeparator {
+            visible: root._showRCToParam
+        }
+
         QGCMenuItem {
             text: qsTr("Clear RC to Param")
             visible: root._showRCToParam
+
             onTriggered: {
                 if (root._activeVehicle) {
-                    root._activeVehicle.clearAllParamMapRC()
+                    root._activeVehicle.clearAllParamMapRC();
                 }
             }
         }
-        QGCMenuSeparator { }
+
+        QGCMenuSeparator {
+        }
+
         QGCMenuItem {
             text: qsTr("Reboot Vehicle")
-            onTriggered: QGroundControl.showMessageDialog(root, qsTr("Reboot Vehicle"),
-                qsTr("Select Ok to reboot vehicle."),
-                Dialog.Cancel | Dialog.Ok,
-                function() {
-                    if (root._activeVehicle) {
-                        root._activeVehicle.rebootVehicle()
-                    }
-                })
+
+            onTriggered: QGroundControl.showMessageDialog(root, qsTr("Reboot Vehicle"), qsTr("Select Ok to reboot vehicle."), Dialog.Cancel | Dialog.Ok, function () {
+                if (root._activeVehicle) {
+                    root._activeVehicle.rebootVehicle();
+                }
+            })
         }
     }
 
     QGCFileDialog {
         id: fileDialog
+
         folder: root._appSettings ? root._appSettings.parameterSavePath : ""
-        nameFilters: [
-            qsTr("Parameter Files (*.%1)").arg(root._appSettings ? root._appSettings.parameterFileExtension : "params"),
-            qsTr("Mission Planner Files (*.param)"),
-            qsTr("All Files (*)")
-        ]
+        nameFilters: [qsTr("Parameter Files (*.%1)").arg(root._appSettings ? root._appSettings.parameterFileExtension : "params"), qsTr("Mission Planner Files (*.param)"), qsTr("All Files (*)")]
 
-        onAcceptedForSave: (file) => {
-            controller.saveToFile(file)
-            close()
-        }
-
-        onAcceptedForLoad: (file) => {
-            close()
+        onAcceptedForLoad: file => {
+            close();
             if (controller.buildDiffFromFile(file)) {
-                parameterDiffDialogFactory.open()
+                parameterDiffDialogFactory.open();
             }
+        }
+        onAcceptedForSave: file => {
+            controller.saveToFile(file);
+            close();
         }
     }
 
     QGCPopupDialogFactory {
         id: parameterDiffDialogFactory
+
         dialogComponent: parameterDiffDialog
     }
 
     Component {
         id: parameterDiffDialog
+
         ParameterDiffDialog {
             paramController: controller
         }
@@ -240,12 +274,13 @@ Rectangle {
     // ========================================================================
     Item {
         id: header
-        anchors.top: parent.top
-        anchors.topMargin: 8
+
         anchors.left: parent.left
         anchors.leftMargin: 12
         anchors.right: parent.right
         anchors.rightMargin: 12
+        anchors.top: parent.top
+        anchors.topMargin: 8
         height: root._isNarrow ? 66 : 32
 
         ColumnLayout {
@@ -259,168 +294,191 @@ Rectangle {
                 spacing: 8
 
                 Text {
-                    text: qsTr("Search:")
                     color: CompanyTheme.textPrimary
                     font.pointSize: CompanyTheme.fontSmall
+                    text: qsTr("Search:")
                 }
 
                 Rectangle {
                     Layout.fillWidth: root._isNarrow
-                    Layout.preferredWidth: root._isNarrow ? -1 : 200
                     Layout.maximumWidth: root._isNarrow ? 360 : 200
                     Layout.preferredHeight: 28
-                    radius: 3
-                    color: CompanyTheme.bgInput
+                    Layout.preferredWidth: root._isNarrow ? -1 : 200
                     border.color: searchInput.activeFocus ? CompanyTheme.borderActive : CompanyTheme.borderCard
+                    color: CompanyTheme.bgInput
+                    radius: 3
 
                     TextField {
                         id: searchInput
+
                         anchors.fill: parent
                         anchors.leftMargin: 8
                         anchors.rightMargin: 8
+                        background: null
                         color: CompanyTheme.textPrimary
                         font.pointSize: CompanyTheme.fontSmall
-                        background: null
                         text: controller.searchText
+
                         onDisplayTextChanged: controller.searchText = displayText
                     }
                 }
 
                 Button {
                     id: clearBtn
-                    text: qsTr("Clear")
+
                     Layout.preferredHeight: 28
                     Layout.preferredWidth: 54
+                    text: qsTr("Clear")
 
+                    background: Rectangle {
+                        border.color: CompanyTheme.borderCard
+                        color: clearBtn.hovered ? CompanyTheme.bgCardHover : CompanyTheme.bgCard
+                        radius: 3
+                    }
                     contentItem: Text {
-                        text: clearBtn.text
                         color: CompanyTheme.textPrimary
                         font.pointSize: CompanyTheme.fontSmall
                         horizontalAlignment: Text.AlignHCenter
+                        text: clearBtn.text
                         verticalAlignment: Text.AlignVCenter
                     }
 
-                    background: Rectangle {
-                        radius: 3
-                        color: clearBtn.hovered ? CompanyTheme.bgCardHover : CompanyTheme.bgCard
-                        border.color: CompanyTheme.borderCard
-                    }
-
                     onClicked: {
-                        searchInput.text = ""
-                        controller.searchText = ""
+                        root.showAllParameters();
                     }
                 }
 
                 // Desktop-only Filter Buttons
                 Button {
                     id: modifiedOnlyBtn
-                    visible: !root._isNarrow
-                    text: qsTr("Modified")
-                    checkable: true
-                    checked: controller.showModifiedOnly
+
                     Layout.preferredHeight: 28
                     Layout.preferredWidth: 70
+                    checkable: true
+                    checked: controller.showModifiedOnly
+                    text: qsTr("Modified")
+                    visible: !root._isNarrow
 
+                    background: Rectangle {
+                        border.color: modifiedOnlyBtn.checked ? CompanyTheme.warning : CompanyTheme.borderCard
+                        color: modifiedOnlyBtn.checked ? Qt.rgba(CompanyTheme.warning.r, CompanyTheme.warning.g, CompanyTheme.warning.b, 0.18) : (modifiedOnlyBtn.hovered ? CompanyTheme.bgCardHover : CompanyTheme.bgCard)
+                        radius: 3
+                    }
                     contentItem: Text {
-                        text: modifiedOnlyBtn.text
                         color: modifiedOnlyBtn.checked ? CompanyTheme.warning : CompanyTheme.textPrimary
-                        font.pointSize: CompanyTheme.fontSmall
                         font.bold: modifiedOnlyBtn.checked
+                        font.pointSize: CompanyTheme.fontSmall
                         horizontalAlignment: Text.AlignHCenter
+                        text: modifiedOnlyBtn.text
                         verticalAlignment: Text.AlignVCenter
                     }
 
-                    background: Rectangle {
-                        radius: 3
-                        color: modifiedOnlyBtn.checked ? Qt.rgba(CompanyTheme.warning.r, CompanyTheme.warning.g, CompanyTheme.warning.b, 0.18) : (modifiedOnlyBtn.hovered ? CompanyTheme.bgCardHover : CompanyTheme.bgCard)
-                        border.color: modifiedOnlyBtn.checked ? CompanyTheme.warning : CompanyTheme.borderCard
-                    }
-
                     onClicked: {
-                        controller.showModifiedOnly = !controller.showModifiedOnly
+                        controller.showModifiedOnly = !controller.showModifiedOnly;
                     }
                 }
 
                 Button {
                     id: favoritesOnlyBtn
-                    visible: !root._isNarrow
-                    text: qsTr("★ Favorites")
-                    checkable: true
-                    checked: controller.showFavoritesOnly
+
                     Layout.preferredHeight: 28
                     Layout.preferredWidth: 86
+                    checkable: true
+                    checked: controller.showFavoritesOnly
+                    text: qsTr("★ Favorites")
+                    visible: !root._isNarrow
 
+                    background: Rectangle {
+                        border.color: favoritesOnlyBtn.checked ? CompanyTheme.warning : CompanyTheme.borderCard
+                        color: favoritesOnlyBtn.checked ? Qt.rgba(CompanyTheme.warning.r, CompanyTheme.warning.g, CompanyTheme.warning.b, 0.18) : (favoritesOnlyBtn.hovered ? CompanyTheme.bgCardHover : CompanyTheme.bgCard)
+                        radius: 3
+                    }
                     contentItem: Text {
-                        text: favoritesOnlyBtn.text
                         color: favoritesOnlyBtn.checked ? CompanyTheme.warning : CompanyTheme.textPrimary
-                        font.pointSize: CompanyTheme.fontSmall
                         font.bold: favoritesOnlyBtn.checked
+                        font.pointSize: CompanyTheme.fontSmall
                         horizontalAlignment: Text.AlignHCenter
+                        text: favoritesOnlyBtn.text
                         verticalAlignment: Text.AlignVCenter
                     }
 
-                    background: Rectangle {
-                        radius: 3
-                        color: favoritesOnlyBtn.checked ? Qt.rgba(CompanyTheme.warning.r, CompanyTheme.warning.g, CompanyTheme.warning.b, 0.18) : (favoritesOnlyBtn.hovered ? CompanyTheme.bgCardHover : CompanyTheme.bgCard)
-                        border.color: favoritesOnlyBtn.checked ? CompanyTheme.warning : CompanyTheme.borderCard
-                    }
-
                     onClicked: {
-                        controller.showFavoritesOnly = !controller.showFavoritesOnly
+                        controller.showFavoritesOnly = !controller.showFavoritesOnly;
                     }
                 }
 
                 Button {
                     id: hideReadOnlyBtn
-                    visible: !root._isNarrow
-                    text: qsTr("Hide Read-Only")
-                    checkable: true
-                    checked: controller.hideReadOnly
+
                     Layout.preferredHeight: 28
                     Layout.preferredWidth: 104
-
-                    contentItem: Text {
-                        text: hideReadOnlyBtn.text
-                        color: hideReadOnlyBtn.checked ? CompanyTheme.primary : CompanyTheme.textPrimary
-                        font.pointSize: CompanyTheme.fontSmall
-                        font.bold: hideReadOnlyBtn.checked
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
+                    checkable: true
+                    checked: controller.hideReadOnly
+                    text: qsTr("Hide Read-Only")
+                    visible: !root._isNarrow
 
                     background: Rectangle {
-                        radius: 3
-                        color: hideReadOnlyBtn.checked ? CompanyTheme.primaryDim : (hideReadOnlyBtn.hovered ? CompanyTheme.bgCardHover : CompanyTheme.bgCard)
                         border.color: hideReadOnlyBtn.checked ? CompanyTheme.primary : CompanyTheme.borderCard
+                        color: hideReadOnlyBtn.checked ? CompanyTheme.primaryDim : (hideReadOnlyBtn.hovered ? CompanyTheme.bgCardHover : CompanyTheme.bgCard)
+                        radius: 3
+                    }
+                    contentItem: Text {
+                        color: hideReadOnlyBtn.checked ? CompanyTheme.primary : CompanyTheme.textPrimary
+                        font.bold: hideReadOnlyBtn.checked
+                        font.pointSize: CompanyTheme.fontSmall
+                        horizontalAlignment: Text.AlignHCenter
+                        text: hideReadOnlyBtn.text
+                        verticalAlignment: Text.AlignVCenter
                     }
 
                     onClicked: {
-                        controller.hideReadOnly = !controller.hideReadOnly
+                        controller.hideReadOnly = !controller.hideReadOnly;
                     }
                 }
 
-                Item { Layout.fillWidth: true }
+                Item {
+                    Layout.fillWidth: true
+                }
+
+                // Live parameter count / loading badge
+                Rectangle {
+                    Layout.preferredHeight: 26
+                    Layout.preferredWidth: countBadgeText.implicitWidth + 16
+                    border.color: CompanyTheme.borderCard
+                    color: CompanyTheme.bgCard
+                    radius: 13
+                    visible: root._hasVehicle
+
+                    Text {
+                        id: countBadgeText
+
+                        anchors.centerIn: parent
+                        color: root._paramsReady ? CompanyTheme.textSecondary : CompanyTheme.warning
+                        font.bold: !root._paramsReady
+                        font.pointSize: CompanyTheme.fontSmall
+                        text: root._paramsReady ? qsTr("%1 params").arg(root._paramCount) : qsTr("Loading %1%").arg(Math.round(root._loadProgress * 100))
+                    }
+                }
 
                 Button {
                     id: toolsBtn
-                    text: qsTr("Tools")
+
                     Layout.preferredHeight: 28
                     Layout.preferredWidth: 64
-
-                    contentItem: Text {
-                        text: toolsBtn.text
-                        color: CompanyTheme.textPrimary
-                        font.pointSize: CompanyTheme.fontSmall
-                        font.bold: true
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
+                    text: qsTr("Tools")
 
                     background: Rectangle {
-                        radius: 3
-                        color: toolsBtn.hovered ? CompanyTheme.bgCardHover : CompanyTheme.bgCard
                         border.color: CompanyTheme.borderCard
+                        color: toolsBtn.hovered ? CompanyTheme.bgCardHover : CompanyTheme.bgCard
+                        radius: 3
+                    }
+                    contentItem: Text {
+                        color: CompanyTheme.textPrimary
+                        font.bold: true
+                        font.pointSize: CompanyTheme.fontSmall
+                        horizontalAlignment: Text.AlignHCenter
+                        text: toolsBtn.text
+                        verticalAlignment: Text.AlignVCenter
                     }
 
                     onClicked: toolsMenu.popup()
@@ -429,32 +487,32 @@ Rectangle {
 
             // Row 2: Visible ONLY on mobile / narrow viewports
             RowLayout {
-                visible: root._isNarrow
                 Layout.fillWidth: true
                 Layout.preferredHeight: 28
                 spacing: 6
+                visible: root._isNarrow
 
                 Button {
                     id: mobileCategoriesBtn
-                    text: root.showCategoriesOnMobile ? qsTr("Hide Groups") : qsTr("Groups")
-                    checkable: true
-                    checked: root.showCategoriesOnMobile
+
                     Layout.preferredHeight: 28
                     Layout.preferredWidth: 88
-
-                    contentItem: Text {
-                        text: mobileCategoriesBtn.text
-                        color: mobileCategoriesBtn.checked ? CompanyTheme.primary : CompanyTheme.textPrimary
-                        font.pointSize: CompanyTheme.fontSmall
-                        font.bold: mobileCategoriesBtn.checked
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
+                    checkable: true
+                    checked: root.showCategoriesOnMobile
+                    text: root.showCategoriesOnMobile ? qsTr("Hide Groups") : qsTr("Groups")
 
                     background: Rectangle {
-                        radius: 3
-                        color: mobileCategoriesBtn.checked ? CompanyTheme.primaryDim : (mobileCategoriesBtn.hovered ? CompanyTheme.bgCardHover : CompanyTheme.bgCard)
                         border.color: mobileCategoriesBtn.checked ? CompanyTheme.primary : CompanyTheme.borderCard
+                        color: mobileCategoriesBtn.checked ? CompanyTheme.primaryDim : (mobileCategoriesBtn.hovered ? CompanyTheme.bgCardHover : CompanyTheme.bgCard)
+                        radius: 3
+                    }
+                    contentItem: Text {
+                        color: mobileCategoriesBtn.checked ? CompanyTheme.primary : CompanyTheme.textPrimary
+                        font.bold: mobileCategoriesBtn.checked
+                        font.pointSize: CompanyTheme.fontSmall
+                        horizontalAlignment: Text.AlignHCenter
+                        text: mobileCategoriesBtn.text
+                        verticalAlignment: Text.AlignVCenter
                     }
 
                     onClicked: root.showCategoriesOnMobile = !root.showCategoriesOnMobile
@@ -462,25 +520,25 @@ Rectangle {
 
                 Button {
                     id: mobileModifiedBtn
-                    text: qsTr("Modified")
-                    checkable: true
-                    checked: controller.showModifiedOnly
+
                     Layout.preferredHeight: 28
                     Layout.preferredWidth: 74
-
-                    contentItem: Text {
-                        text: mobileModifiedBtn.text
-                        color: mobileModifiedBtn.checked ? CompanyTheme.warning : CompanyTheme.textPrimary
-                        font.pointSize: CompanyTheme.fontSmall
-                        font.bold: mobileModifiedBtn.checked
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
+                    checkable: true
+                    checked: controller.showModifiedOnly
+                    text: qsTr("Modified")
 
                     background: Rectangle {
-                        radius: 3
-                        color: mobileModifiedBtn.checked ? Qt.rgba(CompanyTheme.warning.r, CompanyTheme.warning.g, CompanyTheme.warning.b, 0.18) : (mobileModifiedBtn.hovered ? CompanyTheme.bgCardHover : CompanyTheme.bgCard)
                         border.color: mobileModifiedBtn.checked ? CompanyTheme.warning : CompanyTheme.borderCard
+                        color: mobileModifiedBtn.checked ? Qt.rgba(CompanyTheme.warning.r, CompanyTheme.warning.g, CompanyTheme.warning.b, 0.18) : (mobileModifiedBtn.hovered ? CompanyTheme.bgCardHover : CompanyTheme.bgCard)
+                        radius: 3
+                    }
+                    contentItem: Text {
+                        color: mobileModifiedBtn.checked ? CompanyTheme.warning : CompanyTheme.textPrimary
+                        font.bold: mobileModifiedBtn.checked
+                        font.pointSize: CompanyTheme.fontSmall
+                        horizontalAlignment: Text.AlignHCenter
+                        text: mobileModifiedBtn.text
+                        verticalAlignment: Text.AlignVCenter
                     }
 
                     onClicked: controller.showModifiedOnly = !controller.showModifiedOnly
@@ -488,25 +546,25 @@ Rectangle {
 
                 Button {
                     id: mobileFavoritesBtn
-                    text: qsTr("★ Favorites")
-                    checkable: true
-                    checked: controller.showFavoritesOnly
+
                     Layout.preferredHeight: 28
                     Layout.preferredWidth: 84
-
-                    contentItem: Text {
-                        text: mobileFavoritesBtn.text
-                        color: mobileFavoritesBtn.checked ? CompanyTheme.warning : CompanyTheme.textPrimary
-                        font.pointSize: CompanyTheme.fontSmall
-                        font.bold: mobileFavoritesBtn.checked
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
+                    checkable: true
+                    checked: controller.showFavoritesOnly
+                    text: qsTr("★ Favorites")
 
                     background: Rectangle {
-                        radius: 3
-                        color: mobileFavoritesBtn.checked ? Qt.rgba(CompanyTheme.warning.r, CompanyTheme.warning.g, CompanyTheme.warning.b, 0.18) : (mobileFavoritesBtn.hovered ? CompanyTheme.bgCardHover : CompanyTheme.bgCard)
                         border.color: mobileFavoritesBtn.checked ? CompanyTheme.warning : CompanyTheme.borderCard
+                        color: mobileFavoritesBtn.checked ? Qt.rgba(CompanyTheme.warning.r, CompanyTheme.warning.g, CompanyTheme.warning.b, 0.18) : (mobileFavoritesBtn.hovered ? CompanyTheme.bgCardHover : CompanyTheme.bgCard)
+                        radius: 3
+                    }
+                    contentItem: Text {
+                        color: mobileFavoritesBtn.checked ? CompanyTheme.warning : CompanyTheme.textPrimary
+                        font.bold: mobileFavoritesBtn.checked
+                        font.pointSize: CompanyTheme.fontSmall
+                        horizontalAlignment: Text.AlignHCenter
+                        text: mobileFavoritesBtn.text
+                        verticalAlignment: Text.AlignVCenter
                     }
 
                     onClicked: controller.showFavoritesOnly = !controller.showFavoritesOnly
@@ -514,31 +572,33 @@ Rectangle {
 
                 Button {
                     id: mobileHideReadOnlyBtn
-                    text: qsTr("Hide R/O")
-                    checkable: true
-                    checked: controller.hideReadOnly
+
                     Layout.preferredHeight: 28
                     Layout.preferredWidth: 76
-
-                    contentItem: Text {
-                        text: mobileHideReadOnlyBtn.text
-                        color: mobileHideReadOnlyBtn.checked ? CompanyTheme.primary : CompanyTheme.textPrimary
-                        font.pointSize: CompanyTheme.fontSmall
-                        font.bold: mobileHideReadOnlyBtn.checked
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
+                    checkable: true
+                    checked: controller.hideReadOnly
+                    text: qsTr("Hide R/O")
 
                     background: Rectangle {
-                        radius: 3
-                        color: mobileHideReadOnlyBtn.checked ? CompanyTheme.primaryDim : (mobileHideReadOnlyBtn.hovered ? CompanyTheme.bgCardHover : CompanyTheme.bgCard)
                         border.color: mobileHideReadOnlyBtn.checked ? CompanyTheme.primary : CompanyTheme.borderCard
+                        color: mobileHideReadOnlyBtn.checked ? CompanyTheme.primaryDim : (mobileHideReadOnlyBtn.hovered ? CompanyTheme.bgCardHover : CompanyTheme.bgCard)
+                        radius: 3
+                    }
+                    contentItem: Text {
+                        color: mobileHideReadOnlyBtn.checked ? CompanyTheme.primary : CompanyTheme.textPrimary
+                        font.bold: mobileHideReadOnlyBtn.checked
+                        font.pointSize: CompanyTheme.fontSmall
+                        horizontalAlignment: Text.AlignHCenter
+                        text: mobileHideReadOnlyBtn.text
+                        verticalAlignment: Text.AlignVCenter
                     }
 
                     onClicked: controller.hideReadOnly = !controller.hideReadOnly
                 }
 
-                Item { Layout.fillWidth: true }
+                Item {
+                    Layout.fillWidth: true
+                }
             }
         }
     }
@@ -549,41 +609,96 @@ Rectangle {
     // ========================================================================
     ScrollView {
         id: groupScroll
-        width: ScreenTools.defaultFontPixelWidth * 25
-        anchors.top: header.bottom
-        anchors.topMargin: 8
+
+        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+        ScrollBar.vertical.policy: ScrollBar.AsNeeded
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 8
         anchors.left: parent.left
         anchors.leftMargin: 12
+        anchors.top: header.bottom
+        anchors.topMargin: 8
         clip: true
         contentWidth: availableWidth
-        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-        ScrollBar.vertical.policy: ScrollBar.AsNeeded
         visible: !root.isSearching && (!root._isNarrow || root.showCategoriesOnMobile)
+        width: ScreenTools.defaultFontPixelWidth * 25
         z: root._isNarrow ? 40 : 1
 
         Column {
             id: categoryColumn
-            width: groupScroll.availableWidth
+
             spacing: 2
+            width: groupScroll.availableWidth
+
+            // "All Parameters" quick selector at top of sidebar
+            Rectangle {
+                id: allParamsItem
+
+                readonly property bool isSelected: controller.showAll && !root.isSearching
+
+                border.color: isSelected ? CompanyTheme.primary : CompanyTheme.borderCard
+                color: isSelected ? Qt.rgba(CompanyTheme.primary.r, CompanyTheme.primary.g, CompanyTheme.primary.b, 0.22) : (allParamsMouse.containsMouse ? CompanyTheme.bgCardHover : CompanyTheme.bgCard)
+                height: 34
+                radius: 3
+                width: categoryColumn.width
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    spacing: 6
+
+                    Text {
+                        Layout.fillWidth: true
+                        color: allParamsItem.isSelected ? CompanyTheme.primary : CompanyTheme.textPrimary
+                        elide: Text.ElideRight
+                        font.bold: true
+                        font.pointSize: CompanyTheme.fontSmall
+                        text: qsTr("All Parameters")
+                    }
+
+                    Text {
+                        color: CompanyTheme.primary
+                        font.bold: true
+                        font.pointSize: CompanyTheme.fontSmall
+                        text: root._paramCount
+                        visible: allParamsItem.isSelected && root._paramCount > 0
+                    }
+                }
+
+                MouseArea {
+                    id: allParamsMouse
+
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    hoverEnabled: true
+
+                    onClicked: {
+                        root.showAllParameters();
+                        if (root._isNarrow)
+                            root.showCategoriesOnMobile = false;
+                    }
+                }
+            }
 
             Repeater {
                 model: controller.categories
+
                 delegate: Column {
                     id: catCol
-                    width: categoryColumn.width
-                    spacing: 2
 
                     readonly property var categoryObj: (typeof object !== "undefined" && object !== null) ? object : (model && model.object ? model.object : null)
                     readonly property bool isCurrentCat: controller.currentCategory === catCol.categoryObj
 
+                    spacing: 2
+                    width: categoryColumn.width
+
                     Rectangle {
-                        width: parent.width
+                        border.color: catCol.isCurrentCat ? CompanyTheme.borderActive : CompanyTheme.borderCard
+                        color: catCol.isCurrentCat ? "#383838" : (catMouse.containsMouse ? CompanyTheme.bgCardHover : "#282828")
                         height: 32
                         radius: 3
-                        color: catCol.isCurrentCat ? "#383838" : (catMouse.containsMouse ? CompanyTheme.bgCardHover : "#282828")
-                        border.color: catCol.isCurrentCat ? CompanyTheme.borderActive : CompanyTheme.borderCard
+                        width: parent.width
 
                         RowLayout {
                             anchors.fill: parent
@@ -592,32 +707,34 @@ Rectangle {
                             spacing: 6
 
                             Text {
-                                text: catCol.isCurrentCat ? "▼" : "▶"
                                 color: catCol.isCurrentCat ? CompanyTheme.primary : CompanyTheme.textMuted
                                 font.pointSize: 8
+                                text: catCol.isCurrentCat ? "▼" : "▶"
                             }
 
                             Text {
-                                text: catCol.categoryObj ? catCol.categoryObj.name : ""
-                                color: CompanyTheme.textPrimary
-                                font.pointSize: CompanyTheme.fontSmall
-                                font.bold: true
                                 Layout.fillWidth: true
+                                color: CompanyTheme.textPrimary
                                 elide: Text.ElideRight
+                                font.bold: true
+                                font.pointSize: CompanyTheme.fontSmall
+                                text: catCol.categoryObj ? catCol.categoryObj.name : ""
                             }
                         }
 
                         MouseArea {
                             id: catMouse
+
                             anchors.fill: parent
-                            hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
+                            hoverEnabled: true
                             preventStealing: false
+
                             onClicked: {
                                 if (catCol.categoryObj) {
-                                    controller.currentCategory = catCol.categoryObj
+                                    controller.currentCategory = catCol.categoryObj;
                                     if (catCol.categoryObj.groups && catCol.categoryObj.groups.count > 0) {
-                                        controller.currentGroup = catCol.categoryObj.groups.get(0)
+                                        controller.currentGroup = catCol.categoryObj.groups.get(0);
                                     }
                                 }
                             }
@@ -626,42 +743,44 @@ Rectangle {
 
                     // Child Groups (shown under category)
                     Column {
+                        spacing: 2
                         visible: catCol.isCurrentCat
                         width: parent.width
-                        spacing: 2
 
                         Repeater {
                             model: (catCol.isCurrentCat && catCol.categoryObj) ? catCol.categoryObj.groups : null
+
                             delegate: Button {
                                 id: grpBtn
-                                width: parent.width
-                                height: 30
 
                                 readonly property var groupObj: (typeof object !== "undefined" && object !== null) ? object : (model && model.object ? model.object : null)
                                 readonly property bool isCurrentGrp: controller.currentGroup === grpBtn.groupObj
 
-                                contentItem: Text {
-                                    text: grpBtn.groupObj ? grpBtn.groupObj.name : ""
-                                    color: grpBtn.isCurrentGrp ? CompanyTheme.textPrimary : CompanyTheme.textSecondary
-                                    font.pointSize: CompanyTheme.fontSmall
-                                    font.bold: grpBtn.isCurrentGrp
-                                    horizontalAlignment: Text.AlignLeft
-                                    verticalAlignment: Text.AlignVCenter
-                                    leftPadding: 14
-                                    elide: Text.ElideRight
-                                }
+                                height: 30
+                                width: parent.width
 
                                 background: Rectangle {
-                                    radius: 3
-                                    color: grpBtn.isCurrentGrp ? "#4a4a4a" : (grpBtn.hovered ? CompanyTheme.bgCardHover : "#333333")
                                     border.color: grpBtn.isCurrentGrp ? CompanyTheme.borderActive : "transparent"
                                     border.width: grpBtn.isCurrentGrp ? 1 : 0
+                                    color: grpBtn.isCurrentGrp ? "#4a4a4a" : (grpBtn.hovered ? CompanyTheme.bgCardHover : "#333333")
+                                    radius: 3
+                                }
+                                contentItem: Text {
+                                    color: grpBtn.isCurrentGrp ? CompanyTheme.textPrimary : CompanyTheme.textSecondary
+                                    elide: Text.ElideRight
+                                    font.bold: grpBtn.isCurrentGrp
+                                    font.pointSize: CompanyTheme.fontSmall
+                                    horizontalAlignment: Text.AlignLeft
+                                    leftPadding: 14
+                                    text: grpBtn.groupObj ? grpBtn.groupObj.name : ""
+                                    verticalAlignment: Text.AlignVCenter
                                 }
 
                                 onClicked: {
                                     if (grpBtn.groupObj) {
-                                        controller.currentGroup = grpBtn.groupObj
-                                        if (root._isNarrow) root.showCategoriesOnMobile = false
+                                        controller.currentGroup = grpBtn.groupObj;
+                                        if (root._isNarrow)
+                                            root.showCategoriesOnMobile = false;
                                     }
                                 }
                             }
@@ -680,86 +799,70 @@ Rectangle {
     // ========================================================================
     TableView {
         id: tableView
-        anchors.top: header.bottom
-        anchors.topMargin: 8
+
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 8
         anchors.left: (root.isSearching || (root._isNarrow && !root.showCategoriesOnMobile)) ? parent.left : groupScroll.right
         anchors.leftMargin: (root.isSearching || (root._isNarrow && !root.showCategoriesOnMobile)) ? 12 : 8
         anchors.right: (!root._isNarrow && root.selectedFact !== null) ? editorDrawer.left : parent.right
         anchors.rightMargin: 12
-        columnSpacing: 0
-        rowSpacing: 0
-        model: controller.parameters
-        contentWidth: width
+        anchors.top: header.bottom
+        anchors.topMargin: 8
         clip: true
-
-        Timer {
-            id: forceLayoutTimer
-            interval: 500
-            repeat: false
-            onTriggered: tableView.forceLayout()
-        }
-
-        onWidthChanged: forceLayoutTimer.start()
-        onTopRowChanged: forceLayoutTimer.start()
-        onModelChanged: {
-            positionViewAtRow(0, TableView.AlignLeft | TableView.AlignTop)
-            forceLayoutTimer.start()
-        }
+        columnSpacing: 0
+        contentWidth: width
+        model: controller.parameters
+        rowSpacing: 0
 
         delegate: Rectangle {
             id: cellDelegate
-            implicitWidth: column === 0 ? ScreenTools.defaultFontPixelWidth * 3
-                         : column === 1 ? (root._isNarrow ? Math.max(140, tableView.width * 0.38) : ScreenTools.defaultFontPixelWidth * 22)
-                         : column === 2 ? (root._isNarrow ? Math.max(90, tableView.width * 0.24) : ScreenTools.defaultFontPixelWidth * 16)
-                         : Math.max(ScreenTools.defaultFontPixelWidth * 20, tableView.width - (root._isNarrow ? (tableView.width * 0.62 + ScreenTools.defaultFontPixelWidth * 3) : ScreenTools.defaultFontPixelWidth * 41))
-            implicitHeight: ScreenTools.defaultFontPixelHeight * 1.8
-            clip: true
 
             readonly property bool isSelected: root.selectedFact && fact && (root.selectedFact.name === fact.name)
 
-            color: isSelected ? Qt.rgba(CompanyTheme.primary.r, CompanyTheme.primary.g, CompanyTheme.primary.b, 0.25)
-                 : cellMouse.containsMouse ? CompanyTheme.bgCardHover
-                 : row % 2 === 0 ? "transparent" : CompanyTheme.tintFaint
+            clip: true
+            color: isSelected ? Qt.rgba(CompanyTheme.primary.r, CompanyTheme.primary.g, CompanyTheme.primary.b, 0.25) : cellMouse.containsMouse ? CompanyTheme.bgCardHover : row % 2 === 0 ? "transparent" : CompanyTheme.tintFaint
+            implicitHeight: ScreenTools.defaultFontPixelHeight * 1.8
+            implicitWidth: column === 0 ? ScreenTools.defaultFontPixelWidth * 3 : column === 1 ? (root._isNarrow ? Math.max(140, tableView.width * 0.38) : ScreenTools.defaultFontPixelWidth * 22) : column === 2 ? (root._isNarrow ? Math.max(90, tableView.width * 0.24) : ScreenTools.defaultFontPixelWidth * 16) : Math.max(ScreenTools.defaultFontPixelWidth * 20, tableView.width - (root._isNarrow ? (tableView.width * 0.62 + ScreenTools.defaultFontPixelWidth * 3) : ScreenTools.defaultFontPixelWidth * 41))
 
             // Bottom border line
             Rectangle {
                 anchors.bottom: parent.bottom
-                width: parent.width
-                height: 1
                 color: CompanyTheme.borderCard
+                height: 1
                 opacity: 0.25
+                width: parent.width
             }
 
             // Selection indicator border (Screenshot 3 red highlight box)
             Rectangle {
                 anchors.fill: parent
-                color: "transparent"
                 border.color: CompanyTheme.warning
                 border.width: 1
+                color: "transparent"
                 visible: cellDelegate.isSelected
             }
 
             // Column 0: Favorite / Star (Task 1 & Task 2)
             Item {
-                visible: column === 0
                 anchors.fill: parent
+                visible: column === 0
 
                 Text {
-                    anchors.centerIn: parent
                     readonly property bool isFav: Boolean(fact && controller.favoriteParameterNames.indexOf(fact.name) !== -1)
-                    text: isFav ? "★" : "☆"
+
+                    anchors.centerIn: parent
                     color: isFav ? CompanyTheme.warning : CompanyTheme.textMuted
                     font.pointSize: 11
+                    text: isFav ? "★" : "☆"
                 }
 
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
+
                     onClicked: {
                         if (fact) {
-                            controller.toggleFavorite(fact.name)
+                            controller.toggleFavorite(fact.name);
                         }
                     }
                 }
@@ -767,82 +870,198 @@ Rectangle {
 
             // Column 1: Parameter Name
             RowLayout {
-                visible: column === 1
                 anchors.fill: parent
                 anchors.leftMargin: ScreenTools.defaultFontPixelWidth
                 anchors.rightMargin: ScreenTools.defaultFontPixelWidth / 2
                 spacing: 4
+                visible: column === 1
 
                 Text {
-                    text: (column === 1 && fact) ? fact.name : ""
+                    Layout.fillWidth: true
                     color: cellDelegate.isSelected ? CompanyTheme.primary : CompanyTheme.textPrimary
-                    font.pointSize: CompanyTheme.fontSmall
+                    elide: Text.ElideRight
                     font.bold: cellDelegate.isSelected
                     font.family: CompanyTheme.fontMono
-                    Layout.fillWidth: true
-                    elide: Text.ElideRight
+                    font.pointSize: CompanyTheme.fontSmall
+                    text: (column === 1 && fact) ? fact.name : ""
                 }
 
                 IconVector {
-                    visible: fact && fact.readOnly
+                    color: CompanyTheme.textMuted
                     name: "lock"
                     size: 11
-                    color: CompanyTheme.textMuted
+                    visible: fact && fact.readOnly
                 }
             }
 
             // Column 2: Value + Units (Highlighted RED/ORANGE if modified)
             RowLayout {
-                visible: column === 2
                 anchors.fill: parent
                 anchors.leftMargin: ScreenTools.defaultFontPixelWidth / 2
                 anchors.rightMargin: ScreenTools.defaultFontPixelWidth / 2
                 spacing: 4
+                visible: column === 2
 
                 Text {
-                    text: {
-                        if (!fact || column !== 2) return ""
-                        if (fact.enumStrings && fact.enumStrings.length > 0) return fact.enumStringValue
-                        if (fact.bitmaskStrings && fact.bitmaskStrings.length > 0) return fact.selectedBitmaskStrings.join(',')
-                        return (fact.valueString || "") + (fact.units ? (" " + fact.units) : "")
-                    }
-                    color: (fact && fact.defaultValueAvailable && !fact.valueEqualsDefault) ? CompanyTheme.warning : CompanyTheme.textPrimary
-                    font.pointSize: CompanyTheme.fontSmall
-                    font.family: CompanyTheme.fontMono
-                    font.bold: fact && fact.defaultValueAvailable && !fact.valueEqualsDefault
                     Layout.fillWidth: true
+                    color: (fact && fact.defaultValueAvailable && !fact.valueEqualsDefault) ? CompanyTheme.warning : CompanyTheme.textPrimary
                     elide: Text.ElideRight
+                    font.bold: fact && fact.defaultValueAvailable && !fact.valueEqualsDefault
+                    font.family: CompanyTheme.fontMono
+                    font.pointSize: CompanyTheme.fontSmall
+                    text: {
+                        if (!fact || column !== 2)
+                            return "";
+                        if (fact.enumStrings && fact.enumStrings.length > 0)
+                            return fact.enumStringValue;
+                        if (fact.bitmaskStrings && fact.bitmaskStrings.length > 0)
+                            return fact.selectedBitmaskStrings.join(',');
+                        return (fact.valueString || "") + (fact.units ? (" " + fact.units) : "");
+                    }
                 }
             }
 
             // Column 3: Description
             Text {
-                visible: column === 3
                 anchors.fill: parent
                 anchors.leftMargin: ScreenTools.defaultFontPixelWidth / 2
                 anchors.rightMargin: ScreenTools.defaultFontPixelWidth
-                verticalAlignment: Text.AlignVCenter
-                text: (column === 3 && fact) ? (fact.shortDescription || "") : ""
                 color: CompanyTheme.textSecondary
-                font.pointSize: CompanyTheme.fontSmall
                 elide: Text.ElideRight
+                font.pointSize: CompanyTheme.fontSmall
+                text: (column === 3 && fact) ? (fact.shortDescription || "") : ""
+                verticalAlignment: Text.AlignVCenter
+                visible: column === 3
             }
 
             MouseArea {
                 id: cellMouse
+
                 anchors.fill: parent
-                visible: column !== 0
-                hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
+                hoverEnabled: true
+                visible: column !== 0
+
                 onClicked: {
                     if (fact) {
-                        root.selectedFact = fact
-                        root.candidateValue = fact.valueString
-                        root.candidateEnumIndex = fact.enumIndex
-                        root.validationError = ""
-                        root.forceSaveChecked = false
-                        root.forceEditChecked = false
-                        root.advancedChecked = false
+                        root.selectedFact = fact;
+                        root.candidateValue = fact.valueString;
+                        root.candidateEnumIndex = fact.enumIndex;
+                        root.validationError = "";
+                        root.forceSaveChecked = false;
+                        root.forceEditChecked = false;
+                        root.advancedChecked = false;
+                    }
+                }
+            }
+        }
+
+        onModelChanged: {
+            positionViewAtRow(0, TableView.AlignLeft | TableView.AlignTop);
+            forceLayoutTimer.start();
+        }
+        onTopRowChanged: forceLayoutTimer.start()
+        onWidthChanged: forceLayoutTimer.start()
+
+        Timer {
+            id: forceLayoutTimer
+
+            interval: 500
+            repeat: false
+
+            onTriggered: tableView.forceLayout()
+        }
+    }
+
+    // ========================================================================
+    // Empty State Overlay (shown instead of a blank area when 0 rows match)
+    // ========================================================================
+    Item {
+        id: emptyStateOverlay
+
+        anchors.fill: tableView
+        visible: root._paramCount === 0
+        z: 5
+
+        ColumnLayout {
+            anchors.centerIn: parent
+            spacing: 10
+            width: Math.min(parent.width - 48, 380)
+
+            Text {
+                Layout.alignment: Qt.AlignHCenter
+                Layout.fillWidth: true
+                color: CompanyTheme.textPrimary
+                font.bold: true
+                font.pointSize: CompanyTheme.fontH2
+                horizontalAlignment: Text.AlignHCenter
+                text: {
+                    if (!root._hasVehicle)
+                        return qsTr("No Vehicle Connected");
+                    if (!root._paramsReady)
+                        return qsTr("Loading Vehicle Parameters...");
+                    if (controller.showModifiedOnly)
+                        return qsTr("No Modified Parameters");
+                    if (controller.showFavoritesOnly)
+                        return qsTr("No Favorite Parameters");
+                    if (controller.searchText.trim() !== "")
+                        return qsTr("No Matching Parameters");
+                    return qsTr("No Parameters Available");
+                }
+            }
+
+            Text {
+                Layout.alignment: Qt.AlignHCenter
+                Layout.fillWidth: true
+                color: CompanyTheme.textSecondary
+                font.pointSize: CompanyTheme.fontSmall
+                horizontalAlignment: Text.AlignHCenter
+                text: {
+                    if (!root._hasVehicle)
+                        return qsTr("Connect a drone or simulator to view and edit available flight controller parameters.");
+                    if (!root._paramsReady)
+                        return qsTr("Fetching parameter list from vehicle (%1%).").arg(Math.round(root._loadProgress * 100));
+                    if (controller.showModifiedOnly)
+                        return qsTr("None of the loaded parameters have been modified from their default values.");
+                    if (controller.showFavoritesOnly)
+                        return qsTr("Click the star icon next to any parameter to pin it to Favorites.");
+                    if (controller.searchText.trim() !== "")
+                        return qsTr("No parameters matched \"%1\".").arg(controller.searchText.trim());
+                    return qsTr("The connected vehicle did not report any parameters yet.");
+                }
+                wrapMode: Text.WordWrap
+            }
+
+            Button {
+                id: emptyActionBtn
+
+                Layout.alignment: Qt.AlignHCenter
+                Layout.preferredHeight: 32
+                Layout.preferredWidth: emptyActionText.implicitWidth + 28
+                Layout.topMargin: 6
+                text: root.isSearching || !controller.showAll ? qsTr("Show All Parameters") : qsTr("Refresh Parameters")
+                visible: root._hasVehicle && (root.isSearching || !controller.showAll || root._paramsReady)
+
+                background: Rectangle {
+                    color: emptyActionBtn.hovered ? CompanyTheme.primaryHover : CompanyTheme.primary
+                    radius: 4
+                }
+                contentItem: Text {
+                    id: emptyActionText
+
+                    color: CompanyTheme.textLight
+                    font.bold: true
+                    font.pointSize: CompanyTheme.fontSmall
+                    horizontalAlignment: Text.AlignHCenter
+                    text: emptyActionBtn.text
+                    verticalAlignment: Text.AlignVCenter
+                }
+
+                onClicked: {
+                    if (root.isSearching || !controller.showAll) {
+                        root.showAllParameters();
+                    } else {
+                        controller.refresh();
                     }
                 }
             }
@@ -856,8 +1075,10 @@ Rectangle {
         color: "#80000000"
         visible: root._isNarrow && root.selectedFact !== null
         z: 45
+
         MouseArea {
             anchors.fill: parent
+
             onClicked: root.selectedFact = null
         }
     }
@@ -866,25 +1087,26 @@ Rectangle {
     // ========================================================================
     Rectangle {
         id: editorDrawer
-        width: root._isNarrow ? Math.min(parent.width - 24, 400) : Math.min(parent.width * 0.45, ScreenTools.defaultFontPixelWidth * 42)
-        anchors.top: header.bottom
-        anchors.topMargin: 8
+
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 8
         anchors.right: parent.right
         anchors.rightMargin: 12
-        radius: 4
-        color: CompanyTheme.bgCard
+        anchors.top: header.bottom
+        anchors.topMargin: 8
         border.color: CompanyTheme.borderCard
         border.width: 1
-        visible: root.selectedFact !== null
-        z: root._isNarrow ? 50 : 1
         clip: true
+        color: CompanyTheme.bgCard
+        radius: 4
+        visible: root.selectedFact !== null
+        width: root._isNarrow ? Math.min(parent.width - 24, 400) : Math.min(parent.width * 0.45, ScreenTools.defaultFontPixelWidth * 42)
+        z: root._isNarrow ? 50 : 1
 
         onVisibleChanged: {
             if (visible && editField && !enumCombo.visible) {
-                editField.forceActiveFocus()
-                editField.selectAll()
+                editField.forceActiveFocus();
+                editField.selectAll();
             }
         }
 
@@ -896,8 +1118,8 @@ Rectangle {
             Rectangle {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 38
-                color: CompanyTheme.bgCardElevated
                 border.color: CompanyTheme.borderCard
+                color: CompanyTheme.bgCardElevated
 
                 RowLayout {
                     anchors.fill: parent
@@ -906,61 +1128,63 @@ Rectangle {
                     spacing: 8
 
                     Text {
-                        text: qsTr("Parameter Editor")
                         color: CompanyTheme.textPrimary
-                        font.pointSize: CompanyTheme.fontH2
                         font.bold: true
+                        font.pointSize: CompanyTheme.fontH2
+                        text: qsTr("Parameter Editor")
                     }
 
-                    Item { Layout.fillWidth: true }
+                    Item {
+                        Layout.fillWidth: true
+                    }
 
                     Button {
                         id: cancelBtn
-                        text: qsTr("Cancel")
+
                         Layout.preferredHeight: 28
                         Layout.preferredWidth: 64
+                        text: qsTr("Cancel")
 
+                        background: Rectangle {
+                            border.color: CompanyTheme.borderCard
+                            color: cancelBtn.hovered ? CompanyTheme.bgCardHover : CompanyTheme.bgCard
+                            radius: 3
+                        }
                         contentItem: Text {
-                            text: cancelBtn.text
                             color: CompanyTheme.textPrimary
                             font.pointSize: CompanyTheme.fontSmall
                             horizontalAlignment: Text.AlignHCenter
+                            text: cancelBtn.text
                             verticalAlignment: Text.AlignVCenter
                         }
 
-                        background: Rectangle {
-                            radius: 3
-                            color: cancelBtn.hovered ? CompanyTheme.bgCardHover : CompanyTheme.bgCard
-                            border.color: CompanyTheme.borderCard
-                        }
-
                         onClicked: {
-                            root.selectedFact = null
+                            root.selectedFact = null;
                         }
                     }
 
                     Button {
                         id: saveBtn
-                        text: qsTr("Save")
+
                         Layout.preferredHeight: 28
                         Layout.preferredWidth: 64
+                        text: qsTr("Save")
 
+                        background: Rectangle {
+                            color: saveBtn.hovered ? CompanyTheme.primaryHover : CompanyTheme.primary
+                            radius: 3
+                        }
                         contentItem: Text {
-                            text: saveBtn.text
                             color: CompanyTheme.textLight
-                            font.pointSize: CompanyTheme.fontSmall
                             font.bold: true
+                            font.pointSize: CompanyTheme.fontSmall
                             horizontalAlignment: Text.AlignHCenter
+                            text: saveBtn.text
                             verticalAlignment: Text.AlignVCenter
                         }
 
-                        background: Rectangle {
-                            radius: 3
-                            color: saveBtn.hovered ? CompanyTheme.primaryHover : CompanyTheme.primary
-                        }
-
                         onClicked: {
-                            root.applySelectedFact()
+                            root.applySelectedFact();
                         }
                     }
                 }
@@ -968,30 +1192,29 @@ Rectangle {
 
             // Scrollable Content
             ScrollView {
-                Layout.fillWidth: true
                 Layout.fillHeight: true
-                clip: true
-                contentWidth: availableWidth
+                Layout.fillWidth: true
                 ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
                 ScrollBar.vertical.policy: ScrollBar.AsNeeded
+                clip: true
+                contentWidth: availableWidth
 
                 ColumnLayout {
-                    width: editorDrawer.width - 24
+                    Layout.bottomMargin: 12
                     Layout.leftMargin: 12
                     Layout.rightMargin: 12
                     Layout.topMargin: 12
-                    Layout.bottomMargin: 12
                     spacing: 12
+                    width: editorDrawer.width - 24
 
                     // Read-only indicator (if applicable)
                     Text {
-                        visible: root.selectedFact && root.selectedFact.readOnly
-                        text: root.forceEditChecked ? qsTr("Warning: This parameter is read-only. Force edit is enabled.")
-                                                    : qsTr("This parameter is read-only and cannot be modified.")
+                        Layout.fillWidth: true
                         color: root.forceEditChecked ? CompanyTheme.warning : CompanyTheme.textMuted
                         font.pointSize: CompanyTheme.fontSmall
+                        text: root.forceEditChecked ? qsTr("Warning: This parameter is read-only. Force edit is enabled.") : qsTr("This parameter is read-only and cannot be modified.")
+                        visible: root.selectedFact && root.selectedFact.readOnly
                         wrapMode: Text.WordWrap
-                        Layout.fillWidth: true
                     }
 
                     // Value Edit Row + [Reset to default] button
@@ -1003,25 +1226,28 @@ Rectangle {
                         // Enum Dropdown
                         ComboBox {
                             id: enumCombo
-                            visible: root.selectedFact && root.selectedFact.enumStrings && root.selectedFact.enumStrings.length > 0 && root.selectedFact.bitmaskStrings.length === 0
+
                             Layout.fillWidth: true
                             Layout.preferredHeight: 32
-                            model: root.selectedFact ? root.selectedFact.enumStrings : []
                             currentIndex: root.candidateEnumIndex >= 0 ? root.candidateEnumIndex : 0
-                            onActivated: (index) => {
-                                root.candidateEnumIndex = index
+                            model: root.selectedFact ? root.selectedFact.enumStrings : []
+                            visible: root.selectedFact && root.selectedFact.enumStrings && root.selectedFact.enumStrings.length > 0 && root.selectedFact.bitmaskStrings.length === 0
+
+                            onActivated: index => {
+                                root.candidateEnumIndex = index;
                             }
                         }
 
                         // Text / Numeric Input Field
                         Rectangle {
                             id: textInputBox
-                            visible: !enumCombo.visible
+
                             Layout.fillWidth: true
                             Layout.preferredHeight: 32
-                            radius: 3
-                            color: CompanyTheme.bgInput
                             border.color: root.validationError !== "" ? CompanyTheme.danger : (editField.activeFocus ? CompanyTheme.borderActive : CompanyTheme.borderCard)
+                            color: CompanyTheme.bgInput
+                            radius: 3
+                            visible: !enumCombo.visible
 
                             RowLayout {
                                 anchors.fill: parent
@@ -1031,28 +1257,30 @@ Rectangle {
 
                                 TextField {
                                     id: editField
+
                                     Layout.fillWidth: true
-                                    text: root.candidateValue
+                                    background: null
                                     color: CompanyTheme.textPrimary
                                     font.family: CompanyTheme.fontMono
                                     font.pointSize: CompanyTheme.fontSmall
-                                    background: null
                                     selectByMouse: true
-                                    onTextEdited: {
-                                        root.candidateValue = text
-                                        if (root.selectedFact) {
-                                            root.validationError = root.selectedFact.validate(text, root.forceSaveChecked)
-                                        }
-                                    }
+                                    text: root.candidateValue
+
                                     onAccepted: {
-                                        root.applySelectedFact()
+                                        root.applySelectedFact();
+                                    }
+                                    onTextEdited: {
+                                        root.candidateValue = text;
+                                        if (root.selectedFact) {
+                                            root.validationError = root.selectedFact.validate(text, root.forceSaveChecked);
+                                        }
                                     }
                                 }
 
                                 Text {
-                                    text: (root.selectedFact && root.selectedFact.units) ? root.selectedFact.units : ""
                                     color: CompanyTheme.textMuted
                                     font.pointSize: CompanyTheme.fontSmall
+                                    text: (root.selectedFact && root.selectedFact.units) ? root.selectedFact.units : ""
                                 }
                             }
                         }
@@ -1060,60 +1288,65 @@ Rectangle {
                         // [Reset to default] Button
                         Button {
                             id: resetDefBtn
-                            text: qsTr("Reset to default")
+
                             Layout.preferredHeight: 32
+                            text: qsTr("Reset to default")
                             visible: root.selectedFact && root.selectedFact.defaultValueAvailable
 
+                            background: Rectangle {
+                                border.color: CompanyTheme.borderCard
+                                color: resetDefBtn.hovered ? CompanyTheme.bgCardHover : CompanyTheme.bgCard
+                                radius: 3
+                            }
                             contentItem: Text {
-                                text: resetDefBtn.text
                                 color: CompanyTheme.textPrimary
                                 font.pointSize: CompanyTheme.fontSmall
                                 horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
                                 leftPadding: 8
                                 rightPadding: 8
-                            }
-
-                            background: Rectangle {
-                                radius: 3
-                                color: resetDefBtn.hovered ? CompanyTheme.bgCardHover : CompanyTheme.bgCard
-                                border.color: CompanyTheme.borderCard
+                                text: resetDefBtn.text
+                                verticalAlignment: Text.AlignVCenter
                             }
 
                             onClicked: {
-                                root.resetSelectedFactToDefault()
+                                root.resetSelectedFactToDefault();
                             }
                         }
                     }
 
                     // Bitmask checkboxes (if applicable)
                     ColumnLayout {
-                        visible: root.selectedFact && root.selectedFact.bitmaskStrings && root.selectedFact.bitmaskStrings.length > 0
                         Layout.fillWidth: true
                         spacing: 4
+                        visible: root.selectedFact && root.selectedFact.bitmaskStrings && root.selectedFact.bitmaskStrings.length > 0
 
                         Repeater {
                             model: (root.selectedFact && root.selectedFact.bitmaskStrings) ? root.selectedFact.bitmaskStrings : []
+
                             delegate: CheckBox {
-                                required property var modelData
                                 required property int index
-                                text: modelData
+                                required property var modelData
+
                                 checked: {
-                                    if (!root.selectedFact) return false
-                                    var val = parseInt(root.candidateValue) || 0
-                                    var bitVal = root.selectedFact.bitmaskValues[index]
-                                    return (val & bitVal) !== 0
+                                    if (!root.selectedFact)
+                                        return false;
+                                    var val = parseInt(root.candidateValue) || 0;
+                                    var bitVal = root.selectedFact.bitmaskValues[index];
+                                    return (val & bitVal) !== 0;
                                 }
+                                text: modelData
+
                                 onToggled: {
-                                    if (!root.selectedFact) return
-                                    var val = parseInt(root.candidateValue) || 0
-                                    var bitVal = root.selectedFact.bitmaskValues[index]
+                                    if (!root.selectedFact)
+                                        return;
+                                    var val = parseInt(root.candidateValue) || 0;
+                                    var bitVal = root.selectedFact.bitmaskValues[index];
                                     if (checked) {
-                                        val |= bitVal
+                                        val |= bitVal;
                                     } else {
-                                        val &= ~bitVal
+                                        val &= ~bitVal;
                                     }
-                                    root.candidateValue = val.toString()
+                                    root.candidateValue = val.toString();
                                 }
                             }
                         }
@@ -1121,53 +1354,54 @@ Rectangle {
 
                     // Description
                     Text {
-                        text: {
-                            if (!root.selectedFact) return ""
-                            return root.selectedFact.longDescription || root.selectedFact.shortDescription || qsTr("No description available.")
-                        }
+                        Layout.fillWidth: true
                         color: CompanyTheme.textPrimary
                         font.pointSize: CompanyTheme.fontSmall
+                        text: {
+                            if (!root.selectedFact)
+                                return "";
+                            return root.selectedFact.longDescription || root.selectedFact.shortDescription || qsTr("No description available.");
+                        }
                         wrapMode: Text.WordWrap
-                        Layout.fillWidth: true
                     }
 
                     // Min / Max / Default constraints
                     Text {
-                        text: root.constraintsString
+                        Layout.fillWidth: true
                         color: CompanyTheme.textPrimary
                         font.pointSize: CompanyTheme.fontSmall
+                        text: root.constraintsString
                         visible: root.constraintsString !== ""
-                        Layout.fillWidth: true
                     }
 
                     // Parameter Name: MIS_TAKEOFF_ALT
                     Text {
-                        text: qsTr("Parameter name: %1").arg(root.selectedFact ? root.selectedFact.name : "")
-                        color: CompanyTheme.textPrimary
-                        font.pointSize: CompanyTheme.fontSmall
-                        font.family: CompanyTheme.fontMono
                         Layout.fillWidth: true
+                        color: CompanyTheme.textPrimary
+                        font.family: CompanyTheme.fontMono
+                        font.pointSize: CompanyTheme.fontSmall
+                        text: qsTr("Parameter name: %1").arg(root.selectedFact ? root.selectedFact.name : "")
                     }
 
                     // Flight safety warning
                     Text {
-                        text: qsTr("Warning: Modifying values while vehicle is in flight can lead to vehicle instability and possible vehicle loss. Make sure you know what you are doing and double-check your values before Save!")
+                        Layout.fillWidth: true
                         color: "#cccccc"
                         font.pointSize: CompanyTheme.fontSmall
-                        wrapMode: Text.WordWrap
+                        text: qsTr("Warning: Modifying values while vehicle is in flight can lead to vehicle instability and possible vehicle loss. Make sure you know what you are doing and double-check your values before Save!")
                         visible: root.selectedFact && !root.selectedFact.readOnly
-                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
                     }
 
                     // Validation Error (if any)
                     Text {
-                        text: "⚠ " + root.validationError
+                        Layout.fillWidth: true
                         color: CompanyTheme.danger
-                        font.pointSize: CompanyTheme.fontSmall
                         font.bold: true
+                        font.pointSize: CompanyTheme.fontSmall
+                        text: "⚠ " + root.validationError
                         visible: root.validationError !== ""
                         wrapMode: Text.WordWrap
-                        Layout.fillWidth: true
                     }
 
                     // Advanced settings divider
@@ -1177,42 +1411,48 @@ Rectangle {
 
                         Rectangle {
                             Layout.fillWidth: true
-                            height: 1
                             color: CompanyTheme.borderCard
+                            height: 1
                         }
 
                         CheckBox {
                             id: advCheck
-                            text: qsTr("Advanced settings")
+
                             checked: root.advancedChecked
+                            text: qsTr("Advanced settings")
+
                             onCheckedChanged: root.advancedChecked = checked
                         }
 
                         Rectangle {
                             Layout.fillWidth: true
-                            height: 1
                             color: CompanyTheme.borderCard
+                            height: 1
                         }
                     }
 
                     // Advanced options (visible when checked)
                     ColumnLayout {
-                        visible: root.advancedChecked
                         Layout.fillWidth: true
                         spacing: 6
+                        visible: root.advancedChecked
 
                         CheckBox {
                             id: forceSaveCheck
-                            text: qsTr("Force save (dangerous!)")
+
                             checked: root.forceSaveChecked
+                            text: qsTr("Force save (dangerous!)")
+
                             onCheckedChanged: root.forceSaveChecked = checked
                         }
 
                         CheckBox {
                             id: forceEditCheck
-                            visible: root.selectedFact && root.selectedFact.readOnly
-                            text: qsTr("Force edit read-only param")
+
                             checked: root.forceEditChecked
+                            text: qsTr("Force edit read-only param")
+                            visible: root.selectedFact && root.selectedFact.readOnly
+
                             onCheckedChanged: root.forceEditChecked = checked
                         }
                     }

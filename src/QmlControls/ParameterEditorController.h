@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QtCore/QObject>
+#include <QtCore/QPointer>
 #include <QtCore/QSet>
 #include <QtQmlIntegration/QtQmlIntegration>
 
@@ -134,6 +135,7 @@ class ParameterEditorController : public FactPanelController
     Q_PROPERTY(QAbstractTableModel* parameters              MEMBER _parameters                                          NOTIFY parametersChanged)
     Q_PROPERTY(bool                 showModifiedOnly        MEMBER _showModifiedOnly                                    NOTIFY showModifiedOnlyChanged)
     Q_PROPERTY(bool                 showFavoritesOnly       MEMBER _showFavoritesOnly                                   NOTIFY showFavoritesOnlyChanged)
+    Q_PROPERTY(bool                 showAll                 READ showAll                    WRITE setShowAll            NOTIFY showAllChanged)
     Q_PROPERTY(bool                 hideReadOnly            MEMBER _hideReadOnly                                        NOTIFY hideReadOnlyChanged)
     Q_PROPERTY(QStringList          favoriteParameterNames  READ favoriteParameterNames                                 NOTIFY favoritesChanged)
 
@@ -180,6 +182,8 @@ public:
     QStringList         favoriteParameterNames  (void) const;
     void                setCurrentCategory  (QObject* currentCategory);
     void                setCurrentGroup     (QObject* currentGroup);
+    bool                showAll             (void) const { return _showAll; }
+    void                setShowAll          (bool showAll);
 
 signals:
     void searchTextChanged              (QString searchText);
@@ -187,6 +191,7 @@ signals:
     void currentGroupChanged            (void);
     void showModifiedOnlyChanged        (void);
     void showFavoritesOnlyChanged       (void);
+    void showAllChanged                 (void);
     void hideReadOnlyChanged            (void);
     void favoritesChanged               (void);
     void diffOtherVehicleChanged        (bool diffOtherVehicle);
@@ -220,13 +225,14 @@ private:
     template <typename T, typename SignalFn>
     void _setDiffProperty(T& member, const T& value, SignalFn changedSignal);
 
-    ParameterManager*           _parameterMgr           = nullptr;
+    QPointer<ParameterManager>  _parameterMgr;
     QString                     _searchText;
     QTimer                      _searchTimer;
     ParameterEditorCategory*    _currentCategory        = nullptr;
     ParameterEditorGroup*       _currentGroup           = nullptr;
     bool                        _showModifiedOnly       = false;
     bool                        _showFavoritesOnly      = false;
+    bool                        _showAll                = false;
     bool                        _hideReadOnly           = false;
     bool                        _diffOtherVehicle       = false;
     bool                        _diffMultipleComponents = false;

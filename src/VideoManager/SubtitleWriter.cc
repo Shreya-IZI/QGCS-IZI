@@ -159,11 +159,11 @@ void SubtitleWriter::_captureTelemetry()
         stringColumns << values;
     }
 
-    // Write the date to the corner
+    // Write the UTC date + millisecond timestamp (hh:mm:ss:ms) to the corner
     stringColumns << QStringLiteral("Dialogue: 0,%1,%2,Default,,0,0,0,,{\\pos(10,35)}%3\n").arg(
                                     start.toString("H:mm:ss.zzz").chopped(2),
                                     end.toString("H:mm:ss.zzz").chopped(2),
-                                    QDateTime::currentDateTime().toString(QLocale::system().dateFormat(QLocale::ShortFormat)));
+                                    QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss:zzz 'UTC'")));
     // Write new data
     QTextStream stream(&_file);
     for (const QString &col : std::as_const(stringColumns)) {

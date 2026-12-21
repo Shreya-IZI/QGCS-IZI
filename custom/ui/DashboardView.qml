@@ -272,6 +272,8 @@ Item {
                 return
             }
             vehicle.startMission()
+            tacticalMapView.enableMissionOverlay()
+            root.currentSubView = "MAP"
             break
 
         case "EMERGENCY_STOP":
@@ -287,6 +289,14 @@ Item {
         _isExecutingAction = false
     }
 
+    function clearMissionMapOverlay() {
+        tacticalMapView.clearMissionOverlay()
+    }
+
+    function enableMissionMapOverlay() {
+        tacticalMapView.enableMissionOverlay()
+    }
+
     // ------------------------------------------------------------------------
     // 1. Full-Bleed Primary Visualization Canvas
     // ------------------------------------------------------------------------
@@ -296,6 +306,7 @@ Item {
 
         // Viewport 1: Moving Tactical FlightMap (Default QGC View)
         TacticalMapView {
+            id: tacticalMapView
             anchors.fill: parent
             visible: root.currentSubView === "MAP"
         }
@@ -317,6 +328,7 @@ Item {
             id: primaryCameraView
             anchors.fill: parent
             hasMapPip: mapPipWidget.visible
+            mapPipClearance: mapPipWidget.visible ? (mapPipWidget.width + CompanyTheme.spacingMd) : 0
             visible: root.currentSubView === "CAM" || root.currentSubView === "RGB_CAM" || root.currentSubView === "EO_CAM" || root.currentSubView === "IR_CAM" || root.currentSubView === "THERMAL_CAM"
         }
     }

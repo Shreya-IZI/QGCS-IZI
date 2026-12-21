@@ -358,6 +358,32 @@ Item {
                 }
             }
 
+            // Live Camera FOV Badge (bottom-right of PIP video)
+            Rectangle {
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.margins: 6
+                height: 18
+                width: pipFovTxt.implicitWidth + 10
+                radius: 4
+                color: Qt.rgba(0.04, 0.06, 0.09, 0.84)
+                border.color: root.activeSensor === "RGB" ? CompanyTheme.djiCyan : CompanyTheme.accent
+                border.width: 1
+                z: 12
+
+                Text {
+                    id: pipFovTxt
+                    anchors.centerIn: parent
+                    text: root.activeSensor === "RGB"
+                        ? qsTr("FOV %1×%2").arg(CompanyTelemetry.rgbHfovStr).arg(CompanyTelemetry.rgbVfovStr)
+                        : qsTr("IR %1×%2").arg(CompanyTelemetry.thermalHfovStr).arg(CompanyTelemetry.thermalVfovStr)
+                    color: root.activeSensor === "RGB" ? CompanyTheme.djiCyan : CompanyTheme.accent
+                    font.pointSize: 6.5
+                    font.bold: true
+                    font.family: CompanyTheme.fontMono
+                }
+            }
+
             // Click anywhere on video surface to swap to full camera workspace
             MouseArea {
                 anchors.fill: parent

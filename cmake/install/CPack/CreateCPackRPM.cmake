@@ -14,11 +14,12 @@ set(CPACK_BINARY_RPM ON)
 # ----------------------------------------------------------------------------
 # Package Metadata
 # ----------------------------------------------------------------------------
+string(TOLOWER "${CMAKE_PROJECT_NAME}" _qgc_rpm_package_name)
 set(CPACK_RPM_COMPONENT_INSTALL ON)
-set(CPACK_PACKAGING_INSTALL_PREFIX "/opt/QGroundControl")
+set(CPACK_PACKAGING_INSTALL_PREFIX "/opt/${CMAKE_PROJECT_NAME}")
 list(APPEND CPACK_PRE_BUILD_SCRIPTS "${CMAKE_SOURCE_DIR}/cmake/install/FinalizeNativePackage.cmake")
 # CPACK_RPM_PACKAGE_SUMMARY
-set(CPACK_RPM_PACKAGE_NAME "qgroundcontrol")
+set(CPACK_RPM_PACKAGE_NAME "${_qgc_rpm_package_name}")
 set(CPACK_RPM_FILE_NAME "RPM-DEFAULT")
 # CPACK_RPM_MAIN_COMPONENT
 # CPACK_RPM_PACKAGE_EPOCH

@@ -5,6 +5,12 @@
 #include "CompanyNetworkSettings.h"
 #include "CompanyPayloadInterface.h"
 #include "CustomOptions.h"
+#include "FleetSyncManager.h"
+#include "FlightLogAnalyzer.h"
+#include "ImageAcquisitionManager.h"
+#include "PpkGpsLogger.h"
+#include "SeaSplashDetector.h"
+#include "SurveyFlightParameters.h"
 #include "GremsyVioPayloadAdapter.h"
 #include "QGCLoggingCategory.h"
 #include "QGCMapEngineManager.h"
@@ -118,8 +124,19 @@ void CustomPlugin::createRootWindow(QQmlApplicationEngine *qmlEngine)
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "CompanyNetworkSettings", CompanyNetworkSettings::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "CompanyDataOutput", CompanyDataOutput::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "CompanyPayloadInterface", CompanyPayloadInterface::instance());
+    qmlRegisterSingletonInstance("Company.UI", 1, 0, "FleetSyncManager", new FleetSyncManager(qGuiApp));
+    qmlRegisterSingletonInstance("Company.UI", 1, 0, "FlightLogAnalyzer", FlightLogAnalyzer::instance());
+    qmlRegisterSingletonInstance("Company.UI", 1, 0, "ImageAcquisitionManager", ImageAcquisitionManager::instance());
+    qmlRegisterSingletonInstance("Company.UI", 1, 0, "PpkGpsLogger", PpkGpsLogger::instance());
+    qmlRegisterSingletonInstance("Company.UI", 1, 0, "SeaSplashDetector", SeaSplashDetector::instance());
+    qmlRegisterType<SurveyFlightParameters>("Company.UI", 1, 0, "SurveyFlightParameters");
+    PpkGpsLogger::instance()->init();
     qmlEngine->rootContext()->setContextProperty(QStringLiteral("companyCsvLogger"), CompanyCsvLogger::instance());
     qmlEngine->rootContext()->setContextProperty(QStringLiteral("companyFlightLogManager"), CompanyFlightLogManager::instance());
+    qmlEngine->rootContext()->setContextProperty(QStringLiteral("flightLogAnalyzer"), FlightLogAnalyzer::instance());
+    qmlEngine->rootContext()->setContextProperty(QStringLiteral("imageAcquisitionManager"), ImageAcquisitionManager::instance());
+    qmlEngine->rootContext()->setContextProperty(QStringLiteral("ppkGpsLogger"), PpkGpsLogger::instance());
+    qmlEngine->rootContext()->setContextProperty(QStringLiteral("seaSplashDetector"), SeaSplashDetector::instance());
     qmlEngine->rootContext()->setContextProperty(QStringLiteral("companyNetworkSettings"), CompanyNetworkSettings::instance());
     qmlEngine->rootContext()->setContextProperty(QStringLiteral("companyDataOutput"), CompanyDataOutput::instance());
     qmlEngine->rootContext()->setContextProperty(QStringLiteral("companyPayload"), CompanyPayloadInterface::instance());

@@ -789,8 +789,8 @@ Rectangle {
                 Repeater {
                     model: [
                         { id: 2, title: qsTr("Mission / Plan"), icon: "missions" },
-                        { id: 3, title: qsTr("Analysis / Fleet"), icon: "fleet" },
-                        { id: 4, title: qsTr("Logs"),            icon: "logs" },
+                        { id: 3, title: qsTr("Fleet Cloud"),     icon: "fleet" },
+                        { id: 4, title: qsTr("Analyze & Logs"),  icon: "logs" },
                         { id: 5, title: qsTr("Settings"),        icon: "settings" }
                     ]
 

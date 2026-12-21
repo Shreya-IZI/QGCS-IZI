@@ -503,6 +503,11 @@ void QGCApplication::showRebootAppMessage(const QString& message, const QString&
         return;
     }
 
+    // Settings are persisted immediately; suppress the restart prompt during normal UI use.
+    if (!runningUnitTests()) {
+        return;
+    }
+
     showAppMessage(message, title);
 }
 

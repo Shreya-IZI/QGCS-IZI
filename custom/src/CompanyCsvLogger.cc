@@ -1,6 +1,8 @@
 #include "CompanyCsvLogger.h"
 
+#include <algorithm>
 #include <cmath>
+#include <cstring>
 
 #include <QtCore/QApplicationStatic>
 #include <QtCore/QDateTime>
@@ -12,12 +14,16 @@
 #include <QtGui/QDesktopServices>
 
 #include "AppSettings.h"
+#include "BatteryFactGroupListModel.h"
 #include "Fact.h"
 #include "Gimbal.h"
 #include "GimbalController.h"
+#include "QmlObjectListModel.h"
+#include "MAVLinkProtocol.h"
 #include "MavlinkSettings.h"
 #include "MultiVehicleManager.h"
 #include "CompanyPayloadInterface.h"
+#include "PpkGpsLogger.h"
 #ifdef IZI_PRODUCT_TETHERED
 #include "SafeTManager.h"
 #endif
@@ -25,6 +31,7 @@
 #include "SettingsManager.h"
 #include "Vehicle.h"
 #include "VehicleGPSFactGroup.h"
+#include "VehicleLinkManager.h"
 #include "VideoManager.h"
 
 QGC_LOGGING_CATEGORY(CompanyCsvLoggerLog, "Company.CsvLogger")
@@ -330,6 +337,8 @@ void CompanyCsvLogger::_onMavlinkMessageReceived(const mavlink_message_t &messag
         mavlink_msg_scaled_pressure_decode(&message, &p);
         _lastBaroPressure = p.press_abs;
         _hasBaroPressure = true;
+        _lastBaroTempC = static_cast<double>(p.temperature) * 0.01;
+        _hasBaroTemp = true;
         sensorUpdated = true;
         break;
     }
@@ -340,6 +349,13 @@ void CompanyCsvLogger::_onMavlinkMessageReceived(const mavlink_message_t &messag
         _lastMagY = imu.ymag;
         _lastMagZ = imu.zmag;
         _hasMag = true;
+        _lastAccX = imu.xacc;
+        _lastAccY = imu.yacc;
+        _lastAccZ = imu.zacc;
+        _lastGyroX = static_cast<double>(imu.xgyro) * 0.001 * 57.2957795;
+        _lastGyroY = static_cast<double>(imu.ygyro) * 0.001 * 57.2957795;
+        _lastGyroZ = static_cast<double>(imu.zgyro) * 0.001 * 57.2957795;
+        _hasImu = true;
         sensorUpdated = true;
         break;
     }
@@ -350,12 +366,28 @@ void CompanyCsvLogger::_onMavlinkMessageReceived(const mavlink_message_t &messag
         _lastMagY = simu.ymag;
         _lastMagZ = simu.zmag;
         _hasMag = true;
+        _lastAccX = simu.xacc;
+        _lastAccY = simu.yacc;
+        _lastAccZ = simu.zacc;
+        _lastGyroX = static_cast<double>(simu.xgyro) * 0.001 * 57.2957795;
+        _lastGyroY = static_cast<double>(simu.ygyro) * 0.001 * 57.2957795;
+        _lastGyroZ = static_cast<double>(simu.zgyro) * 0.001 * 57.2957795;
+        _hasImu = true;
         sensorUpdated = true;
         break;
     }
     case MAVLINK_MSG_ID_HIGHRES_IMU: {
         mavlink_highres_imu_t himu{};
         mavlink_msg_highres_imu_decode(&message, &himu);
+        if (himu.fields_updated & 0x003F) {
+            _lastAccX = static_cast<double>(himu.xacc) * (1000.0 / 9.80665);
+            _lastAccY = static_cast<double>(himu.yacc) * (1000.0 / 9.80665);
+            _lastAccZ = static_cast<double>(himu.zacc) * (1000.0 / 9.80665);
+            _lastGyroX = static_cast<double>(himu.xgyro) * 57.2957795;
+            _lastGyroY = static_cast<double>(himu.ygyro) * 57.2957795;
+            _lastGyroZ = static_cast<double>(himu.zgyro) * 57.2957795;
+            _hasImu = true;
+        }
         if (himu.fields_updated & 0x01C0) {
             _lastMagX = himu.xmag * 1000.0;
             _lastMagY = himu.ymag * 1000.0;
@@ -366,8 +398,56 @@ void CompanyCsvLogger::_onMavlinkMessageReceived(const mavlink_message_t &messag
         if (himu.fields_updated & 0x0200) {
             _lastBaroPressure = himu.abs_pressure;
             _hasBaroPressure = true;
+            _lastBaroTempC = himu.temperature;
+            _hasBaroTemp = true;
             sensorUpdated = true;
         }
+        break;
+    }
+    case MAVLINK_MSG_ID_VIBRATION: {
+        mavlink_vibration_t vibe{};
+        mavlink_msg_vibration_decode(&message, &vibe);
+        _lastVibeX = vibe.vibration_x;
+        _lastVibeY = vibe.vibration_y;
+        _lastVibeZ = vibe.vibration_z;
+        _lastClip0 = vibe.clipping_0;
+        _lastClip1 = vibe.clipping_1;
+        _lastClip2 = vibe.clipping_2;
+        _hasVibe = true;
+        break;
+    }
+    case MAVLINK_MSG_ID_POWER_STATUS: {
+        mavlink_power_status_t ps{};
+        mavlink_msg_power_status_decode(&message, &ps);
+        _lastVccV = static_cast<double>(ps.Vcc) * 0.001;
+        _hasPowerStatus = true;
+        break;
+    }
+    case MAVLINK_MSG_ID_SYS_STATUS: {
+        mavlink_sys_status_t ss{};
+        mavlink_msg_sys_status_decode(&message, &ss);
+        _lastCpuLoadPct = static_cast<double>(ss.load) * 0.1;
+        _hasCpuLoad = true;
+        break;
+    }
+    case MAVLINK_MSG_ID_SERVO_OUTPUT_RAW: {
+        mavlink_servo_output_raw_t srv{};
+        mavlink_msg_servo_output_raw_decode(&message, &srv);
+        _lastMotorPwm[0] = srv.servo1_raw;
+        _lastMotorPwm[1] = srv.servo2_raw;
+        _lastMotorPwm[2] = srv.servo3_raw;
+        _lastMotorPwm[3] = srv.servo4_raw;
+        _hasMotors = true;
+        break;
+    }
+    case MAVLINK_MSG_ID_RC_CHANNELS: {
+        mavlink_rc_channels_t rc{};
+        mavlink_msg_rc_channels_decode(&message, &rc);
+        _lastRcPwm[0] = rc.chan1_raw;
+        _lastRcPwm[1] = rc.chan2_raw;
+        _lastRcPwm[2] = rc.chan3_raw;
+        _lastRcPwm[3] = rc.chan4_raw;
+        _hasRc = true;
         break;
     }
     case MAVLINK_MSG_ID_RANGEFINDER: {
@@ -394,6 +474,27 @@ void CompanyCsvLogger::_onMavlinkMessageReceived(const mavlink_message_t &messag
         _lastGimbalPitch = ms.pointing_a * 0.01;
         _lastGimbalRoll  = ms.pointing_b * 0.01;
         _lastGimbalYaw   = ms.pointing_c * 0.01;
+        _hasGimbalAttitude = true;
+        sensorUpdated = true;
+        break;
+    }
+    case MAVLINK_MSG_ID_GIMBAL_DEVICE_ATTITUDE_STATUS: {
+        mavlink_gimbal_device_attitude_status_t gas{};
+        mavlink_msg_gimbal_device_attitude_status_decode(&message, &gas);
+        float rollRad = 0.0f;
+        float pitchRad = 0.0f;
+        float yawRad = 0.0f;
+        mavlink_quaternion_to_euler(gas.q, &rollRad, &pitchRad, &yawRad);
+        constexpr double kRadToDeg = 180.0 / 3.14159265358979323846;
+        _lastGimbalRoll  = static_cast<double>(rollRad) * kRadToDeg;
+        _lastGimbalPitch = static_cast<double>(pitchRad) * kRadToDeg;
+        _lastGimbalYaw   = static_cast<double>(yawRad) * kRadToDeg;
+        if (std::isfinite(gas.angular_velocity_x) && std::isfinite(gas.angular_velocity_y) && std::isfinite(gas.angular_velocity_z)) {
+            _lastGimbalRollRate  = static_cast<double>(gas.angular_velocity_x) * kRadToDeg;
+            _lastGimbalPitchRate = static_cast<double>(gas.angular_velocity_y) * kRadToDeg;
+            _lastGimbalYawRate   = static_cast<double>(gas.angular_velocity_z) * kRadToDeg;
+            _hasGimbalRates = true;
+        }
         _hasGimbalAttitude = true;
         sensorUpdated = true;
         break;
@@ -464,25 +565,79 @@ void CompanyCsvLogger::_writeHeader()
 
     _csvStream << "Timestamp,"
                << "Event,"
+               << "FlightMode,"
+               << "Armed,"
                << "Latitude_deg,"
                << "Longitude_deg,"
                << "AltAMSL_m,"
                << "AltRel_m,"
+               << "GroundSpeed_mps,"
+               << "Airspeed_mps,"
+               << "ClimbRate_mps,"
+               << "GPSFixType,"
                << "Satellites,"
                << "HDOP,"
                << "VDOP,"
+               << "BatteryVoltage_V,"
+               << "BatteryCurrent_A,"
+               << "BatteryPercent,"
                << "Pitch_deg,"
                << "Roll_deg,"
                << "Yaw_deg,"
                << "GimbalPitch_deg,"
                << "GimbalRoll_deg,"
                << "GimbalYaw_deg,"
+               << "GimbalRelYaw_deg,"
+               << "GimbalPitchRate_dps,"
+               << "GimbalRollRate_dps,"
+               << "GimbalYawRate_dps,"
+               << "GimbalMode,"
+               << "GimbalStabilized,"
+               << "Zoom_x,"
+               << "FocalLength_mm,"
+               << "FOV_deg,"
+               << "HFOV_deg,"
+               << "VFOV_deg,"
+               << "DFOV_deg,"
+               << "SwathWidth_m,"
+               << "SwathHeight_m,"
+               << "LiveGSD_cm_px,"
+               << "ActiveSensor,"
+               << "ThermalPalette,"
+               << "PayloadRecording,"
                << "LRF_Distance_m,"
+               << "TargetLat_deg,"
+               << "TargetLon_deg,"
                << "BaroPressure_hPa,"
+               << "BaroTemp_C,"
                << "MagX_mG,"
                << "MagY_mG,"
                << "MagZ_mG,"
-               << "FOV_deg,"
+               << "GPSWeek,"
+               << "GPSTow_s,"
+               << "BatteryConsumed_mAh,"
+               << "AccX_mG,"
+               << "AccY_mG,"
+               << "AccZ_mG,"
+               << "GyroX_dps,"
+               << "GyroY_dps,"
+               << "GyroZ_dps,"
+               << "VibeX,"
+               << "VibeY,"
+               << "VibeZ,"
+               << "Clip0,"
+               << "Clip1,"
+               << "Clip2,"
+               << "Vcc_V,"
+               << "CpuLoad_pct,"
+               << "Motor1_pwm,"
+               << "Motor2_pwm,"
+               << "Motor3_pwm,"
+               << "Motor4_pwm,"
+               << "RC1_pwm,"
+               << "RC2_pwm,"
+               << "RC3_pwm,"
+               << "RC4_pwm,"
 #ifdef IZI_PRODUCT_TETHERED
                << "TetherTension_N,"
                << "TetherLength_m,"
@@ -525,7 +680,14 @@ void CompanyCsvLogger::_writeTelemetryRow()
         return;
     }
 
-    const QString nowIso = QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyy-MM-ddTHH:mm:ss.zzzZ"));
+    const qint64 droneUtcMs = currentDroneTimeMs();
+    const QString nowIso = QDateTime::fromMSecsSinceEpoch(droneUtcMs, QTimeZone::UTC)
+                               .toString(QStringLiteral("yyyy-MM-ddTHH:mm:ss.zzzZ"));
+    const double gpsTotalSec = (static_cast<double>(droneUtcMs) / 1000.0) - 315964800.0 + 18.0;
+    const int gpsWeekVal = (gpsTotalSec > 0.0) ? static_cast<int>(std::floor(gpsTotalSec / 604800.0)) : 0;
+    const double gpsTowVal = (gpsTotalSec > 0.0) ? (gpsTotalSec - static_cast<double>(gpsWeekVal) * 604800.0) : 0.0;
+    const QString gpsWeekStr = (gpsWeekVal > 0) ? QString::number(gpsWeekVal) : QStringLiteral("N/A");
+    const QString gpsTowStr  = (gpsWeekVal > 0) ? QString::number(gpsTowVal, 'f', 3) : QStringLiteral("N/A");
 
     // 1. GPS Coordinates (defensive check against fake zeros)
     const QGeoCoordinate coord = _currentVehicle->coordinate();
@@ -542,8 +704,9 @@ void CompanyCsvLogger::_writeTelemetryRow()
     const QString amslStr = QString::number(amsl, 'f', 1);
     const QString relStr  = QString::number(rel, 'f', 1);
 
-    // 3. Satellites & DOP
+    // 3. Satellites, GPS Fix Type & DOP
     int sats = 0;
+    int fixLock = 0;
     double hdop = 99.0;
     double vdop = 99.0;
     VehicleGPSFactGroup *gpsGroup = qobject_cast<VehicleGPSFactGroup*>(_currentVehicle->gpsFactGroup());
@@ -551,12 +714,24 @@ void CompanyCsvLogger::_writeTelemetryRow()
         if (gpsGroup->count()) {
             sats = gpsGroup->count()->rawValue().toInt();
         }
+        if (gpsGroup->lock()) {
+            fixLock = gpsGroup->lock()->rawValue().toInt();
+        }
         if (gpsGroup->hdop()) {
             hdop = gpsGroup->hdop()->rawValue().toDouble();
         }
         if (gpsGroup->vdop()) {
             vdop = gpsGroup->vdop()->rawValue().toDouble();
         }
+    }
+    QString gpsFixStr = QStringLiteral("No Fix");
+    switch (fixLock) {
+    case 2: gpsFixStr = QStringLiteral("2D"); break;
+    case 3: gpsFixStr = QStringLiteral("3D"); break;
+    case 4: gpsFixStr = QStringLiteral("DGPS"); break;
+    case 5: gpsFixStr = QStringLiteral("RTK Float"); break;
+    case 6: gpsFixStr = QStringLiteral("RTK Fixed"); break;
+    default: break;
     }
     const QString satsStr = (sats > 0) ? QString::number(sats) : QStringLiteral("0");
     const QString hdopStr = (hdop < 90.0) ? QString::number(hdop, 'f', 2) : QStringLiteral("N/A");
@@ -614,41 +789,250 @@ void CompanyCsvLogger::_writeTelemetryRow()
     const QString magYStr = _hasMag ? QString::number(_lastMagY, 'f', 1) : QStringLiteral("N/A");
     const QString magZStr = _hasMag ? QString::number(_lastMagZ, 'f', 1) : QStringLiteral("N/A");
 
-    // 9. Camera FOV
+    // 9. Camera, Gimbal Rates, Full FOV/Swath/GSD & Target Geolocation
+    double hfovDeg = 0.0;
     QString fovStr = QStringLiteral("N/A");
-    if (CompanyPayloadInterface::instance() && CompanyPayloadInterface::instance()->fov() > 0.1f) {
-        fovStr = QString::number(CompanyPayloadInterface::instance()->fov(), 'f', 1);
-    } else {
+    QString hfovStr = QStringLiteral("N/A");
+    QString vfovStr = QStringLiteral("N/A");
+    QString dfovStr = QStringLiteral("N/A");
+    QString swathWStr = QStringLiteral("N/A");
+    QString swathHStr = QStringLiteral("N/A");
+    QString liveGsdStr = QStringLiteral("N/A");
+    QString gimbalModeStr = QStringLiteral("N/A");
+    QString gimbalStabStr = QStringLiteral("N/A");
+    QString zoomStr = QStringLiteral("N/A");
+    QString focalStr = QStringLiteral("N/A");
+    QString sensorStr = QStringLiteral("N/A");
+    QString thermalPalStr = QStringLiteral("N/A");
+    QString payloadRecStr = QStringLiteral("0");
+
+    if (CompanyPayloadInterface *payload = CompanyPayloadInterface::instance()) {
+        if (payload->fov() > 0.1f) {
+            hfovDeg = static_cast<double>(payload->fov());
+        }
+        gimbalModeStr = payload->gimbalStatus().isEmpty() ? QStringLiteral("N/A") : payload->gimbalStatus();
+        gimbalStabStr = payload->isStabilized() ? QStringLiteral("1") : QStringLiteral("0");
+        zoomStr = QString::number(payload->zoom(), 'f', 2);
+        if (payload->focalLength() > 0.01f) {
+            focalStr = QString::number(payload->focalLength(), 'f', 1);
+        }
+        sensorStr = payload->activeSensor().isEmpty() ? QStringLiteral("N/A") : payload->activeSensor();
+        thermalPalStr = payload->thermalPalette().isEmpty() ? QStringLiteral("N/A") : payload->thermalPalette();
+        payloadRecStr = payload->isRecording() ? QStringLiteral("1") : QStringLiteral("0");
+    }
+    if (hfovDeg <= 0.1) {
         VideoManager *vm = VideoManager::instance();
         if (vm && vm->hfov() > 1.0) {
-            fovStr = QString::number(vm->hfov(), 'f', 1);
+            hfovDeg = vm->hfov();
+        }
+    }
+    if (hfovDeg <= 0.1) {
+        const double z = (CompanyPayloadInterface::instance() && CompanyPayloadInterface::instance()->zoom() > 0.1f)
+            ? static_cast<double>(CompanyPayloadInterface::instance()->zoom())
+            : 1.0;
+        const bool isIr = sensorStr.contains(QStringLiteral("IR"), Qt::CaseInsensitive)
+                       || sensorStr.contains(QStringLiteral("THERMAL"), Qt::CaseInsensitive);
+        hfovDeg = (isIr ? 24.0 : 67.4) / z;
+    }
+    if (hfovDeg > 0.1 && hfovDeg < 179.0) {
+        constexpr double kDegToRad = 3.14159265358979323846 / 180.0;
+        constexpr double kRadToDeg = 180.0 / 3.14159265358979323846;
+        const bool isIr = sensorStr.contains(QStringLiteral("IR"), Qt::CaseInsensitive)
+                       || sensorStr.contains(QStringLiteral("THERMAL"), Qt::CaseInsensitive);
+        const double aspect = isIr ? (4.0 / 3.0) : (16.0 / 9.0);
+        const double hPx = isIr ? 640.0 : 1920.0;
+        const double tanHalfH = std::tan(hfovDeg * 0.5 * kDegToRad);
+        const double tanHalfV = tanHalfH / aspect;
+        const double vfovDeg = 2.0 * std::atan(tanHalfV) * kRadToDeg;
+        const double dfovDeg = 2.0 * std::atan(std::hypot(tanHalfH, tanHalfV)) * kRadToDeg;
+        fovStr  = QString::number(hfovDeg, 'f', 1);
+        hfovStr = QString::number(hfovDeg, 'f', 1);
+        vfovStr = QString::number(vfovDeg, 'f', 1);
+        dfovStr = QString::number(dfovDeg, 'f', 1);
+
+        const double agl = (rel > 0.5) ? rel : 0.0;
+        if (agl > 0.5) {
+            const double swathW = 2.0 * agl * tanHalfH;
+            const double swathH = 2.0 * agl * tanHalfV;
+            const double gsdCmPx = (swathW / hPx) * 100.0;
+            swathWStr  = QString::number(swathW, 'f', 1);
+            swathHStr  = QString::number(swathH, 'f', 1);
+            liveGsdStr = QString::number(gsdCmPx, 'f', 2);
         }
     }
 
-    // 10. Flight Mode
+    // Gimbal Relative Yaw & Angular Rates
+    QString gRelYawStr = QStringLiteral("N/A");
+    if (_currentVehicle->gimbalController() && _currentVehicle->gimbalController()->activeGimbal()) {
+        Gimbal *gimbal = _currentVehicle->gimbalController()->activeGimbal();
+        if (gimbal->bodyYaw() && !std::isnan(gimbal->bodyYaw()->rawValue().toDouble())) {
+            gRelYawStr = QString::number(gimbal->bodyYaw()->rawValue().toDouble(), 'f', 1);
+        }
+    } else if (_hasGimbalAttitude) {
+        double relYaw = std::fmod(_lastGimbalYaw - yaw + 540.0, 360.0) - 180.0;
+        gRelYawStr = QString::number(relYaw, 'f', 1);
+    }
+    const QString gPitchRateStr = _hasGimbalRates ? QString::number(_lastGimbalPitchRate, 'f', 2) : QStringLiteral("N/A");
+    const QString gRollRateStr  = _hasGimbalRates ? QString::number(_lastGimbalRollRate, 'f', 2) : QStringLiteral("N/A");
+    const QString gYawRateStr   = _hasGimbalRates ? QString::number(_lastGimbalYawRate, 'f', 2) : QStringLiteral("N/A");
+
+    // Target Geolocation (from LRF slant range or AGL + gimbal pitch/yaw)
+    QString targetLatStr = QStringLiteral("N/A");
+    QString targetLonStr = QStringLiteral("N/A");
+    if (coord.isValid() && (std::abs(coord.latitude()) > 0.000001 || std::abs(coord.longitude()) > 0.000001)) {
+        const double gPitchVal = (gPitchStr != QStringLiteral("N/A")) ? gPitchStr.toDouble() : -90.0;
+        const double gYawVal   = (gYawStr != QStringLiteral("N/A")) ? gYawStr.toDouble() : yaw;
+        double groundDistM = -1.0;
+        constexpr double kDegToRad = 3.14159265358979323846 / 180.0;
+        if (lrfStr != QStringLiteral("N/A")) {
+            groundDistM = lrfStr.toDouble() * std::cos(std::abs(gPitchVal) * kDegToRad);
+        } else if (rel > 1.0 && gPitchVal < -5.0) {
+            const double depRad = std::abs(gPitchVal) * kDegToRad;
+            groundDistM = (depRad >= 1.55) ? 0.0 : (rel / std::tan(depRad));
+            if (groundDistM > 5000.0) groundDistM = -1.0;
+        }
+        if (groundDistM >= 0.0) {
+            const QGeoCoordinate targetCoord = coord.atDistanceAndAzimuth(groundDistM, gYawVal);
+            if (targetCoord.isValid()) {
+                targetLatStr = QString::number(targetCoord.latitude(), 'f', 6);
+                targetLonStr = QString::number(targetCoord.longitude(), 'f', 6);
+            }
+        }
+    }
+
+    // 10. Flight Mode, Armed, Speed & Battery
     const QString modeStr = _currentVehicle->flightMode();
+    const QString armedStr = _currentVehicle->armed() ? QStringLiteral("1") : QStringLiteral("0");
+    const QString gSpdStr = _currentVehicle->groundSpeed()
+        ? QString::number(_currentVehicle->groundSpeed()->rawValue().toDouble(), 'f', 2)
+        : QStringLiteral("N/A");
+    const QString aSpdStr = _currentVehicle->airSpeed()
+        ? QString::number(_currentVehicle->airSpeed()->rawValue().toDouble(), 'f', 2)
+        : QStringLiteral("N/A");
+    const QString climbStr = _currentVehicle->climbRate()
+        ? QString::number(_currentVehicle->climbRate()->rawValue().toDouble(), 'f', 2)
+        : QStringLiteral("N/A");
+
+    QString batVoltStr = QStringLiteral("N/A");
+    QString batCurrStr = QStringLiteral("N/A");
+    QString batPctStr = QStringLiteral("N/A");
+    QString batMahStr = QStringLiteral("N/A");
+    if (QmlObjectListModel *bats = _currentVehicle->batteries(); bats && bats->count() > 0) {
+        if (auto *bat0 = qobject_cast<BatteryFactGroup *>(bats->get(0))) {
+            if (bat0->voltage() && !std::isnan(bat0->voltage()->rawValue().toDouble())) {
+                batVoltStr = QString::number(bat0->voltage()->rawValue().toDouble(), 'f', 2);
+            }
+            if (bat0->current() && !std::isnan(bat0->current()->rawValue().toDouble())) {
+                batCurrStr = QString::number(bat0->current()->rawValue().toDouble(), 'f', 2);
+            }
+            if (bat0->percentRemaining() && !std::isnan(bat0->percentRemaining()->rawValue().toDouble())) {
+                batPctStr = QString::number(bat0->percentRemaining()->rawValue().toDouble(), 'f', 0);
+            }
+            if (bat0->mahConsumed() && !std::isnan(bat0->mahConsumed()->rawValue().toDouble())) {
+                batMahStr = QString::number(bat0->mahConsumed()->rawValue().toDouble(), 'f', 0);
+            }
+        }
+    }
+
+    const QString baroTempStr = _hasBaroTemp ? QString::number(_lastBaroTempC, 'f', 1) : QStringLiteral("N/A");
+    const QString accXStr  = _hasImu ? QString::number(_lastAccX, 'f', 1) : QStringLiteral("N/A");
+    const QString accYStr  = _hasImu ? QString::number(_lastAccY, 'f', 1) : QStringLiteral("N/A");
+    const QString accZStr  = _hasImu ? QString::number(_lastAccZ, 'f', 1) : QStringLiteral("N/A");
+    const QString gyroXStr = _hasImu ? QString::number(_lastGyroX, 'f', 2) : QStringLiteral("N/A");
+    const QString gyroYStr = _hasImu ? QString::number(_lastGyroY, 'f', 2) : QStringLiteral("N/A");
+    const QString gyroZStr = _hasImu ? QString::number(_lastGyroZ, 'f', 2) : QStringLiteral("N/A");
+    const QString vibeXStr = _hasVibe ? QString::number(_lastVibeX, 'f', 2) : QStringLiteral("N/A");
+    const QString vibeYStr = _hasVibe ? QString::number(_lastVibeY, 'f', 2) : QStringLiteral("N/A");
+    const QString vibeZStr = _hasVibe ? QString::number(_lastVibeZ, 'f', 2) : QStringLiteral("N/A");
+    const QString clip0Str = _hasVibe ? QString::number(_lastClip0) : QStringLiteral("N/A");
+    const QString clip1Str = _hasVibe ? QString::number(_lastClip1) : QStringLiteral("N/A");
+    const QString clip2Str = _hasVibe ? QString::number(_lastClip2) : QStringLiteral("N/A");
+    const QString vccStr   = _hasPowerStatus ? QString::number(_lastVccV, 'f', 2) : QStringLiteral("N/A");
+    const QString cpuStr   = _hasCpuLoad ? QString::number(_lastCpuLoadPct, 'f', 1) : QStringLiteral("N/A");
+    const QString m1Str    = _hasMotors ? QString::number(_lastMotorPwm[0]) : QStringLiteral("N/A");
+    const QString m2Str    = _hasMotors ? QString::number(_lastMotorPwm[1]) : QStringLiteral("N/A");
+    const QString m3Str    = _hasMotors ? QString::number(_lastMotorPwm[2]) : QStringLiteral("N/A");
+    const QString m4Str    = _hasMotors ? QString::number(_lastMotorPwm[3]) : QStringLiteral("N/A");
+    const QString rc1Str   = _hasRc ? QString::number(_lastRcPwm[0]) : QStringLiteral("N/A");
+    const QString rc2Str   = _hasRc ? QString::number(_lastRcPwm[1]) : QStringLiteral("N/A");
+    const QString rc3Str   = _hasRc ? QString::number(_lastRcPwm[2]) : QStringLiteral("N/A");
+    const QString rc4Str   = _hasRc ? QString::number(_lastRcPwm[3]) : QStringLiteral("N/A");
 
     _csvStream << nowIso << ","
                << "TELEMETRY,"
+               << modeStr << ","
+               << armedStr << ","
                << latStr << ","
                << lonStr << ","
                << amslStr << ","
                << relStr << ","
+               << gSpdStr << ","
+               << aSpdStr << ","
+               << climbStr << ","
+               << gpsFixStr << ","
                << satsStr << ","
                << hdopStr << ","
                << vdopStr << ","
+               << batVoltStr << ","
+               << batCurrStr << ","
+               << batPctStr << ","
                << pitchStr << ","
                << rollStr << ","
                << yawStr << ","
                << gPitchStr << ","
                << gRollStr << ","
                << gYawStr << ","
+               << gRelYawStr << ","
+               << gPitchRateStr << ","
+               << gRollRateStr << ","
+               << gYawRateStr << ","
+               << gimbalModeStr << ","
+               << gimbalStabStr << ","
+               << zoomStr << ","
+               << focalStr << ","
+               << fovStr << ","
+               << hfovStr << ","
+               << vfovStr << ","
+               << dfovStr << ","
+               << swathWStr << ","
+               << swathHStr << ","
+               << liveGsdStr << ","
+               << sensorStr << ","
+               << thermalPalStr << ","
+               << payloadRecStr << ","
                << lrfStr << ","
+               << targetLatStr << ","
+               << targetLonStr << ","
                << baroStr << ","
+               << baroTempStr << ","
                << magXStr << ","
                << magYStr << ","
                << magZStr << ","
-               << fovStr << ",";
+               << gpsWeekStr << ","
+               << gpsTowStr << ","
+               << batMahStr << ","
+               << accXStr << ","
+               << accYStr << ","
+               << accZStr << ","
+               << gyroXStr << ","
+               << gyroYStr << ","
+               << gyroZStr << ","
+               << vibeXStr << ","
+               << vibeYStr << ","
+               << vibeZStr << ","
+               << clip0Str << ","
+               << clip1Str << ","
+               << clip2Str << ","
+               << vccStr << ","
+               << cpuStr << ","
+               << m1Str << ","
+               << m2Str << ","
+               << m3Str << ","
+               << m4Str << ","
+               << rc1Str << ","
+               << rc2Str << ","
+               << rc3Str << ","
+               << rc4Str << ",";
 
 #ifdef IZI_PRODUCT_TETHERED
     SafeTManager *safeT = SafeTManager::instance();
@@ -672,6 +1056,169 @@ void CompanyCsvLogger::_writeTelemetryRow()
 
     _samplesLogged++;
     emit samplesLoggedChanged(_samplesLogged);
+
+    // Mirror GCS-only gimbal/FOV/LRF/target parameters back to autopilot .bin DataFlash log
+    _mirrorPayloadToAutopilotBin(
+        gPitchStr != QStringLiteral("N/A") ? gPitchStr.toDouble() : 0.0,
+        gRollStr  != QStringLiteral("N/A") ? gRollStr.toDouble()  : 0.0,
+        gYawStr   != QStringLiteral("N/A") ? gYawStr.toDouble()   : 0.0,
+        gRelYawStr != QStringLiteral("N/A") ? gRelYawStr.toDouble() : 0.0,
+        _hasGimbalRates ? _lastGimbalPitchRate : 0.0,
+        _hasGimbalRates ? _lastGimbalRollRate  : 0.0,
+        _hasGimbalRates ? _lastGimbalYawRate   : 0.0,
+        zoomStr   != QStringLiteral("N/A") ? zoomStr.toDouble()   : 1.0,
+        focalStr  != QStringLiteral("N/A") ? focalStr.toDouble()  : 0.0,
+        hfovStr   != QStringLiteral("N/A") ? hfovStr.toDouble()   : 0.0,
+        vfovStr   != QStringLiteral("N/A") ? vfovStr.toDouble()   : 0.0,
+        dfovStr   != QStringLiteral("N/A") ? dfovStr.toDouble()   : 0.0,
+        swathWStr != QStringLiteral("N/A") ? swathWStr.toDouble() : 0.0,
+        swathHStr != QStringLiteral("N/A") ? swathHStr.toDouble() : 0.0,
+        liveGsdStr != QStringLiteral("N/A") ? liveGsdStr.toDouble() : 0.0,
+        lrfStr    != QStringLiteral("N/A") ? lrfStr.toDouble()    : 0.0,
+        targetLatStr != QStringLiteral("N/A") ? targetLatStr.toDouble() : 0.0,
+        targetLonStr != QStringLiteral("N/A") ? targetLonStr.toDouble() : 0.0);
+}
+
+void CompanyCsvLogger::_sendStatusTextToVehicle(const QString &text)
+{
+    if (!_currentVehicle || text.isEmpty()) {
+        return;
+    }
+    VehicleLinkManager *vlm = _currentVehicle->vehicleLinkManager();
+    if (!vlm) {
+        return;
+    }
+    SharedLinkInterfacePtr link = vlm->primaryLink().lock();
+    if (!link) {
+        return;
+    }
+    const uint8_t sysId = static_cast<uint8_t>(MAVLinkProtocol::instance()->getSystemId());
+    const uint8_t compId = static_cast<uint8_t>(MAVLinkProtocol::instance()->getComponentId());
+    const uint8_t chan = link->mavlinkChannel();
+
+    mavlink_statustext_t st{};
+    st.severity = MAV_SEVERITY_INFO;
+    const QByteArray bytes = text.toLatin1();
+    std::memcpy(st.text, bytes.constData(), std::min<size_t>(bytes.size(), sizeof(st.text) - 1));
+    mavlink_message_t msg{};
+    mavlink_msg_statustext_encode_chan(sysId, compId, chan, &msg, &st);
+    _currentVehicle->sendMessageOnLinkThreadSafe(link.get(), msg);
+}
+
+void CompanyCsvLogger::_mirrorPayloadToAutopilotBin(double gPitch, double gRoll, double gYaw, double gRelYaw,
+                                                    double gPitchRate, double gRollRate, double gYawRate,
+                                                    double zoom, double focalMm,
+                                                    double hfov, double vfov, double dfov,
+                                                    double swathW, double swathH, double liveGsd,
+                                                    double lrfM, double targetLat, double targetLon)
+{
+    if (!_currentVehicle) {
+        return;
+    }
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    if ((nowMs - _lastBinMirrorMs) < 1000) {
+        return;
+    }
+    _lastBinMirrorMs = nowMs;
+
+    VehicleLinkManager *vlm = _currentVehicle->vehicleLinkManager();
+    if (!vlm) {
+        return;
+    }
+    SharedLinkInterfacePtr link = vlm->primaryLink().lock();
+    if (!link) {
+        return;
+    }
+
+    const uint8_t sysId = static_cast<uint8_t>(MAVLinkProtocol::instance()->getSystemId());
+    const uint8_t compId = static_cast<uint8_t>(MAVLinkProtocol::instance()->getComponentId());
+    const uint8_t chan = link->mavlinkChannel();
+    const uint32_t bootMs = static_cast<uint32_t>(nowMs & 0xFFFFFFFFULL);
+
+    // 1. Send GIMBAL_DEVICE_ATTITUDE_STATUS so ArduPilot logs GMB1/MNT in .bin even for IP-only gimbals
+    constexpr double kDegToRad = 3.14159265358979323846 / 180.0;
+    const double cr = std::cos(gRoll * 0.5 * kDegToRad);
+    const double sr = std::sin(gRoll * 0.5 * kDegToRad);
+    const double cp = std::cos(gPitch * 0.5 * kDegToRad);
+    const double sp = std::sin(gPitch * 0.5 * kDegToRad);
+    const double cy = std::cos(gYaw * 0.5 * kDegToRad);
+    const double sy = std::sin(gYaw * 0.5 * kDegToRad);
+    mavlink_gimbal_device_attitude_status_t gas{};
+    gas.target_system = static_cast<uint8_t>(_currentVehicle->id());
+    gas.target_component = MAV_COMP_ID_AUTOPILOT1;
+    gas.time_boot_ms = bootMs;
+    gas.flags = GIMBAL_DEVICE_FLAGS_ROLL_LOCK | GIMBAL_DEVICE_FLAGS_PITCH_LOCK;
+    gas.q[0] = static_cast<float>(cr * cp * cy + sr * sp * sy);
+    gas.q[1] = static_cast<float>(sr * cp * cy - cr * sp * sy);
+    gas.q[2] = static_cast<float>(cr * sp * cy + sr * cp * sy);
+    gas.q[3] = static_cast<float>(cr * cp * sy - sr * sp * cy);
+    gas.angular_velocity_x = static_cast<float>(gRollRate * kDegToRad);
+    gas.angular_velocity_y = static_cast<float>(gPitchRate * kDegToRad);
+    gas.angular_velocity_z = static_cast<float>(gYawRate * kDegToRad);
+    mavlink_message_t gasMsg{};
+    mavlink_msg_gimbal_device_attitude_status_encode_chan(sysId, compId, chan, &gasMsg, &gas);
+    _currentVehicle->sendMessageOnLinkThreadSafe(link.get(), gasMsg);
+
+    // 2. Send NAMED_VALUE_FLOAT for gimbal, FOV, Swath, GSD, LRF & Target coordinates
+    auto sendNamedFloat = [&](const char *name, double val) {
+        if (!std::isfinite(val)) {
+            return;
+        }
+        mavlink_named_value_float_t nvf{};
+        nvf.time_boot_ms = bootMs;
+        nvf.value = static_cast<float>(val);
+        std::strncpy(nvf.name, name, sizeof(nvf.name) - 1);
+        mavlink_message_t msg{};
+        mavlink_msg_named_value_float_encode_chan(sysId, compId, chan, &msg, &nvf);
+        _currentVehicle->sendMessageOnLinkThreadSafe(link.get(), msg);
+    };
+    sendNamedFloat("GMB_PIT", gPitch);
+    sendNamedFloat("GMB_ROL", gRoll);
+    sendNamedFloat("GMB_YAW", gYaw);
+    sendNamedFloat("GMB_RYAW", gRelYaw);
+    sendNamedFloat("CAM_ZOOM", zoom);
+    sendNamedFloat("CAM_FOCL", focalMm);
+    sendNamedFloat("CAM_HFOV", hfov);
+    sendNamedFloat("CAM_VFOV", vfov);
+    sendNamedFloat("CAM_DFOV", dfov);
+    sendNamedFloat("CAM_SWW", swathW);
+    sendNamedFloat("CAM_SWH", swathH);
+    sendNamedFloat("CAM_GSD", liveGsd);
+    sendNamedFloat("LRF_DIST", lrfM);
+    if (std::abs(targetLat) > 0.0001 || std::abs(targetLon) > 0.0001) {
+        sendNamedFloat("TGT_LAT", targetLat);
+        sendNamedFloat("TGT_LON", targetLon);
+    }
+
+    // 3. Every 2s, send compact STATUSTEXT lines (<50 chars each) so ArduPilot writes
+    //    gimbal, FOV, GSD, LRF, swath, and target geolocation into onboard .bin MSG table.
+    if ((nowMs - _lastBinStatusTextMs) >= 2000) {
+        _lastBinStatusTextMs = nowMs;
+        const QString gmbFovLine = QStringLiteral("IZI GMB P%1 R%2 Y%3 F%4x%5 D%6 G%7")
+            .arg(gPitch, 0, 'f', 1)
+            .arg(gRoll, 0, 'f', 1)
+            .arg(gYaw, 0, 'f', 0)
+            .arg(hfov, 0, 'f', 1)
+            .arg(vfov, 0, 'f', 1)
+            .arg(dfov, 0, 'f', 1)
+            .arg(liveGsd, 0, 'f', 2);
+        _sendStatusTextToVehicle(gmbFovLine);
+
+        const QString tgtLine = (std::abs(targetLat) > 0.0001 || std::abs(targetLon) > 0.0001)
+            ? QStringLiteral("IZI TGT %1,%2 L%3 S%4x%5 Z%6")
+                  .arg(targetLat, 0, 'f', 5)
+                  .arg(targetLon, 0, 'f', 5)
+                  .arg(lrfM, 0, 'f', 0)
+                  .arg(swathW, 0, 'f', 0)
+                  .arg(swathH, 0, 'f', 0)
+                  .arg(zoom, 0, 'f', 1)
+            : QStringLiteral("IZI TGT N/A L%1 S%2x%3 Z%4")
+                  .arg(lrfM, 0, 'f', 0)
+                  .arg(swathW, 0, 'f', 0)
+                  .arg(swathH, 0, 'f', 0)
+                  .arg(zoom, 0, 'f', 1);
+        _sendStatusTextToVehicle(tgtLine);
+    }
 }
 
 void CompanyCsvLogger::logSnapshotEvent(const QString &fileName,
@@ -681,7 +1228,14 @@ void CompanyCsvLogger::logSnapshotEvent(const QString &fileName,
                                       double gimbalPitch, double gimbalRoll, double gimbalYaw,
                                       double fov)
 {
-    const QString nowIso = QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyy-MM-ddTHH:mm:ss.zzzZ"));
+    const qint64 droneUtcMs = currentDroneTimeMs();
+    const QString nowIso = QDateTime::fromMSecsSinceEpoch(droneUtcMs, QTimeZone::UTC)
+                               .toString(QStringLiteral("yyyy-MM-ddTHH:mm:ss.zzzZ"));
+    const double gpsTotalSec = (static_cast<double>(droneUtcMs) / 1000.0) - 315964800.0 + 18.0;
+    const int gpsWeekVal = (gpsTotalSec > 0.0) ? static_cast<int>(std::floor(gpsTotalSec / 604800.0)) : 0;
+    const double gpsTowVal = (gpsTotalSec > 0.0) ? (gpsTotalSec - static_cast<double>(gpsWeekVal) * 604800.0) : 0.0;
+    const QString gpsWeekStr = (gpsWeekVal > 0) ? QString::number(gpsWeekVal) : QStringLiteral("N/A");
+    const QString gpsTowStr  = (gpsWeekVal > 0) ? QString::number(gpsTowVal, 'f', 3) : QStringLiteral("N/A");
 
     const QString latStr = (std::abs(lat) > 0.000001) ? QString::number(lat, 'f', 6) : QStringLiteral("N/A");
     const QString lonStr = (std::abs(lon) > 0.000001) ? QString::number(lon, 'f', 6) : QStringLiteral("N/A");
@@ -697,32 +1251,78 @@ void CompanyCsvLogger::logSnapshotEvent(const QString &fileName,
 
     // Write to continuous telemetry log if open
     if (_csvFile.isOpen()) {
+        CompanyPayloadInterface *payload = CompanyPayloadInterface::instance();
         _csvStream << nowIso << ","
                    << "SNAPSHOT,"
+                   << (_currentVehicle ? _currentVehicle->flightMode() : QStringLiteral("N/A")) << ","
+                   << ((_currentVehicle && _currentVehicle->armed()) ? "1" : "0") << ","
                    << latStr << ","
                    << lonStr << ","
                    << amslStr << ","
                    << relStr << ","
-                   << "N/A," // sats
-                   << "N/A," // hdop
-                   << "N/A," // vdop
+                   << "N/A," // GroundSpeed_mps
+                   << "N/A," // Airspeed_mps
+                   << "N/A," // ClimbRate_mps
+                   << "N/A," // GPSFixType
+                   << "N/A," // Satellites
+                   << "N/A," // HDOP
+                   << "N/A," // VDOP
+                   << "N/A," // BatteryVoltage_V
+                   << "N/A," // BatteryCurrent_A
+                   << "N/A," // BatteryPercent
                    << pitchStr << ","
                    << rollStr << ","
                    << yawStr << ","
                    << gPitchStr << ","
                    << gRollStr << ","
                    << gYawStr << ","
+                   << "N/A," // GimbalRelYaw_deg
+                   << (_hasGimbalRates ? QString::number(_lastGimbalPitchRate, 'f', 2) : QStringLiteral("N/A")) << ","
+                   << (_hasGimbalRates ? QString::number(_lastGimbalRollRate, 'f', 2) : QStringLiteral("N/A")) << ","
+                   << (_hasGimbalRates ? QString::number(_lastGimbalYawRate, 'f', 2) : QStringLiteral("N/A")) << ","
+                   << (payload && !payload->gimbalStatus().isEmpty() ? payload->gimbalStatus() : QStringLiteral("N/A")) << ","
+                   << (payload && payload->isStabilized() ? "1" : "0") << ","
+                   << (payload ? QString::number(payload->zoom(), 'f', 2) : QStringLiteral("N/A")) << ","
+                   << (payload && payload->focalLength() > 0.01f ? QString::number(payload->focalLength(), 'f', 1) : QStringLiteral("N/A")) << ","
+                   << fovStr << ","
+                   << fovStr << "," // HFOV_deg
+                   << "N/A," // VFOV_deg
+                   << "N/A," // DFOV_deg
+                   << "N/A," // SwathWidth_m
+                   << "N/A," // SwathHeight_m
+                   << "N/A," // LiveGSD_cm_px
+                   << (payload && !payload->activeSensor().isEmpty() ? payload->activeSensor() : QStringLiteral("N/A")) << ","
+                   << (payload && !payload->thermalPalette().isEmpty() ? payload->thermalPalette() : QStringLiteral("N/A")) << ","
+                   << (payload && payload->isRecording() ? "1" : "0") << ","
                    << (_hasLrfDistance ? QString::number(_lastLrfDistance, 'f', 2) : "N/A") << ","
+                   << "N/A," // TargetLat_deg
+                   << "N/A," // TargetLon_deg
                    << (_hasBaroPressure ? QString::number(_lastBaroPressure, 'f', 2) : "N/A") << ","
+                   << (_hasBaroTemp ? QString::number(_lastBaroTempC, 'f', 1) : "N/A") << ","
                    << (_hasMag ? QString::number(_lastMagX, 'f', 1) : "N/A") << ","
                    << (_hasMag ? QString::number(_lastMagY, 'f', 1) : "N/A") << ","
                    << (_hasMag ? QString::number(_lastMagZ, 'f', 1) : "N/A") << ","
-                   << fovStr << ","
+                   << QString(23, QLatin1Char(','))
 #ifdef IZI_PRODUCT_TETHERED
                    << ",,,,,," // empty tether fields
 #endif
                    << fileName << "\n";
         _csvStream.flush();
+    }
+    _sendStatusTextToVehicle(QStringLiteral("IZI SNAP %1 %2,%3 F%4").arg(fileName, latStr, lonStr, fovStr));
+
+    // Trigger MAV_CMD_DO_DIGICAM_CONTROL so ArduPilot logs a native CAM/TRIG record in onboard .bin
+    if (_currentVehicle && !fileName.contains(QStringLiteral("SPLASH"), Qt::CaseInsensitive)) {
+        _currentVehicle->sendMavCommand(
+            MAV_COMP_ID_AUTOPILOT1,
+            MAV_CMD_DO_DIGICAM_CONTROL,
+            false,
+            0.0f, 0.0f, 0.0f, 0.0f, 1.0f);
+    }
+
+    // Record camera shutter event mark in PPK events.mrk when PPK logging is active
+    if (PpkGpsLogger *ppk = PpkGpsLogger::instance(); ppk && ppk->isLogging()) {
+        ppk->markEvent(fileName.isEmpty() ? QStringLiteral("SNAPSHOT") : fileName);
     }
 
     // Also append to dedicated snapshots_metadata.csv in photo save path
@@ -766,19 +1366,27 @@ void CompanyCsvLogger::logSnapshotEvent(const QString &fileName,
 
 void CompanyCsvLogger::logRecordStartEvent(const QString &fileName)
 {
-    const QString nowIso = QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyy-MM-ddTHH:mm:ss.zzzZ"));
+    const qint64 droneUtcMs = currentDroneTimeMs();
+    const QString nowIso = QDateTime::fromMSecsSinceEpoch(droneUtcMs, QTimeZone::UTC)
+                               .toString(QStringLiteral("yyyy-MM-ddTHH:mm:ss.zzzZ"));
+    const double gpsTotalSec = (static_cast<double>(droneUtcMs) / 1000.0) - 315964800.0 + 18.0;
+    const int gpsWeekVal = (gpsTotalSec > 0.0) ? static_cast<int>(std::floor(gpsTotalSec / 604800.0)) : 0;
+    const double gpsTowVal = (gpsTotalSec > 0.0) ? (gpsTotalSec - static_cast<double>(gpsWeekVal) * 604800.0) : 0.0;
+    const QString gpsWeekStr = (gpsWeekVal > 0) ? QString::number(gpsWeekVal) : QStringLiteral("N/A");
+    const QString gpsTowStr  = (gpsWeekVal > 0) ? QString::number(gpsTowVal, 'f', 3) : QStringLiteral("N/A");
 
     if (_csvFile.isOpen()) {
         _csvStream << nowIso << ","
                    << "RECORD_START,"
 #ifdef IZI_PRODUCT_TETHERED
-                   << ",,,,,,,,,,,,,,,,,,,,,," // empty sensor + tether fields
+                   << QString(77, QLatin1Char(','))
 #else
-                   << ",,,,,,,,,,,,,,,," // empty sensor fields
+                   << QString(71, QLatin1Char(','))
 #endif
                    << "START: " << fileName << "\n";
         _csvStream.flush();
     }
+    _sendStatusTextToVehicle(QStringLiteral("IZI REC_START %1").arg(fileName));
 
     _eventsLogged++;
     emit eventsLoggedChanged(_eventsLogged);
@@ -787,19 +1395,27 @@ void CompanyCsvLogger::logRecordStartEvent(const QString &fileName)
 
 void CompanyCsvLogger::logRecordStopEvent(const QString &fileName, int durationSec)
 {
-    const QString nowIso = QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyy-MM-ddTHH:mm:ss.zzzZ"));
+    const qint64 droneUtcMs = currentDroneTimeMs();
+    const QString nowIso = QDateTime::fromMSecsSinceEpoch(droneUtcMs, QTimeZone::UTC)
+                               .toString(QStringLiteral("yyyy-MM-ddTHH:mm:ss.zzzZ"));
+    const double gpsTotalSec = (static_cast<double>(droneUtcMs) / 1000.0) - 315964800.0 + 18.0;
+    const int gpsWeekVal = (gpsTotalSec > 0.0) ? static_cast<int>(std::floor(gpsTotalSec / 604800.0)) : 0;
+    const double gpsTowVal = (gpsTotalSec > 0.0) ? (gpsTotalSec - static_cast<double>(gpsWeekVal) * 604800.0) : 0.0;
+    const QString gpsWeekStr = (gpsWeekVal > 0) ? QString::number(gpsWeekVal) : QStringLiteral("N/A");
+    const QString gpsTowStr  = (gpsWeekVal > 0) ? QString::number(gpsTowVal, 'f', 3) : QStringLiteral("N/A");
 
     if (_csvFile.isOpen()) {
         _csvStream << nowIso << ","
                    << "RECORD_STOP,"
 #ifdef IZI_PRODUCT_TETHERED
-                   << ",,,,,,,,,,,,,,,,,,,,,," // empty sensor + tether fields
+                   << QString(77, QLatin1Char(','))
 #else
-                   << ",,,,,,,,,,,,,,,," // empty sensor fields
+                   << QString(71, QLatin1Char(','))
 #endif
                    << "STOP: " << fileName << " (duration: " << durationSec << "s)\n";
         _csvStream.flush();
     }
+    _sendStatusTextToVehicle(QStringLiteral("IZI REC_STOP %1 %2s").arg(fileName).arg(durationSec));
 
     _eventsLogged++;
     emit eventsLoggedChanged(_eventsLogged);

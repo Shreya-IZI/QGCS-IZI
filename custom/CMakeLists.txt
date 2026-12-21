@@ -30,8 +30,17 @@ endif()
 set(COMPANY_UI_QML_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/CompanyTheme.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/CompanyTelemetry.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/ApiConfig.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/FleetSession.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/FacilityAirspaceData.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/WeatherData.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/OpenSkyData.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/OpenSkyAircraftLayer.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/FacilityAirspaceLayer.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/AirspaceZonesControl.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/HomeScreen.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/MainWindow.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/LoginView.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/TopBar.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/Sidebar.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/DashboardView.qml
@@ -43,9 +52,16 @@ set(COMPANY_UI_QML_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/SystemDiagnosticsView.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/CameraView.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/MissionPlannerView.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/FlightParametersPanel.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/FlightParametersDrawer.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/MissionHealth.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/Placeholders.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/FleetManagementView.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/FlightLogsView.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/AnalyzeWorkspaceView.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/FlightAnalysisSummaryView.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/FleetAnalyticsView.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/ImageAcquisitionView.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/SettingsView.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/ParametersView.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/OnboardingGuide.qml
@@ -80,6 +96,11 @@ set_source_files_properties(
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/CompanyTheme.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/CompanyTelemetry.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/settings/SettingsStyle.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/ApiConfig.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/FleetSession.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/FacilityAirspaceData.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/WeatherData.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/OpenSkyData.qml
     PROPERTIES
     QT_QML_SINGLETON_TYPE TRUE
 )
@@ -88,10 +109,15 @@ qt_add_qml_module(CompanyUIModule
     URI Company.UI
     VERSION 1.0
     RESOURCE_PREFIX /qml
+    SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/FleetSyncManager.cc
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/FleetSyncManager.h
     QML_FILES
         ${COMPANY_UI_QML_FILES}
     NO_PLUGIN
 )
+target_link_libraries(CompanyUIModule PRIVATE Qt6::Network)
+target_include_directories(CompanyUIModule PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
 # ----------------------------------------------------------------------------
 # Custom Application Icons & Branding Resources
@@ -218,6 +244,16 @@ set(CUSTOM_COMMON_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CompanyPayloadInterface.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CompanyFlightLogManager.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CompanyFlightLogManager.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/FlightLogAnalyzer.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/FlightLogAnalyzer.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ImageAcquisitionManager.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ImageAcquisitionManager.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SeaSplashDetector.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SeaSplashDetector.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/PpkGpsLogger.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/PpkGpsLogger.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SurveyFlightParameters.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SurveyFlightParameters.h
 )
 
 if(IZI_BUILD_TETHERED)
@@ -278,5 +314,15 @@ set(CUSTOM_QT_COMPONENTS
     Core
     Quick
     Qml
+    Network
     PARENT_SCOPE
 )
+
+# Bundle pre-seeded offline map cache when staged in the build tree (for air-gapped installs)
+if(EXISTS "${CMAKE_BINARY_DIR}/offline_maps/qgcMapCache.db")
+    install(
+        FILES "${CMAKE_BINARY_DIR}/offline_maps/qgcMapCache.db"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/maps"
+        COMPONENT Runtime
+    )
+endif()

@@ -105,6 +105,70 @@ class MockVehicle:
             "LAND": 9,
         }
 
+        # Simulated ArduCopter parameters (including battery, nav, failsafe, fence, gimbal)
+        self.params = {
+            "SYSID_THISMAV": float(self.system_id),
+            "BATT_CAPACITY": 5000.0,
+            "BATT_LOW_VOLT": 10.5,
+            "BATT_CRT_VOLT": 10.0,
+            "RTL_ALT": 3000.0,
+            "RTL_SPEED": 500.0,
+            "WPNAV_SPEED": 500.0,
+            "WPNAV_SPEED_UP": 250.0,
+            "WPNAV_SPEED_DN": 150.0,
+            "WPNAV_RADIUS": 200.0,
+            "LOIT_SPEED": 1250.0,
+            "LAND_SPEED": 50.0,
+            "PILOT_SPEED_UP": 250.0,
+            "ANGLE_MAX": 4500.0,
+            "FENCE_ENABLE": 1.0,
+            "FENCE_ALT_MAX": 120.0,
+            "FENCE_RADIUS": 300.0,
+            "FS_THR_ENABLE": 1.0,
+            "FS_BATT_ENABLE": 2.0,
+            "FS_GCS_ENABLE": 1.0,
+            "MNT1_TYPE": 6.0,
+            "MNT1_PITCH_MIN": -90.0,
+            "MNT1_PITCH_MAX": 30.0,
+            "MNT1_YAW_MIN": -180.0,
+            "MNT1_YAW_MAX": 180.0,
+            "FRAME_CLASS": 1.0,
+            "FRAME_TYPE": 1.0,
+            "ARMING_CHECK": 1.0,
+            "RCMAP_ROLL": 1.0,
+            "RCMAP_PITCH": 2.0,
+            "RCMAP_THROTTLE": 3.0,
+            "RCMAP_YAW": 4.0,
+            "RC1_MIN": 1100.0,
+            "RC1_MAX": 1900.0,
+            "RC1_TRIM": 1500.0,
+            "RC1_REVERSED": 0.0,
+            "RC2_MIN": 1100.0,
+            "RC2_MAX": 1900.0,
+            "RC2_TRIM": 1500.0,
+            "RC2_REVERSED": 0.0,
+            "RC3_MIN": 1100.0,
+            "RC3_MAX": 1900.0,
+            "RC3_TRIM": 1100.0,
+            "RC3_REVERSED": 0.0,
+            "RC4_MIN": 1100.0,
+            "RC4_MAX": 1900.0,
+            "RC4_TRIM": 1500.0,
+            "RC4_REVERSED": 0.0,
+            "FLTMODE_CH": 5.0,
+            "FLTMODE1": 0.0,
+            "FLTMODE2": 2.0,
+            "FLTMODE3": 5.0,
+            "FLTMODE4": 3.0,
+            "FLTMODE5": 6.0,
+            "FLTMODE6": 9.0,
+        }
+        self.mission_items = []
+        self._upload_expected = 0
+        self._upload_type = mavlink.MAV_MISSION_TYPE_MISSION
+        self._upload_items = {}
+        self._current_mission_seq = 0
+
     def connect_udp(self, host="127.0.0.1", port=14550):
         """Connect via UDP."""
         self.connection = mavutil.mavlink_connection(
@@ -149,7 +213,7 @@ class MockVehicle:
             500,  # load (50%)
             voltage,  # voltage_battery (mV)
             -1,  # current_battery
-            self.state.battery_remaining,
+            int(self.state.battery_remaining),
             0,
             0,
             0,
@@ -165,7 +229,7 @@ class MockVehicle:
         alt = int(self.state.alt * 1000)
 
         self.connection.mav.gps_raw_int_send(
-            int((time.time() - self.start_time) * 1e6),
+            int(time.time() * 1e6),
             self.state.gps_fix,
             lat,
             lon,
@@ -231,7 +295,7 @@ class MockVehicle:
             -1,  # current
             -1,  # current consumed
             -1,  # energy consumed
-            self.state.battery_remaining,
+            int(self.state.battery_remaining),
         )
 
     def send_home_position(self):
@@ -254,14 +318,66 @@ class MockVehicle:
 
     def update_simulation(self, dt):
         """Update simulated vehicle state."""
-        # Simulate slow position drift
-        if self.state.armed:
+        if self.state.armed and self.state.mode == "AUTO" and self.mission_items:
+            if self._current_mission_seq < len(self.mission_items):
+                item = self.mission_items[self._current_mission_seq]
+                cmd = item["command"]
+                t_lat = item["x"] / 1e7
+                t_lon = item["y"] / 1e7
+                t_alt = item["z"]
+                # Non-positional commands (e.g. DO_SET_CAM_TRIGG_DIST) complete immediately
+                if cmd in (
+                    mavlink.MAV_CMD_NAV_WAYPOINT,
+                    mavlink.MAV_CMD_NAV_TAKEOFF,
+                    mavlink.MAV_CMD_NAV_SPLINE_WAYPOINT,
+                ) and (abs(t_lat) > 0.001 or abs(t_lon) > 0.001):
+                    dlat = t_lat - self.state.lat
+                    dlon = t_lon - self.state.lon
+                    dist_m = math.hypot(dlat * 111111.0, dlon * 111111.0 * math.cos(math.radians(self.state.lat)))
+                    speed_ms = 12.0
+                    step_m = speed_ms * dt
+                    self.state.groundspeed = speed_ms
+                    self.state.airspeed = speed_ms
+                    if dist_m > 0.5:
+                        self.state.heading = (math.degrees(math.atan2(dlon * math.cos(math.radians(self.state.lat)), dlat)) + 360.0) % 360.0
+                        self.state.yaw = self.state.heading
+                    if t_alt > 0.5:
+                        self.state.alt += max(-2.0 * dt, min(2.0 * dt, t_alt - self.state.alt))
+                    if dist_m <= max(step_m, 2.0):
+                        self.state.lat = t_lat
+                        self.state.lon = t_lon
+                        self.connection.mav.mission_item_reached_send(self._current_mission_seq)
+                        self._current_mission_seq += 1
+                        if self._current_mission_seq < len(self.mission_items):
+                            self.connection.mav.mission_current_send(self._current_mission_seq)
+                    else:
+                        ratio = step_m / dist_m
+                        self.state.lat += dlat * ratio
+                        self.state.lon += dlon * ratio
+                elif cmd == mavlink.MAV_CMD_NAV_RETURN_TO_LAUNCH:
+                    self.connection.mav.mission_item_reached_send(self._current_mission_seq)
+                    self._current_mission_seq = len(self.mission_items)
+                    self.state.mode = "RTL"
+                    self.state.groundspeed = 0.0
+                    self.state.armed = False
+                    self.send_heartbeat()
+                else:
+                    self.connection.mav.mission_item_reached_send(self._current_mission_seq)
+                    self._current_mission_seq += 1
+                    if self._current_mission_seq < len(self.mission_items):
+                        self.connection.mav.mission_current_send(self._current_mission_seq)
+            else:
+                self.state.groundspeed = 0.0
+                self.state.armed = False
+                self.send_heartbeat()
+        elif self.state.armed:
             self.state.heading = (self.state.heading + 1) % 360
             self.state.yaw = self.state.heading
-
-            # Simulate slight movement
             self.state.lat += 0.00001 * math.cos(math.radians(self.state.heading))
             self.state.lon += 0.00001 * math.sin(math.radians(self.state.heading))
+        else:
+            self.state.groundspeed = 0.0
+            self.state.airspeed = 0.0
 
         # Battery drain
         if self.state.armed:
@@ -269,19 +385,233 @@ class MockVehicle:
             self.state.battery_voltage = 10.5 + (self.state.battery_remaining / 100) * 2.1
 
     def handle_commands(self):
-        """Handle incoming MAVLink commands."""
-        msg = self.connection.recv_match(blocking=False)
-        if msg is None:
+        """Handle all pending incoming MAVLink commands."""
+        while True:
+            msg = self.connection.recv_match(blocking=False)
+            if msg is None:
+                return
+
+            msg_type = msg.get_type()
+
+            if msg_type == "COMMAND_LONG":
+                self.handle_command_long(msg)
+            elif msg_type == "SET_MODE":
+                self.handle_set_mode(msg)
+            elif msg_type == "PARAM_REQUEST_LIST":
+                self.send_parameters()
+            elif msg_type == "PARAM_REQUEST_READ":
+                self.handle_param_request_read(msg)
+            elif msg_type == "PARAM_SET":
+                self.handle_param_set(msg)
+            elif msg_type == "MISSION_REQUEST_LIST":
+                self.handle_mission_request_list(msg)
+            elif msg_type == "MISSION_CLEAR_ALL":
+                self.handle_mission_clear_all(msg)
+            elif msg_type == "MISSION_COUNT":
+                self.handle_mission_count(msg)
+            elif msg_type in ("MISSION_ITEM_INT", "MISSION_ITEM"):
+                self.handle_mission_item(msg)
+            elif msg_type in ("MISSION_REQUEST_INT", "MISSION_REQUEST"):
+                self.handle_mission_request(msg)
+            elif msg_type == "MISSION_SET_CURRENT":
+                self.handle_mission_set_current(msg)
+
+    def handle_mission_request_list(self, msg):
+        """Respond to MISSION_REQUEST_LIST so QGC initial connect succeeds without retries."""
+        target_sys = msg.get_srcSystem()
+        target_comp = msg.get_srcComponent()
+        mission_type = getattr(msg, "mission_type", mavlink.MAV_MISSION_TYPE_MISSION)
+        count = len(self.mission_items) if mission_type == mavlink.MAV_MISSION_TYPE_MISSION else 0
+        try:
+            self.connection.mav.mission_count_send(target_sys, target_comp, count, mission_type)
+        except TypeError:
+            self.connection.mav.mission_count_send(target_sys, target_comp, count)
+
+    def handle_mission_clear_all(self, msg):
+        """Acknowledge MISSION_CLEAR_ALL."""
+        target_sys = msg.get_srcSystem()
+        target_comp = msg.get_srcComponent()
+        mission_type = getattr(msg, "mission_type", mavlink.MAV_MISSION_TYPE_MISSION)
+        if mission_type == mavlink.MAV_MISSION_TYPE_MISSION:
+            self.mission_items.clear()
+        try:
+            self.connection.mav.mission_ack_send(
+                target_sys, target_comp, mavlink.MAV_MISSION_ACCEPTED, mission_type
+            )
+        except TypeError:
+            self.connection.mav.mission_ack_send(
+                target_sys, target_comp, mavlink.MAV_MISSION_ACCEPTED
+            )
+
+    def _send_mission_ack(self, target_sys, target_comp, result, mission_type):
+        try:
+            self.connection.mav.mission_ack_send(target_sys, target_comp, result, mission_type)
+        except TypeError:
+            self.connection.mav.mission_ack_send(target_sys, target_comp, result)
+
+    def _send_mission_request(self, target_sys, target_comp, seq, mission_type):
+        try:
+            self.connection.mav.mission_request_int_send(target_sys, target_comp, seq, mission_type)
+        except TypeError:
+            try:
+                self.connection.mav.mission_request_int_send(target_sys, target_comp, seq)
+            except Exception:
+                self.connection.mav.mission_request_send(target_sys, target_comp, seq)
+
+    def handle_mission_count(self, msg):
+        """Handle incoming mission upload (MISSION_COUNT)."""
+        target_sys = msg.get_srcSystem()
+        target_comp = msg.get_srcComponent()
+        mission_type = getattr(msg, "mission_type", mavlink.MAV_MISSION_TYPE_MISSION)
+        count = int(msg.count)
+        if count <= 0:
+            if mission_type == mavlink.MAV_MISSION_TYPE_MISSION:
+                self.mission_items.clear()
+            self._upload_expected = 0
+            self._upload_items.clear()
+            self._send_mission_ack(target_sys, target_comp, mavlink.MAV_MISSION_ACCEPTED, mission_type)
             return
 
-        msg_type = msg.get_type()
+        self._upload_expected = count
+        self._upload_type = mission_type
+        self._upload_items = {}
+        self._send_mission_request(target_sys, target_comp, 0, mission_type)
 
-        if msg_type == "COMMAND_LONG":
-            self.handle_command_long(msg)
-        elif msg_type == "SET_MODE":
-            self.handle_set_mode(msg)
-        elif msg_type == "PARAM_REQUEST_LIST":
-            self.send_parameters()
+    def handle_mission_item(self, msg):
+        """Receive each uploaded MISSION_ITEM_INT / MISSION_ITEM and request the next."""
+        target_sys = msg.get_srcSystem()
+        target_comp = msg.get_srcComponent()
+        mission_type = getattr(msg, "mission_type", self._upload_type)
+        seq = int(msg.seq)
+        is_int = msg.get_type() == "MISSION_ITEM_INT"
+        self._upload_items[seq] = {
+            "seq": seq,
+            "frame": int(msg.frame),
+            "command": int(msg.command),
+            "current": int(msg.current),
+            "autocontinue": int(msg.autocontinue),
+            "param1": float(msg.param1),
+            "param2": float(msg.param2),
+            "param3": float(msg.param3),
+            "param4": float(msg.param4),
+            "x": int(msg.x) if is_int else int(round(float(msg.x) * 1e7)),
+            "y": int(msg.y) if is_int else int(round(float(msg.y) * 1e7)),
+            "z": float(msg.z),
+            "mission_type": mission_type,
+        }
+        next_seq = seq + 1
+        if next_seq < self._upload_expected:
+            self._send_mission_request(target_sys, target_comp, next_seq, mission_type)
+        else:
+            if mission_type == mavlink.MAV_MISSION_TYPE_MISSION:
+                self.mission_items = [
+                    self._upload_items[i] for i in range(self._upload_expected) if i in self._upload_items
+                ]
+            self._upload_expected = 0
+            self._upload_items.clear()
+            self._send_mission_ack(target_sys, target_comp, mavlink.MAV_MISSION_ACCEPTED, mission_type)
+            print(f"Mission upload complete ({len(self.mission_items)} items)")
+
+    def handle_mission_request(self, msg):
+        """Send stored mission item on MISSION_REQUEST_INT / MISSION_REQUEST."""
+        target_sys = msg.get_srcSystem()
+        target_comp = msg.get_srcComponent()
+        mission_type = getattr(msg, "mission_type", mavlink.MAV_MISSION_TYPE_MISSION)
+        seq = int(msg.seq)
+        if mission_type != mavlink.MAV_MISSION_TYPE_MISSION or seq < 0 or seq >= len(self.mission_items):
+            self._send_mission_ack(target_sys, target_comp, mavlink.MAV_MISSION_INVALID_SEQUENCE, mission_type)
+            return
+        item = self.mission_items[seq]
+        if msg.get_type() == "MISSION_REQUEST_INT":
+            try:
+                self.connection.mav.mission_item_int_send(
+                    target_sys,
+                    target_comp,
+                    item["seq"],
+                    item["frame"],
+                    item["command"],
+                    item["current"],
+                    item["autocontinue"],
+                    item["param1"],
+                    item["param2"],
+                    item["param3"],
+                    item["param4"],
+                    item["x"],
+                    item["y"],
+                    item["z"],
+                    mission_type,
+                )
+            except TypeError:
+                self.connection.mav.mission_item_int_send(
+                    target_sys,
+                    target_comp,
+                    item["seq"],
+                    item["frame"],
+                    item["command"],
+                    item["current"],
+                    item["autocontinue"],
+                    item["param1"],
+                    item["param2"],
+                    item["param3"],
+                    item["param4"],
+                    item["x"],
+                    item["y"],
+                    item["z"],
+                )
+        else:
+            self.connection.mav.mission_item_send(
+                target_sys,
+                target_comp,
+                item["seq"],
+                item["frame"],
+                item["command"],
+                item["current"],
+                item["autocontinue"],
+                item["param1"],
+                item["param2"],
+                item["param3"],
+                item["param4"],
+                item["x"] / 1e7,
+                item["y"] / 1e7,
+                item["z"],
+            )
+
+    def handle_mission_set_current(self, msg):
+        """Acknowledge MISSION_SET_CURRENT with MISSION_CURRENT."""
+        self._current_mission_seq = int(msg.seq)
+        self.connection.mav.mission_current_send(self._current_mission_seq)
+
+    def handle_param_request_read(self, msg):
+        """Respond to single parameter read request."""
+        items = list(self.params.items())
+        param_id = msg.param_id.decode("utf-8", errors="ignore").rstrip("\x00") if isinstance(msg.param_id, bytes) else str(msg.param_id).rstrip("\x00")
+        idx = msg.param_index
+        if param_id and param_id in self.params:
+            idx = list(self.params.keys()).index(param_id)
+        if 0 <= idx < len(items):
+            name, value = items[idx]
+            self.connection.mav.param_value_send(
+                name.encode("utf-8"),
+                float(value),
+                mavlink.MAV_PARAM_TYPE_REAL32,
+                len(items),
+                idx,
+            )
+
+    def handle_param_set(self, msg):
+        """Update simulated parameter value and echo PARAM_VALUE back to QGC."""
+        param_id = msg.param_id.decode("utf-8", errors="ignore").rstrip("\x00") if isinstance(msg.param_id, bytes) else str(msg.param_id).rstrip("\x00")
+        if param_id in self.params:
+            self.params[param_id] = float(msg.param_value)
+            items = list(self.params.items())
+            idx = list(self.params.keys()).index(param_id)
+            self.connection.mav.param_value_send(
+                param_id.encode("utf-8"),
+                self.params[param_id],
+                mavlink.MAV_PARAM_TYPE_REAL32,
+                len(items),
+                idx,
+            )
 
     def handle_command_long(self, msg):
         """Handle COMMAND_LONG message."""
@@ -292,6 +622,38 @@ class MockVehicle:
             self.state.armed = arm
             print(f"Vehicle {'armed' if arm else 'disarmed'}")
             self.send_command_ack(cmd, mavlink.MAV_RESULT_ACCEPTED)
+            self.send_heartbeat()
+
+        elif cmd == mavlink.MAV_CMD_DO_SET_MODE:
+            custom_mode = int(msg.param2)
+            for name, mode_id in self.modes.items():
+                if mode_id == custom_mode:
+                    self.state.mode = name
+                    print(f"Mode changed to {name} (DO_SET_MODE)")
+                    break
+            self.send_command_ack(cmd, mavlink.MAV_RESULT_ACCEPTED)
+            self.send_heartbeat()
+
+        elif cmd == mavlink.MAV_CMD_MISSION_START:
+            self.state.mode = "AUTO"
+            self.state.armed = True
+            self._current_mission_seq = 0
+            print("Mission started (AUTO)")
+            self.send_command_ack(cmd, mavlink.MAV_RESULT_ACCEPTED)
+            self.send_heartbeat()
+            self.connection.mav.mission_current_send(self._current_mission_seq)
+
+        elif cmd == mavlink.MAV_CMD_NAV_RETURN_TO_LAUNCH:
+            self.state.mode = "RTL"
+            print("Mode changed to RTL")
+            self.send_command_ack(cmd, mavlink.MAV_RESULT_ACCEPTED)
+            self.send_heartbeat()
+
+        elif cmd == mavlink.MAV_CMD_NAV_LAND:
+            self.state.mode = "LAND"
+            print("Mode changed to LAND")
+            self.send_command_ack(cmd, mavlink.MAV_RESULT_ACCEPTED)
+            self.send_heartbeat()
 
         elif cmd == mavlink.MAV_CMD_REQUEST_AUTOPILOT_CAPABILITIES:
             self.send_autopilot_version()
@@ -307,6 +669,7 @@ class MockVehicle:
             if mode_id == custom_mode:
                 self.state.mode = name
                 print(f"Mode changed to {name}")
+                self.send_heartbeat()
                 break
 
     def send_command_ack(self, command, result):
@@ -317,6 +680,7 @@ class MockVehicle:
         """Send autopilot version info."""
         self.connection.mav.autopilot_version_send(
             mavlink.MAV_PROTOCOL_CAPABILITY_MISSION_FLOAT
+            | mavlink.MAV_PROTOCOL_CAPABILITY_MISSION_INT
             | mavlink.MAV_PROTOCOL_CAPABILITY_PARAM_FLOAT
             | mavlink.MAV_PROTOCOL_CAPABILITY_COMMAND_INT,
             0x04000000,  # flight_sw_version (v4.0.0)
@@ -331,21 +695,52 @@ class MockVehicle:
             0,  # uid
         )
 
+    def send_system_time(self):
+        """Send MAVLink SYSTEM_TIME with current UTC Unix epoch microseconds."""
+        self.connection.mav.system_time_send(
+            int(time.time() * 1e6),
+            int((time.time() - self.start_time) * 1000),
+        )
+
+    def send_gimbal_attitude(self):
+        """Send MAVLink v2 GIMBAL_DEVICE_ATTITUDE_STATUS so .tlog records gimbal telemetry."""
+        # Pitch -15 deg, Roll 0 deg, Yaw follows vehicle heading
+        pitch_rad = math.radians(-15.0)
+        roll_rad = 0.0
+        yaw_rad = math.radians(self.state.heading)
+        cy, sy = math.cos(yaw_rad * 0.5), math.sin(yaw_rad * 0.5)
+        cp, sp = math.cos(pitch_rad * 0.5), math.sin(pitch_rad * 0.5)
+        cr, sr = math.cos(roll_rad * 0.5), math.sin(roll_rad * 0.5)
+        q = [
+            cr * cp * cy + sr * sp * sy,
+            sr * cp * cy - cr * sp * sy,
+            cr * sp * cy + sr * cp * sy,
+            cr * cp * sy - sr * sp * cy,
+        ]
+        try:
+            self.connection.mav.gimbal_device_attitude_status_send(
+                0,
+                0,
+                int((time.time() - self.start_time) * 1000),
+                mavlink.GIMBAL_DEVICE_FLAGS_ROLL_LOCK | mavlink.GIMBAL_DEVICE_FLAGS_PITCH_LOCK,
+                q,
+                0.0,
+                0.0,
+                0.0,
+                0,
+            )
+        except Exception:
+            pass
+
     def send_parameters(self):
         """Send parameter list."""
-        params = [
-            ("SYSID_THISMAV", self.system_id),
-            ("BATT_CAPACITY", 5000),
-            ("BATT_LOW_VOLT", 10.5),
-            ("RTL_ALT", 30),
-        ]
-
-        for i, (name, value) in enumerate(params):
+        items = list(self.params.items())
+        for i, (name, value) in enumerate(items):
             self.connection.mav.param_value_send(
                 name.encode("utf-8"),
                 float(value),
                 mavlink.MAV_PARAM_TYPE_REAL32,
-                len(params),
+                len(items),
                 i,
             )
 
@@ -366,9 +761,10 @@ class MockVehicle:
                 # Handle incoming commands
                 self.handle_commands()
 
-                # Send heartbeat at 1Hz
+                # Send heartbeat and UTC system time at 1Hz
                 if now - last_heartbeat >= 1.0:
                     self.send_heartbeat()
+                    self.send_system_time()
                     last_heartbeat = now
 
                 # Send telemetry at specified rate
@@ -378,6 +774,7 @@ class MockVehicle:
                     self.send_global_position()
                     self.send_attitude()
                     self.send_vfr_hud()
+                    self.send_gimbal_attitude()
                     self.update_simulation(dt)
                     last_telemetry = now
 

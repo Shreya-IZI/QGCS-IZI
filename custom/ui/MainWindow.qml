@@ -294,24 +294,29 @@ ApplicationWindow {
                 MissionPlannerView {
                     id: missionsView
                     onFlightActionRequested: (actionType) => {
-                        contentArea.switchTab(1)
+                        if (actionType === "START_MISSION") {
+                            mainWindow._openMapView()
+                        } else {
+                            contentArea.switchTab(1)
+                        }
                         dashboardView.requestActionConfirmation(actionType)
+                    }
+                    onCloseMissionRequested: mainWindow._openMapView()
+                    onMissionUploaded: {
+                        mainWindow._pendingVehicleMissionClear = false
+                        dashboardView.enableMissionMapOverlay()
                     }
                 }
 
                 // Tab 3: Fleet Management
-                Placeholders {
+                FleetManagementView {
                     id: fleetView
-                    pageTitle: "Fleet Management"
-                    pageSubtitle: "Multi-vehicle tracking, swarm telemetry & UAS asset allocation"
-                    iconName: "fleet"
-                    moduleTag: "FLEET"
-                    Component.onCompleted: fleetView.navigateToTab.connect(contentArea.switchTab)
                 }
 
-                // Tab 4: Flight Logs & Dataflash
-                FlightLogsView {
+                // Tab 4: Analyze Workspace (Flight Logs, Summary & Replay, Log Viewer, Battery & Fleet, Diagnostics)
+                AnalyzeWorkspaceView {
                     id: logsView
+                    onConnectVehicleRequested: connectVehicleCard.isOpen = true
                 }
 
                 // Tab 5: System Settings & Telemetry
@@ -328,8 +333,23 @@ ApplicationWindow {
                     Loader {
                         id: parametersLoader
                         anchors.fill: parent
-                        active: sidebar.currentTab === 6 || item !== null
+                        active: sidebar.currentTab === 6 && !parametersReloadTimer.running
                         source: "ParametersView.qml"
+
+                        Timer {
+                            id: parametersReloadTimer
+                            interval: 50
+                            repeat: false
+                        }
+
+                        Connections {
+                            target: QGroundControl.multiVehicleManager
+                            function onActiveVehicleChanged() {
+                                if (sidebar.currentTab === 6) {
+                                    parametersReloadTimer.restart()
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -507,6 +527,259 @@ ApplicationWindow {
         }
     }
 
+    // ------------------------------------------------------------------------
+    // Global Mission Completion Tracker & Popup
+    // ------------------------------------------------------------------------
+    property bool   _missionWasRunning:          false
+    property bool   _missionCompletePopupOpen:   false
+    property bool   _pendingVehicleMissionClear: false
+    property string _missionCompleteDetail:      ""
+
+    function _triggerMissionCompleted(detailText) {
+        if (!mainWindow._missionWasRunning) return
+        mainWindow._missionWasRunning = false
+        mainWindow._missionCompleteDetail = detailText || qsTr("UAS #%1 has completed the flight mission and is returning to Home.").arg(CompanyTelemetry.vehicleId)
+        mainWindow._missionCompletePopupOpen = true
+        CompanyTelemetry.say(qsTr("Mission completed"))
+        missionCompleteLogUploadTimer.restart()
+    }
+
+    Timer {
+        id: missionCompleteLogUploadTimer
+        interval: 1500
+        repeat: false
+        onTriggered: {
+            if (!FleetSession.authenticated || !FleetSession.accessToken) {
+                return
+            }
+            if (typeof companyFlightLogManager !== "undefined" && companyFlightLogManager
+                && companyFlightLogManager.groundTelemetryRecording
+                && companyFlightLogManager.groundTelemetryPath
+                && companyFlightLogManager.groundTelemetryPath.length > 0) {
+                FleetSyncManager.uploadLogFile(FleetSession.accessToken, companyFlightLogManager.groundTelemetryPath)
+            } else {
+                mainWindow._syncLogsToFleetCloud()
+            }
+        }
+    }
+
+    function _acknowledgeMissionCompleted() {
+        mainWindow._missionCompletePopupOpen = false
+        dashboardView.clearMissionMapOverlay()
+        if (CompanyTelemetry.hasVehicle && CompanyTelemetry.armed) {
+            // Vehicle is still airborne (e.g., finishing RTL); clear planner now and clear vehicle once disarmed
+            mainWindow._pendingVehicleMissionClear = true
+        } else {
+            mainWindow._pendingVehicleMissionClear = false
+        }
+        missionsView.clearCompletedMission()
+        mainWindow._openMapView()
+    }
+
+    Connections {
+        target: CompanyTelemetry
+        function onFlightModeChanged() {
+            var mode = (CompanyTelemetry.flightMode || "").toUpperCase()
+            if (CompanyTelemetry.armed && (mode.indexOf("AUTO") !== -1 || mode.indexOf("MISSION") !== -1)) {
+                mainWindow._missionWasRunning = true
+                dashboardView.enableMissionMapOverlay()
+            }
+        }
+        function onArmedChanged() {
+            if (!CompanyTelemetry.armed) {
+                if (mainWindow._missionWasRunning) {
+                    mainWindow._triggerMissionCompleted(
+                        qsTr("UAS #%1 completed its mission and landed safely at Home.").arg(CompanyTelemetry.vehicleId))
+                } else if (mainWindow._pendingVehicleMissionClear) {
+                    mainWindow._pendingVehicleMissionClear = false
+                    missionsView.clearCompletedMission()
+                }
+            }
+        }
+        function onHasVehicleChanged() {
+            if (!CompanyTelemetry.hasVehicle) {
+                mainWindow._missionWasRunning = false
+                mainWindow._pendingVehicleMissionClear = false
+            }
+        }
+    }
+
+    Connections {
+        target: CompanyTelemetry.activeVehicle
+        ignoreUnknownSignals: true
+        function onTextMessageReceived(sysid, componentid, severity, text, description) {
+            if (!mainWindow._missionWasRunning || !text) return
+            var lower = text.toLowerCase()
+            if (lower.indexOf("mission finished") !== -1
+                || lower.indexOf("mission complete") !== -1
+                || lower.indexOf("flight plan complete") !== -1) {
+                mainWindow._triggerMissionCompleted(
+                    qsTr("UAS #%1 completed all mission waypoints and is returning to Home.").arg(CompanyTelemetry.vehicleId))
+            }
+        }
+    }
+
+    Connections {
+        target: (CompanyTelemetry.activeVehicle && CompanyTelemetry.activeVehicle.missionManager)
+            ? CompanyTelemetry.activeVehicle.missionManager
+            : null
+        ignoreUnknownSignals: true
+        function onCurrentIndexChanged(currentIndex) {
+            if (!mainWindow._missionWasRunning) return
+            var mm = CompanyTelemetry.activeVehicle ? CompanyTelemetry.activeVehicle.missionManager : null
+            if (!mm || !mm.missionItems) return
+            var total = mm.missionItems.count
+            if (total <= 1) return
+            if (currentIndex >= total) {
+                mainWindow._triggerMissionCompleted(
+                    qsTr("UAS #%1 completed all mission waypoints.").arg(CompanyTelemetry.vehicleId))
+            } else if (currentIndex === total - 1) {
+                var lastItem = mm.missionItems.get(total - 1)
+                if (lastItem && (lastItem.command === 20 || lastItem.command === 21)) {
+                    mainWindow._triggerMissionCompleted(
+                        qsTr("UAS #%1 completed the mission and is returning to the Home position (RTL).").arg(CompanyTelemetry.vehicleId))
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        id: missionCompleteModal
+        anchors.fill: parent
+        visible: mainWindow._missionCompletePopupOpen
+        color: Qt.rgba(0, 0, 0, 0.58)
+        z: 2000
+
+        MouseArea {
+            anchors.fill: parent
+            onClicked: mainWindow._acknowledgeMissionCompleted()
+        }
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: Math.min(parent.width - 48, 440)
+            implicitHeight: missionCompleteCol.implicitHeight + 48
+            radius: CompanyTheme.radiusLg
+            color: CompanyTheme.bgCard
+            border.color: CompanyTheme.success
+            border.width: 1.5
+
+            MouseArea { anchors.fill: parent }
+
+            ColumnLayout {
+                id: missionCompleteCol
+                anchors.fill: parent
+                anchors.margins: 24
+                spacing: 14
+
+                Rectangle {
+                    Layout.alignment: Qt.AlignHCenter
+                    width: 54
+                    height: 54
+                    radius: 27
+                    color: Qt.rgba(CompanyTheme.success.r, CompanyTheme.success.g, CompanyTheme.success.b, 0.18)
+                    border.color: CompanyTheme.success
+                    border.width: 2
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: "✓"
+                        color: CompanyTheme.success
+                        font.pixelSize: 26
+                        font.bold: true
+                    }
+                }
+
+                Text {
+                    Layout.alignment: Qt.AlignHCenter
+                    text: qsTr("Mission Completed")
+                    color: CompanyTheme.textPrimary
+                    font.pointSize: CompanyTheme.fontTitle
+                    font.bold: true
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WordWrap
+                    text: mainWindow._missionCompleteDetail
+                    color: CompanyTheme.textSecondary
+                    font.pointSize: CompanyTheme.fontBody
+                }
+
+                CompanyButton {
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.topMargin: 6
+                    Layout.preferredWidth: 160
+                    text: qsTr("OK")
+                    isPrimary: true
+                    onClicked: mainWindow._acknowledgeMissionCompleted()
+                }
+            }
+        }
+    }
+
+    // Global Weather Flight Advisory Banner (intimate user of unsafe or upcoming bad weather)
+    Rectangle {
+        id: weatherAdvisoryBanner
+        property string dismissedMessage: ""
+        readonly property bool isCritical: WeatherData.advisorySeverity === "critical"
+        readonly property color accentColor: isCritical ? "#EF4444" : "#F59E0B"
+        visible: mainWindow.isHomeView && WeatherData.advisorySeverity !== "none" && WeatherData.advisoryMessage !== dismissedMessage
+        anchors.top: parent.top
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.topMargin: 56
+        width: Math.min(parent.width - 48, weatherBannerRow.implicitWidth + 28)
+        height: 38
+        radius: 10
+        color: isCritical ? Qt.rgba(0.24, 0.06, 0.08, 0.95) : Qt.rgba(0.22, 0.14, 0.04, 0.95)
+        border.color: accentColor
+        border.width: 1.2
+        z: 1500
+
+        RowLayout {
+            id: weatherBannerRow
+            anchors.centerIn: parent
+            spacing: 10
+
+            IconVector {
+                name: "alert-triangle"
+                size: 16
+                color: weatherAdvisoryBanner.accentColor
+            }
+
+            Text {
+                text: WeatherData.advisoryMessage
+                color: "#F8FAFC"
+                font.bold: true
+                font.pointSize: 9
+            }
+
+            Rectangle {
+                width: 22
+                height: 22
+                radius: 11
+                color: dismissWeatherMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.16) : "transparent"
+
+                Text {
+                    anchors.centerIn: parent
+                    text: "✕"
+                    color: "#CBD5E1"
+                    font.pointSize: 9
+                    font.bold: true
+                }
+
+                MouseArea {
+                    id: dismissWeatherMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: weatherAdvisoryBanner.dismissedMessage = WeatherData.advisoryMessage
+                }
+            }
+        }
+    }
+
     ConnectVehicleCard {
         id: connectVehicleCard
         onConnectionStarted: connectAnimation.start()
@@ -532,12 +805,162 @@ ApplicationWindow {
         source: "OnboardingGuide.qml"
     }
 
-    Component.onCompleted: {
+    property bool _hadLiveFleetVehicle: false
+    property int _lastSentPlanCount: -1
+    property bool _pendingLiveTrailReset: false
+    property bool _lastLiveArmedState: false
+
+    function _publishLiveFleetTelemetry() {
+        if (!FleetSession.authenticated || !FleetSession.accessToken) {
+            return
+        }
+        var vehicle = QGroundControl.multiVehicleManager ? QGroundControl.multiVehicleManager.activeVehicle : null
+        if (!vehicle) {
+            if (_hadLiveFleetVehicle) {
+                _hadLiveFleetVehicle = false
+                _lastSentPlanCount = -1
+                FleetSyncManager.publishLiveTelemetry(FleetSession.accessToken, { "active": false })
+            }
+            return
+        }
+
+        var coord = vehicle.coordinate
+        if (!coord || !coord.isValid) {
+            return
+        }
+        var lat = Number(coord.latitude)
+        var lng = Number(coord.longitude)
+        if (!isFinite(lat) || !isFinite(lng) || (Math.abs(lat) < 0.0001 && Math.abs(lng) < 0.0001)) {
+            return
+        }
+
+        var alt = 0
+        if (vehicle.altitudeRelative && isFinite(Number(vehicle.altitudeRelative.rawValue))) {
+            alt = Number(vehicle.altitudeRelative.rawValue)
+        } else if (isFinite(Number(coord.altitude))) {
+            alt = Number(coord.altitude)
+        }
+        var heading = (vehicle.heading && isFinite(Number(vehicle.heading.rawValue))) ? Number(vehicle.heading.rawValue) : 0
+        var groundSpeed = (vehicle.groundSpeed && isFinite(Number(vehicle.groundSpeed.rawValue))) ? Number(vehicle.groundSpeed.rawValue) : 0
+
+        var armedNow = vehicle.armed === true
+        if (armedNow && !_lastLiveArmedState) {
+            _pendingLiveTrailReset = true
+        }
+        _lastLiveArmedState = armedNow
+
+        var payload = {
+            "active": true,
+            "vehicleName": "UAS #" + vehicle.id,
+            "lat": lat,
+            "lng": lng,
+            "alt": alt,
+            "heading": heading,
+            "groundSpeed": groundSpeed
+        }
+        if (_pendingLiveTrailReset) {
+            payload.resetTrail = true
+            _pendingLiveTrailReset = false
+        }
+
+        if (vehicle.batteries && vehicle.batteries.count > 0) {
+            var batt = vehicle.batteries.get(0)
+            if (batt && batt.percentRemaining && isFinite(Number(batt.percentRemaining.rawValue))) {
+                var pct = Number(batt.percentRemaining.rawValue)
+                if (pct >= 0 && pct <= 100) {
+                    payload.battery = pct
+                }
+            }
+        }
+
+        // Attach active mission plan waypoints from MissionPlannerView whenever the plan changes
+        if (typeof missionsView !== "undefined" && missionsView && missionsView.exportFleetWaypoints) {
+            var planList = missionsView.exportFleetWaypoints()
+            if (planList.length > 0 && planList.length !== _lastSentPlanCount) {
+                payload.plan = planList
+                _lastSentPlanCount = planList.length
+            }
+        }
+
+        _hadLiveFleetVehicle = true
+        FleetSyncManager.publishLiveTelemetry(FleetSession.accessToken, payload)
+    }
+
+    Timer {
+        id: liveFleetTelemetryTimer
+        interval: 2000
+        repeat: true
+        triggeredOnStart: true
+        running: FleetSession.authenticated && (QGroundControl.multiVehicleManager && QGroundControl.multiVehicleManager.activeVehicle !== null || mainWindow._hadLiveFleetVehicle)
+        onTriggered: mainWindow._publishLiveFleetTelemetry()
+    }
+
+    function _syncLogsToFleetCloud() {
+        if (!FleetSession.authenticated || !FleetSession.accessToken || typeof companyFlightLogManager === "undefined" || !companyFlightLogManager) {
+            return
+        }
+        var dirs = []
+        if (companyFlightLogManager.telemetrySavePath && companyFlightLogManager.telemetrySavePath.length > 0) {
+            dirs.push(companyFlightLogManager.telemetrySavePath)
+        }
+        if (companyFlightLogManager.onboardLogSavePath && companyFlightLogManager.onboardLogSavePath.length > 0) {
+            dirs.push(companyFlightLogManager.onboardLogSavePath)
+        }
+        var activeFile = companyFlightLogManager.groundTelemetryRecording ? companyFlightLogManager.groundTelemetryPath : ""
+        FleetSyncManager.syncLocalDirectories(FleetSession.accessToken, dirs, activeFile)
+    }
+
+    Timer {
+        id: cloudAutoSyncDelayTimer
+        interval: 2500
+        repeat: false
+        onTriggered: mainWindow._syncLogsToFleetCloud()
+    }
+
+    Connections {
+        target: typeof companyFlightLogManager !== "undefined" ? companyFlightLogManager : null
+        function onGroundTelemetryChanged() {
+            if (FleetSession.authenticated && !companyFlightLogManager.groundTelemetryRecording) {
+                cloudAutoSyncDelayTimer.restart()
+            }
+        }
+        function onIsDownloadingChanged() {
+            if (FleetSession.authenticated && !companyFlightLogManager.isDownloading) {
+                cloudAutoSyncDelayTimer.restart()
+            }
+        }
+    }
+
+    function _initializeAfterLogin() {
+        if (!FleetSession.authenticated) {
+            return
+        }
         if (!appSettings.onboardingComplete) {
             onboardingLoader.active = true
         }
         initDefaultLinks()
+        cloudAutoSyncDelayTimer.restart()
     }
+
+    Connections {
+        target: FleetSyncManager
+        function onUploadCompleted(success, message) {
+            if (success && FleetSession.authenticated && FleetSyncManager.pendingAutoUploads === 0) {
+                FleetSession.refreshProfile()
+            }
+        }
+    }
+
+    Connections {
+        target: FleetSession
+        function onAuthenticatedChanged() {
+            if (FleetSession.authenticated) {
+                mainWindow._initializeAfterLogin()
+            }
+        }
+    }
+
+    Component.onCompleted: _initializeAfterLogin()
 
     function initDefaultLinks() {
         if (!QGroundControl.linkManager || !QGroundControl.linkManager.linkConfigurations) return
@@ -565,13 +988,20 @@ ApplicationWindow {
             }
         }
 
-        _removeBrokenPresetLinks()
-        _ensureUdpLink("Standard MAVLink (UDP 14550)", 14550)
+        var autoUdpEnabled = QGroundControl.settingsManager
+            && QGroundControl.settingsManager.autoConnectSettings
+            && QGroundControl.settingsManager.autoConnectSettings.autoConnectUDP
+            && QGroundControl.settingsManager.autoConnectSettings.autoConnectUDP.rawValue
+
+        _removeBrokenPresetLinks(autoUdpEnabled)
+        if (!autoUdpEnabled) {
+            _ensureUdpLink("Standard MAVLink (UDP 14550)", 14550)
+        }
     }
 
     // Preset UDP links are named "... (UDP <port>)". Older builds saved them on port 14550 (autoConnect was set
-    // after localPort), duplicating them on every start; drop those so only correctly-ported links remain.
-    function _removeBrokenPresetLinks() {
+    // after localPort), duplicating them on every start; drop those and avoid duplicating AutoConnect on 14550.
+    function _removeBrokenPresetLinks(autoUdpEnabled) {
         var configs = QGroundControl.linkManager.linkConfigurations
         var seen = {}
         for (var i = configs.count - 1; i >= 0; i--) {
@@ -585,7 +1015,8 @@ ApplicationWindow {
             }
             var namedPort = parseInt(match[1])
             var key = cfg.name + "|" + cfg.localPort
-            if (cfg.localPort !== namedPort || seen[key]) {
+            if (cfg.localPort !== namedPort || seen[key]
+                    || (autoUdpEnabled && cfg.localPort === 14550 && cfg.name === "Standard MAVLink (UDP 14550)")) {
                 QGroundControl.linkManager.removeConfiguration(cfg)
             } else {
                 seen[key] = true
@@ -618,7 +1049,7 @@ ApplicationWindow {
     Timer {
         id: linkRetryTimer
         interval: 1500
-        running: true
+        running: FleetSession.authenticated
         repeat: false
         onTriggered: initDefaultLinks()
     }
@@ -630,6 +1061,12 @@ ApplicationWindow {
             onboardingLoader.active = false
         }
         ignoreUnknownSignals: true
+    }
+
+    LoginView {
+        anchors.fill: parent
+        z: 10000
+        visible: !FleetSession.authenticated
     }
 
     // ------------------------------------------------------------------------

@@ -777,7 +777,9 @@ void CompanyFlightLogManager::_refreshTelemetryHistory()
         return;
     }
 
-    const QFileInfoList files = dir.entryInfoList(QStringList() << QStringLiteral("*.tlog"), QDir::Files, QDir::Time);
+    const QFileInfoList files = dir.entryInfoList(
+        QStringList() << QStringLiteral("*.tlog") << QStringLiteral("telemetry_*.csv"),
+        QDir::Files, QDir::Time);
     for (const QFileInfo &fi : files) {
         bool alreadyPresent = false;
         for (int i = 0; i < _logEntriesModel->count(); ++i) {
@@ -789,7 +791,11 @@ void CompanyFlightLogManager::_refreshTelemetryHistory()
         }
 
         if (!alreadyPresent) {
-            CompanyLogEntry *const telEntry = new CompanyLogEntry(1, 0, QStringLiteral("Telemetry (.tlog)"), fi.size(),
+            const bool isCsv = fi.suffix().compare(QStringLiteral("csv"), Qt::CaseInsensitive) == 0;
+            const QString typeLabel = isCsv
+                ? QStringLiteral("Telemetry + Gimbal (.csv)")
+                : QStringLiteral("Telemetry (.tlog)");
+            CompanyLogEntry *const telEntry = new CompanyLogEntry(1, 0, typeLabel, fi.size(),
                                                                   fi.lastModified(), QStringLiteral("SAVED"), false,
                                                                   fi.absoluteFilePath(), this);
             telEntry->setIntegrityStatus(QStringLiteral("Verified"));

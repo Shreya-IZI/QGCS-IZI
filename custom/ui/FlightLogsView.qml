@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 // qmllint disable unqualified
 
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
 
 import QGroundControl
@@ -13,19 +14,95 @@ Item {
     Layout.fillWidth: true
     Layout.fillHeight: true
 
+    signal connectVehicleRequested()
+    signal analyzeLogRequested(string filePath)
+
     readonly property bool _hasVehicle:      companyFlightLogManager.hasVehicle
     readonly property bool _isArmed:         companyFlightLogManager.isArmed
     readonly property bool _downloading:     companyFlightLogManager.isDownloading || OnboardLogController.downloadingLogs
     readonly property bool _requestingList:  companyFlightLogManager.isRequestingList || OnboardLogController.requestingList
     readonly property int  _logCount:        companyFlightLogManager.logEntries ? companyFlightLogManager.logEntries.count : 0
     readonly property int  _selectedCount:   companyFlightLogManager.selectedCount
-    readonly property bool _isNarrow:        width < 1180 || ScreenTools.isMobile
+    readonly property bool _isNarrow:        width < 1080 || ScreenTools.isMobile
+    readonly property bool _isLight:         CompanyTheme.isSunlightMode
 
-    property string filterMode: "all" // "all", "onboard", "telemetry"
+    // Theme-adaptive semantic colors matching the clean mockup aesthetic
+    readonly property color _accentBlue:     "#2563EB"
+    readonly property color _accentBlueHover:"#1D4ED8"
+    readonly property color _accentBlueSoft: _isLight ? "#DBEAFE" : Qt.rgba(0.145, 0.388, 0.922, 0.22)
+    readonly property color _accentPurple:   "#6366F1"
+    readonly property color _accentPurpleSoft:_isLight ? "#E0E7FF" : Qt.rgba(0.388, 0.400, 0.945, 0.22)
+    readonly property color _greenText:      _isLight ? "#15803D" : "#4ADE80"
+    readonly property color _greenSoft:      _isLight ? "#DCFCE7" : Qt.rgba(0.133, 0.773, 0.369, 0.18)
+    readonly property color _amberBg:        _isLight ? "#FEF9E7" : Qt.rgba(0.961, 0.620, 0.043, 0.14)
+    readonly property color _amberBorder:    _isLight ? "#FCD34D" : Qt.rgba(0.961, 0.620, 0.043, 0.55)
+    readonly property color _amberIcon:      "#F59E0B"
 
-    // ------------------------------------------------------------------------
-    // Helper: Byte size formatter
-    // ------------------------------------------------------------------------
+    property string filterMode:   "all" // "all", "onboard", "telemetry"
+    property string searchQuery:  ""
+    property string selectedDate: ""    // "" = All dates, or "yyyy-MM-dd"
+    property int    currentPage:  1
+    property int    pageSize:     6
+    property int    _modelRev:    0
+    property string _pendingSaveSrcPath: ""
+
+    readonly property var _filteredLogs: {
+        var rev = root._modelRev
+        var list = []
+        var entries = companyFlightLogManager.logEntries
+        if (!entries) return list
+        var q = root.searchQuery.trim().toLowerCase()
+        for (var i = 0; i < entries.count; ++i) {
+            var item = entries.get(i)
+            if (!item) continue
+            if (root.filterMode === "onboard" && !item.isOnboard) continue
+            if (root.filterMode === "telemetry" && !item.isTelemetry) continue
+
+            var dt = item.timestamp
+            var dateKey = (dt && !isNaN(dt.getTime()) && dt.getFullYear() >= 2015)
+                ? Qt.formatDateTime(dt, "yyyy-MM-dd")
+                : ""
+            if (root.selectedDate.length > 0 && dateKey !== root.selectedDate) continue
+
+            if (q.length > 0) {
+                var hay = ("uas #" + item.uasId + " " + (item.logType || "") + " "
+                           + (item.localFilePath || "") + " " + dateKey + " " + (item.status || "")).toLowerCase()
+                if (hay.indexOf(q) === -1) continue
+            }
+            list.push(item)
+        }
+        return list
+    }
+
+    readonly property var _availableDates: {
+        var rev = root._modelRev
+        var seen = {}
+        var dates = []
+        var entries = companyFlightLogManager.logEntries
+        if (!entries) return dates
+        for (var i = 0; i < entries.count; ++i) {
+            var item = entries.get(i)
+            if (!item || !item.timestamp) continue
+            var dt = item.timestamp
+            if (!isNaN(dt.getTime()) && dt.getFullYear() >= 2015) {
+                var key = Qt.formatDateTime(dt, "yyyy-MM-dd")
+                if (!seen[key]) {
+                    seen[key] = true
+                    dates.push(key)
+                }
+            }
+        }
+        dates.sort().reverse()
+        return dates
+    }
+
+    readonly property int _totalFiltered: _filteredLogs.length
+    readonly property int _totalPages:    Math.max(1, Math.ceil(_totalFiltered / pageSize))
+    readonly property int _safePage:      Math.max(1, Math.min(currentPage, _totalPages))
+    readonly property int _startIndex:    (_safePage - 1) * pageSize
+    readonly property int _endIndex:      Math.min(_totalFiltered, _startIndex + pageSize)
+    readonly property var _pagedLogs:     _filteredLogs.slice(_startIndex, _endIndex)
+
     function formatBytes(bytes) {
         if (!bytes || bytes <= 0) return "0 B"
         if (bytes < 1024) return bytes + " B"
@@ -34,49 +111,68 @@ Item {
         return (bytes / (1024 * 1024 * 1024)).toFixed(2) + " GB"
     }
 
-    // ------------------------------------------------------------------------
-    // Helper: State-specific status color
-    // ------------------------------------------------------------------------
-    function getStatusColor(status) {
-        var s = (status || "").toUpperCase()
-        if (s === "RECORDING") return CompanyTheme.info
-        if (s === "WAITING FOR FLIGHT END") return CompanyTheme.warning
-        if (s === "LOG DETECTED") return CompanyTheme.primary
-        if (s === "DOWNLOADING") return CompanyTheme.primary
-        if (s === "VERIFYING") return "#A855F7" // Purple
-        if (s === "SAVED") return CompanyTheme.success
-        if (s === "ALREADY SAVED") return CompanyTheme.success
-        if (s === "RETRYING") return CompanyTheme.warning
-        if (s === "FAILED") return CompanyTheme.danger
-        if (s === "NO LOG AVAILABLE") return CompanyTheme.textMuted
-        return CompanyTheme.textSecondary
+    function fileNameOnly(path) {
+        if (!path || path.length === 0) return qsTr("None")
+        var parts = path.split(/[/\\]/)
+        return parts[parts.length - 1] || path
     }
 
-    // ------------------------------------------------------------------------
-    // Navigation Safety Lockout during Download
-    // ------------------------------------------------------------------------
+    function getFriendlyStatus(status) {
+        switch ((status || "").toUpperCase()) {
+        case "IDLE": return qsTr("Ready")
+        case "RECORDING": return qsTr("Recording")
+        case "WAITING FOR FLIGHT END": return qsTr("Waiting")
+        case "LOG DETECTED": return qsTr("Ready")
+        case "DOWNLOADING":
+        case "DOWNLOADING (ETHERNET)": return qsTr("Downloading")
+        case "VERIFYING": return qsTr("Checking")
+        case "SAVED":
+        case "ALREADY SAVED": return qsTr("Saved")
+        case "RETRYING": return qsTr("Retrying")
+        case "FAILED": return qsTr("Failed")
+        default: return status || qsTr("Saved")
+        }
+    }
+
+    function statusColor(status) {
+        var s = (status || "").toUpperCase()
+        if (s === "SAVED" || s === "ALREADY SAVED") return root._greenText
+        if (s === "RECORDING" || s.indexOf("DOWNLOADING") === 0) return root._accentBlue
+        if (s === "FAILED") return CompanyTheme.danger
+        return CompanyTheme.warning
+    }
+
+    function statusBg(status) {
+        var s = (status || "").toUpperCase()
+        if (s === "SAVED" || s === "ALREADY SAVED") return root._greenSoft
+        if (s === "RECORDING" || s.indexOf("DOWNLOADING") === 0) return root._accentBlueSoft
+        if (s === "FAILED") return CompanyTheme.dangerDim
+        return CompanyTheme.warningDim
+    }
+
     function _updateNavigationBlocked() {
         if (typeof globals !== "undefined" && globals && globals.navigationBlockedReason !== undefined) {
-            if (root._downloading) {
-                globals.navigationBlockedReason = qsTr("Download in progress — please wait before leaving Logs.")
-            } else {
-                globals.navigationBlockedReason = ""
-            }
+            globals.navigationBlockedReason = root._downloading
+                ? qsTr("Download in progress — please wait before leaving Logs.")
+                : ""
         }
     }
 
     Connections {
         target: companyFlightLogManager
-        function onIsDownloadingChanged() {
-            root._updateNavigationBlocked()
-        }
+        function onIsDownloadingChanged() { root._updateNavigationBlocked() }
+        function onGroundTelemetryChanged() { root._modelRev++ }
+    }
+
+    Connections {
+        target: companyFlightLogManager.logEntries
+        ignoreUnknownSignals: true
+        function onCountChanged() { root._modelRev++ }
     }
 
     Connections {
         target: OnboardLogController
-        function onDownloadingLogsChanged() {
-            root._updateNavigationBlocked()
-        }
+        function onDownloadingLogsChanged() { root._updateNavigationBlocked() }
     }
 
     Component.onCompleted: {
@@ -92,9 +188,6 @@ Item {
         }
     }
 
-    // ------------------------------------------------------------------------
-    // Background Layout
-    // ------------------------------------------------------------------------
     Rectangle {
         anchors.fill: parent
         color: CompanyTheme.bgApp
@@ -103,874 +196,1079 @@ Item {
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: CompanyTheme.spacingLg
-        spacing: CompanyTheme.spacingMd
+        spacing: 12
 
         // ====================================================================
-        // 1. TOP HEADER & OVERALL SYSTEM STATE
+        // 1. HEADER
         // ====================================================================
         RowLayout {
             Layout.fillWidth: true
-            spacing: CompanyTheme.spacingMd
+            spacing: 12
 
             ColumnLayout {
-                spacing: 2
                 Layout.fillWidth: true
+                spacing: 2
 
-                RowLayout {
-                    spacing: CompanyTheme.spacingSm
-
-                    Text {
-                        text: qsTr("FLIGHT LOGS & TELEMETRY ARCHIVE")
-                        color: CompanyTheme.textPrimary
-                        font.pointSize: CompanyTheme.fontH1
-                        font.bold: true
-                        font.letterSpacing: 0.6
-                    }
-
-                    // Total entry count pill
-                    Rectangle {
-                        visible: root._logCount > 0
-                        Layout.preferredHeight: 20
-                        radius: CompanyTheme.radiusSm
-                        color: CompanyTheme.bgCardSecondary
-                        border.color: CompanyTheme.borderCard
-                        border.width: 1
-                        implicitWidth: logCountText.implicitWidth + 12
-
-                        Text {
-                            id: logCountText
-                            anchors.centerIn: parent
-                            text: qsTr("%1 Records").arg(root._logCount)
-                            color: CompanyTheme.textSecondary
-                            font.pointSize: CompanyTheme.fontTiny
-                            font.bold: true
-                            font.family: CompanyTheme.fontMono
-                        }
-                    }
+                Text {
+                    text: qsTr("Flight Logs")
+                    color: CompanyTheme.textPrimary
+                    font.pointSize: CompanyTheme.fontTitle + 2
+                    font.bold: true
                 }
 
                 Text {
-                    text: qsTr("Continuous ground telemetry (.tlog) recording & post-flight autopilot dataflash acquisition (.ulg / .bin)")
+                    text: qsTr("View, download and analyze your flight data.")
                     color: CompanyTheme.textSecondary
-                    font.pointSize: CompanyTheme.fontBody
+                    font.pointSize: CompanyTheme.fontSmall
                 }
             }
 
-            // Ethernet Link / Transport Mode Badge
+            // Download Selected button when onboard logs are checked
             Rectangle {
-                Layout.preferredHeight: 32
-                radius: CompanyTheme.radiusSm
-                color: CompanyTheme.bgCard
-                border.color: companyFlightLogManager.isEthernetLink ? CompanyTheme.success : CompanyTheme.borderCard
-                border.width: 1
-                implicitWidth: ethBadgeLayout.implicitWidth + CompanyTheme.spacingMd * 2
+                visible: root._selectedCount > 0 && root._hasVehicle
+                Layout.preferredHeight: 34
+                implicitWidth: dlSelTxt.implicitWidth + 24
+                radius: 8
+                color: dlSelMouse.containsMouse ? root._accentBlueHover : root._accentBlue
 
-                RowLayout {
-                    id: ethBadgeLayout
+                Text {
+                    id: dlSelTxt
                     anchors.centerIn: parent
-                    spacing: 6
-
-                    Rectangle {
-                        Layout.preferredWidth: 8
-                        Layout.preferredHeight: 8
-                        radius: 4
-                        color: companyFlightLogManager.isEthernetLink ? CompanyTheme.success : (root._hasVehicle ? CompanyTheme.info : CompanyTheme.textMuted)
-                    }
-
-                    Text {
-                        text: {
-                            if (!root._hasVehicle) return qsTr("LINK: NONE")
-                            if (companyFlightLogManager.isEthernetLink) return qsTr("ETHERNET (HIGH SPEED)")
-                            return qsTr("LINK: %1").arg(companyFlightLogManager.activeTransportName)
-                        }
-                        color: companyFlightLogManager.isEthernetLink ? CompanyTheme.success : CompanyTheme.textSecondary
-                        font.pointSize: CompanyTheme.fontSmall
-                        font.bold: true
-                        font.letterSpacing: 0.4
-                    }
+                    text: qsTr("Download Selected (%1)").arg(root._selectedCount)
+                    color: "#FFFFFF"
+                    font.pointSize: CompanyTheme.fontSmall
+                    font.bold: true
                 }
-            }
 
-            // High-Visibility Master System State Badge
-            Rectangle {
-                Layout.preferredHeight: 32
-                radius: CompanyTheme.radiusSm
-                color: CompanyTheme.bgCard
-                border.color: CompanyTheme.borderCard
-                border.width: 1
-                implicitWidth: masterBadgeLayout.implicitWidth + CompanyTheme.spacingMd * 2
-
-                RowLayout {
-                    id: masterBadgeLayout
-                    anchors.centerIn: parent
-                    spacing: 6
-
-                    Rectangle {
-                        Layout.preferredWidth: 8
-                        Layout.preferredHeight: 8
-                        radius: 4
-                        color: {
-                            if (!root._hasVehicle) return CompanyTheme.textMuted
-                            if (root._isArmed) return CompanyTheme.warning
-                            if (root._downloading) return CompanyTheme.primary
-                            if (root._requestingList) return CompanyTheme.warning
-                            return CompanyTheme.success
-                        }
-
-                        SequentialAnimation on opacity {
-                            running: root._downloading || root._requestingList || companyFlightLogManager.groundTelemetryRecording
-                            loops: Animation.Infinite
-                            NumberAnimation { from: 1.0; to: 0.2; duration: 700; easing.type: Easing.InOutQuad }
-                            NumberAnimation { from: 0.2; to: 1.0; duration: 700; easing.type: Easing.InOutQuad }
-                        }
-                    }
-
-                    Text {
-                        text: {
-                            if (!root._hasVehicle) return qsTr("DISCONNECTED")
-                            if (root._isArmed) return qsTr("ARMED — AIRBORNE LOCKOUT")
-                            if (root._downloading) return qsTr("ACQUIRING ONBOARD LOG")
-                            if (root._requestingList) return qsTr("FETCHING LOG CATALOG")
-                            return qsTr("STANDBY / READY")
-                        }
-                        color: {
-                            if (!root._hasVehicle) return CompanyTheme.textMuted
-                            if (root._isArmed) return CompanyTheme.warning
-                            if (root._downloading) return CompanyTheme.primary
-                            if (root._requestingList) return CompanyTheme.warning
-                            return CompanyTheme.success
-                        }
-                        font.pointSize: CompanyTheme.fontSmall
-                        font.bold: true
-                        font.letterSpacing: 0.4
-                    }
+                MouseArea {
+                    id: dlSelMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    enabled: !root._downloading && !root._isArmed
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: companyFlightLogManager.downloadSelected()
                 }
             }
         }
 
         // ====================================================================
-        // 2. LOG ACQUISITION OVERVIEW CARDS
-        // ====================================================================
-        GridLayout {
-            columns: root._isNarrow ? 1 : 2
-            Layout.fillWidth: true
-            rowSpacing: CompanyTheme.spacingSm
-            columnSpacing: CompanyTheme.spacingMd
-
-            // ----------------------------------------------------------------
-            // Card 1: Ground Telemetry Stream (.tlog)
-            // ----------------------------------------------------------------
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredWidth: 1
-                Layout.preferredHeight: 112
-                radius: CompanyTheme.radiusMd
-                color: CompanyTheme.bgCard
-                border.color: CompanyTheme.borderCard
-                border.width: 1
-                clip: true
-
-                ColumnLayout {
-                    anchors.fill: parent
-                    anchors.margins: CompanyTheme.spacingMd
-                    spacing: 6
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: CompanyTheme.spacingSm
-
-                        IconVector {
-                            name: "signal"
-                            size: 16
-                            color: companyFlightLogManager.groundTelemetryRecording ? CompanyTheme.info : CompanyTheme.textSecondary
-                        }
-
-                        Text {
-                            text: qsTr("GROUND TELEMETRY STREAM (.tlog)")
-                            color: CompanyTheme.textPrimary
-                            font.pointSize: CompanyTheme.fontSmall
-                            font.bold: true
-                            font.letterSpacing: 0.5
-                            elide: Text.ElideRight
-                            Layout.fillWidth: true
-                        }
-
-                        StatusBadge {
-                            text: companyFlightLogManager.groundTelemetryStatus
-                            badgeColor: root.getStatusColor(companyFlightLogManager.groundTelemetryStatus)
-                            showDot: true
-                            pulse: companyFlightLogManager.groundTelemetryRecording
-                        }
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: CompanyTheme.spacingLg
-
-                        ColumnLayout {
-                            spacing: 2
-                            Layout.fillWidth: true
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 4
-                                Text {
-                                    text: qsTr("Active Session:")
-                                    color: CompanyTheme.textMuted
-                                    font.pointSize: CompanyTheme.fontTiny
-                                }
-                                Text {
-                                    text: {
-                                        var p = companyFlightLogManager.groundTelemetryPath
-                                        if (!p || p.length === 0) return qsTr("Autonomous Continuous Recording Active")
-                                        var parts = p.split("/")
-                                        return parts[parts.length - 1]
-                                    }
-                                    color: CompanyTheme.textPrimary
-                                    font.pointSize: CompanyTheme.fontTiny
-                                    font.family: CompanyTheme.fontMono
-                                    elide: Text.ElideMiddle
-                                    Layout.fillWidth: true
-                                }
-                            }
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: CompanyTheme.spacingMd
-                                Text {
-                                    text: qsTr("Recorded Bytes: %1").arg(root.formatBytes(companyFlightLogManager.groundTelemetryBytes))
-                                    color: CompanyTheme.textSecondary
-                                    font.pointSize: CompanyTheme.fontTiny
-                                    font.family: CompanyTheme.fontMono
-                                }
-                                Text {
-                                    text: "•"
-                                    color: CompanyTheme.textMuted
-                                    font.pointSize: CompanyTheme.fontTiny
-                                }
-                                Text {
-                                    text: qsTr("Never Deleted When Disarmed")
-                                    color: CompanyTheme.success
-                                    font.pointSize: CompanyTheme.fontTiny
-                                    elide: Text.ElideRight
-                                    Layout.fillWidth: true
-                                }
-                            }
-                        }
-
-                        CompanyButton {
-                            text: qsTr("Open Folder")
-                            isOutline: true
-                            Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
-                            onClicked: companyFlightLogManager.openTelemetryDirectory()
-                        }
-                    }
-                }
-            }
-
-            // ----------------------------------------------------------------
-            // Card 2: Onboard Autopilot Flight Logs (.bin / .ulg)
-            // ----------------------------------------------------------------
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredWidth: 1
-                Layout.preferredHeight: 112
-                radius: CompanyTheme.radiusMd
-                color: CompanyTheme.bgCard
-                border.color: CompanyTheme.borderCard
-                border.width: 1
-                clip: true
-
-                ColumnLayout {
-                    anchors.fill: parent
-                    anchors.margins: CompanyTheme.spacingMd
-                    spacing: 6
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: CompanyTheme.spacingSm
-
-                        IconVector {
-                            name: "logs"
-                            size: 16
-                            color: root.getStatusColor(companyFlightLogManager.onboardSyncStatus)
-                        }
-
-                        Text {
-                            text: qsTr("ONBOARD AUTOPILOT LOG ACQUISITION")
-                            color: CompanyTheme.textPrimary
-                            font.pointSize: CompanyTheme.fontSmall
-                            font.bold: true
-                            font.letterSpacing: 0.5
-                            elide: Text.ElideRight
-                            Layout.fillWidth: true
-                        }
-
-                        StatusBadge {
-                            text: companyFlightLogManager.onboardSyncStatus
-                            badgeColor: root.getStatusColor(companyFlightLogManager.onboardSyncStatus)
-                            showDot: true
-                            pulse: root._downloading || root._requestingList
-                        }
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: CompanyTheme.spacingLg
-
-                        ColumnLayout {
-                            spacing: 2
-                            Layout.fillWidth: true
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 4
-                                Text {
-                                    text: qsTr("Safety Lockout:")
-                                    color: CompanyTheme.textMuted
-                                    font.pointSize: CompanyTheme.fontTiny
-                                }
-                                Text {
-                                    text: root._isArmed ? qsTr("ACTIVE — Heavy downloads inhibited during flight") : qsTr("STANDBY — Post-flight sync armed")
-                                    color: root._isArmed ? CompanyTheme.warning : CompanyTheme.success
-                                    font.pointSize: CompanyTheme.fontTiny
-                                    font.bold: true
-                                    elide: Text.ElideRight
-                                    Layout.fillWidth: true
-                                }
-                            }
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 4
-                                Text {
-                                    text: qsTr("Storage:")
-                                    color: CompanyTheme.textMuted
-                                    font.pointSize: CompanyTheme.fontTiny
-                                }
-                                Text {
-                                    text: companyFlightLogManager.onboardLogSavePath
-                                    color: CompanyTheme.textSecondary
-                                    font.pointSize: CompanyTheme.fontTiny
-                                    font.family: CompanyTheme.fontMono
-                                    elide: Text.ElideMiddle
-                                    Layout.fillWidth: true
-                                }
-                            }
-                        }
-
-                        CompanyButton {
-                            text: qsTr("Open Folder")
-                            isOutline: true
-                            Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
-                            onClicked: companyFlightLogManager.openLogDirectory()
-                        }
-                    }
-                }
-            }
-        }
-
-        // ====================================================================
-        // 3. ACTIVE DOWNLOAD PROGRESS / SAFETY BANNER
+        // 2. NO VEHICLE CONNECTED BANNER
         // ====================================================================
         Rectangle {
+            visible: !root._hasVehicle
             Layout.fillWidth: true
-            Layout.preferredHeight: 38
-            visible: root._downloading
-            radius: CompanyTheme.radiusSm
-            color: Qt.rgba(CompanyTheme.primary.r, CompanyTheme.primary.g, CompanyTheme.primary.b, 0.15)
-            border.color: CompanyTheme.primary
+            Layout.preferredHeight: 58
+            radius: 10
+            color: root._amberBg
+            border.color: root._amberBorder
             border.width: 1
 
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: CompanyTheme.spacingMd
-                anchors.rightMargin: CompanyTheme.spacingMd
-                spacing: CompanyTheme.spacingSm
+                anchors.leftMargin: 16
+                anchors.rightMargin: 16
+                spacing: 14
 
-                IconVector {
-                    name: "signal"
-                    size: 14
-                    color: CompanyTheme.primary
-                }
-
-                Text {
-                    text: qsTr("Automated onboard log acquisition in progress — verified transfer to local archive.")
-                    color: CompanyTheme.textPrimary
-                    font.pointSize: CompanyTheme.fontSmall
-                    font.bold: true
-                    Layout.fillWidth: true
-                }
-
-                // High-Speed Burst indicator pill
                 Rectangle {
-                    visible: companyFlightLogManager.fastEthernetMode
-                    Layout.preferredHeight: 22
-                    radius: CompanyTheme.radiusSm
-                    color: Qt.rgba(CompanyTheme.success.r, CompanyTheme.success.g, CompanyTheme.success.b, 0.2)
-                    border.color: CompanyTheme.success
-                    border.width: 1
-                    implicitWidth: burstText.implicitWidth + 12
+                    Layout.preferredWidth: 32
+                    Layout.preferredHeight: 32
+                    radius: 16
+                    color: root._amberIcon
 
                     Text {
-                        id: burstText
                         anchors.centerIn: parent
-                        text: qsTr("HIGH SPEED ETHERNET")
-                        color: CompanyTheme.success
-                        font.pointSize: CompanyTheme.fontTiny
+                        text: "!"
+                        color: "#FFFFFF"
+                        font.pixelSize: 18
                         font.bold: true
                     }
                 }
 
-                // Live Speed & ETA Badge
-                Text {
-                    visible: companyFlightLogManager.downloadSpeedStr !== ""
-                    text: qsTr("Rate: %1").arg(companyFlightLogManager.downloadSpeedStr)
-                    color: CompanyTheme.primary
-                    font.pointSize: CompanyTheme.fontSmall
-                    font.family: CompanyTheme.fontMono
-                    font.bold: true
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 1
+
+                    Text {
+                        text: qsTr("No vehicle connected")
+                        color: CompanyTheme.textPrimary
+                        font.pointSize: CompanyTheme.fontSmall
+                        font.bold: true
+                    }
+
+                    Text {
+                        text: qsTr("Connect a vehicle to download flight logs from the vehicle.")
+                        color: CompanyTheme.textSecondary
+                        font.pointSize: CompanyTheme.fontTiny
+                    }
                 }
 
-                Text {
-                    visible: companyFlightLogManager.downloadEtaStr !== ""
-                    text: qsTr("ETA: %1").arg(companyFlightLogManager.downloadEtaStr)
-                    color: CompanyTheme.warning
-                    font.pointSize: CompanyTheme.fontSmall
-                    font.family: CompanyTheme.fontMono
-                    font.bold: true
-                }
+                Rectangle {
+                    Layout.preferredHeight: 34
+                    implicitWidth: connBtnRow.implicitWidth + 26
+                    radius: 8
+                    color: connBtnMouse.containsMouse ? root._accentBlueHover : root._accentBlue
 
-                Text {
-                    text: qsTr("Transfers: %1").arg(root._selectedCount > 0 ? root._selectedCount : 1)
-                    color: CompanyTheme.textSecondary
-                    font.pointSize: CompanyTheme.fontSmall
-                    font.family: CompanyTheme.fontMono
+                    RowLayout {
+                        id: connBtnRow
+                        anchors.centerIn: parent
+                        spacing: 6
+                        IconVector {
+                            name: "signal"
+                            size: 13
+                            color: "#FFFFFF"
+                        }
+                        Text {
+                            text: qsTr("Connect Vehicle")
+                            color: "#FFFFFF"
+                            font.pointSize: CompanyTheme.fontSmall
+                            font.bold: true
+                        }
+                    }
+
+                    MouseArea {
+                        id: connBtnMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.connectVehicleRequested()
+                    }
                 }
             }
         }
 
         // ====================================================================
-        // 4. ACTION TOOLBAR & VIEW FILTERS
+        // 3. TWO OVERVIEW CARDS (Telemetry Recording & Vehicle Flight Logs)
         // ====================================================================
-        Rectangle {
+        GridLayout {
+            columns: root._isNarrow ? 1 : 2
             Layout.fillWidth: true
-            Layout.preferredHeight: 48
-            radius: CompanyTheme.radiusSm
-            color: CompanyTheme.bgCard
-            border.color: CompanyTheme.borderCard
+            rowSpacing: 10
+            columnSpacing: 12
+
+            // Card 1: Telemetry Recording (.tlog)
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                Layout.preferredHeight: 82
+                radius: 10
+                color: CompanyTheme.bgCard
+                border.color: CompanyTheme.borderCard
+                border.width: 1
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 16
+                    anchors.rightMargin: 16
+                    spacing: 14
+
+                    Rectangle {
+                        Layout.preferredWidth: 42
+                        Layout.preferredHeight: 42
+                        radius: 21
+                        color: root._accentBlueSoft
+
+                        IconVector {
+                            anchors.centerIn: parent
+                            name: "logs"
+                            size: 18
+                            color: root._accentBlue
+                        }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+
+                        Text {
+                            text: qsTr("Telemetry Recording (.tlog)")
+                            color: CompanyTheme.textPrimary
+                            font.pointSize: CompanyTheme.fontBody
+                            font.bold: true
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            elide: Text.ElideMiddle
+                            text: qsTr("File: %1  |  Size: %2")
+                                .arg(root.fileNameOnly(companyFlightLogManager.groundTelemetryPath))
+                                .arg(root.formatBytes(companyFlightLogManager.groundTelemetryBytes))
+                            color: CompanyTheme.textSecondary
+                            font.pointSize: CompanyTheme.fontTiny
+                        }
+
+                        Text {
+                            text: companyFlightLogManager.groundTelemetryRecording
+                                ? qsTr("Recording live telemetry...")
+                                : qsTr("Kept after landing")
+                            color: companyFlightLogManager.groundTelemetryRecording ? root._accentBlue : root._greenText
+                            font.pointSize: CompanyTheme.fontTiny
+                            font.bold: true
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.preferredHeight: 32
+                        implicitWidth: openTelRow.implicitWidth + 20
+                        radius: 7
+                        color: openTelMouse.containsMouse ? CompanyTheme.bgCardHover : CompanyTheme.bgCardSecondary
+                        border.color: CompanyTheme.borderCard
+                        border.width: 1
+
+                        RowLayout {
+                            id: openTelRow
+                            anchors.centerIn: parent
+                            spacing: 6
+                            IconVector { name: "folder"; size: 12; color: root._accentBlue }
+                            Text {
+                                text: qsTr("Open Folder")
+                                color: CompanyTheme.textPrimary
+                                font.pointSize: CompanyTheme.fontTiny
+                                font.bold: true
+                            }
+                        }
+
+                        MouseArea {
+                            id: openTelMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: companyFlightLogManager.openTelemetryFolder()
+                        }
+                    }
+                }
+            }
+
+            // Card 2: Vehicle Flight Logs (.ulg / .bin)
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                Layout.preferredHeight: 82
+                radius: 10
+                color: CompanyTheme.bgCard
+                border.color: CompanyTheme.borderCard
+                border.width: 1
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 16
+                    anchors.rightMargin: 16
+                    spacing: 14
+
+                    Rectangle {
+                        Layout.preferredWidth: 42
+                        Layout.preferredHeight: 42
+                        radius: 21
+                        color: root._accentPurpleSoft
+
+                        IconVector {
+                            anchors.centerIn: parent
+                            name: "logs"
+                            size: 18
+                            color: root._accentPurple
+                        }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+
+                        Text {
+                            text: qsTr("Vehicle Flight Logs (.ulg / .bin)")
+                            color: CompanyTheme.textPrimary
+                            font.pointSize: CompanyTheme.fontBody
+                            font.bold: true
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
+                            text: {
+                                if (!root._hasVehicle) return qsTr("Connect vehicle to sync logs.")
+                                return root._isArmed ? qsTr("Downloads pause while flying.") : qsTr("Post-flight sync is ready.")
+                            }
+                            color: CompanyTheme.textSecondary
+                            font.pointSize: CompanyTheme.fontTiny
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            elide: Text.ElideMiddle
+                            text: qsTr("Storage: %1").arg(companyFlightLogManager.onboardLogSavePath)
+                            color: CompanyTheme.textMuted
+                            font.pointSize: CompanyTheme.fontTiny
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.preferredHeight: 32
+                        implicitWidth: openOnbRow.implicitWidth + 20
+                        radius: 7
+                        color: openOnbMouse.containsMouse ? CompanyTheme.bgCardHover : CompanyTheme.bgCardSecondary
+                        border.color: CompanyTheme.borderCard
+                        border.width: 1
+
+                        RowLayout {
+                            id: openOnbRow
+                            anchors.centerIn: parent
+                            spacing: 6
+                            IconVector { name: "folder"; size: 12; color: root._accentBlue }
+                            Text {
+                                text: qsTr("Open Folder")
+                                color: CompanyTheme.textPrimary
+                                font.pointSize: CompanyTheme.fontTiny
+                                font.bold: true
+                            }
+                        }
+
+                        MouseArea {
+                            id: openOnbMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: companyFlightLogManager.openLogsFolder()
+                        }
+                    }
+                }
+            }
+        }
+
+        // Active Download Progress Banner (only while downloading)
+        Rectangle {
+            visible: root._downloading
+            Layout.fillWidth: true
+            Layout.preferredHeight: 42
+            radius: 8
+            color: root._accentBlueSoft
+            border.color: root._accentBlue
             border.width: 1
-            clip: true
 
-            Flickable {
+            RowLayout {
                 anchors.fill: parent
-                contentWidth: Math.max(parent.width, actionToolbarLayout.implicitWidth + 24)
-                contentHeight: height
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
+                anchors.leftMargin: 14
+                anchors.rightMargin: 14
+                spacing: 12
 
-                RowLayout {
-                    id: actionToolbarLayout
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.left: parent.left
-                    anchors.leftMargin: CompanyTheme.spacingMd
-                    spacing: CompanyTheme.spacingSm
-
-                // Refresh / Query Button
-                CompanyButton {
-                    text: root._requestingList ? qsTr("Querying...") : qsTr("Refresh / Sync")
-                    isOutline: true
-                    enabled: !root._requestingList && !root._downloading && root._hasVehicle && !root._isArmed
-                    onClicked: {
-                        if (!root._hasVehicle) {
-                            QGroundControl.showMessageDialog(root, qsTr("Flight Logs"), qsTr("Connect to an autopilot to query onboard logs."))
-                            return
-                        }
-                        companyFlightLogManager.refresh()
-                    }
-                }
-
-                // Select All / Deselect All Toggle Button
-                CompanyButton {
-                    text: companyFlightLogManager.allLogsSelected ? qsTr("Deselect All") : qsTr("Select All")
-                    isOutline: true
-                    enabled: !root._requestingList && !root._downloading && root._logCount > 0
-                    onClicked: companyFlightLogManager.selectAll(!companyFlightLogManager.allLogsSelected)
-                }
-
-                // Download Selected Button
-                CompanyButton {
-                    text: root._selectedCount > 0 ? qsTr("Download Selected (%1)").arg(root._selectedCount) : qsTr("Download Selected")
-                    enabled: !root._requestingList && !root._downloading && root._selectedCount > 0 && root._hasVehicle && !root._isArmed
-                    onClicked: companyFlightLogManager.downloadSelected()
-                }
-
-                // Direct High-Speed Ethernet Offload (HTTP/TCP Wire Speed)
-                CompanyButton {
-                    text: qsTr("Direct Eth Offload")
-                    isOutline: true
-                    enabled: !root._requestingList && !root._downloading && root._hasVehicle && !root._isArmed
-                    onClicked: companyFlightLogManager.downloadDirectEthernet(-1)
-                }
-
-                // Fast Ethernet Burst Mode Toggle
-                CompanyButton {
-                    text: companyFlightLogManager.fastEthernetMode ? qsTr("Fast Eth: ON") : qsTr("Fast Eth: OFF")
-                    isOutline: !companyFlightLogManager.fastEthernetMode
-                    onClicked: companyFlightLogManager.setFastEthernetMode(!companyFlightLogManager.fastEthernetMode)
-                }
-
-                // Cancel Active Action Button
-                CompanyButton {
-                    text: qsTr("Cancel")
-                    isOutline: true
-                    visible: root._requestingList || root._downloading
-                    enabled: root._requestingList || root._downloading
-                    onClicked: companyFlightLogManager.cancel()
-                }
-
-                // Divider
-                Rectangle {
-                    Layout.preferredWidth: 1
-                    Layout.preferredHeight: 22
-                    color: CompanyTheme.borderSubtle
-                }
-
-                // Filter Pills: All / Onboard / Telemetry
-                RowLayout {
-                    spacing: 4
-
-                    Rectangle {
-                        implicitWidth: filterAllText.implicitWidth + 16
-                        implicitHeight: 28
-                        radius: CompanyTheme.radiusSm
-                        color: root.filterMode === "all" ? CompanyTheme.primaryDim : "transparent"
-                        border.color: root.filterMode === "all" ? CompanyTheme.primary : CompanyTheme.borderCard
-                        border.width: 1
-
-                        Text {
-                            id: filterAllText
-                            anchors.centerIn: parent
-                            text: qsTr("All Logs")
-                            color: root.filterMode === "all" ? CompanyTheme.primary : CompanyTheme.textSecondary
-                            font.pointSize: CompanyTheme.fontTiny
-                            font.bold: true
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            onClicked: root.filterMode = "all"
-                        }
-                    }
-
-                    Rectangle {
-                        implicitWidth: filterOnboardText.implicitWidth + 16
-                        implicitHeight: 28
-                        radius: CompanyTheme.radiusSm
-                        color: root.filterMode === "onboard" ? CompanyTheme.primaryDim : "transparent"
-                        border.color: root.filterMode === "onboard" ? CompanyTheme.primary : CompanyTheme.borderCard
-                        border.width: 1
-
-                        Text {
-                            id: filterOnboardText
-                            anchors.centerIn: parent
-                            text: qsTr("Onboard Only")
-                            color: root.filterMode === "onboard" ? CompanyTheme.primary : CompanyTheme.textSecondary
-                            font.pointSize: CompanyTheme.fontTiny
-                            font.bold: true
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            onClicked: root.filterMode = "onboard"
-                        }
-                    }
-
-                    Rectangle {
-                        implicitWidth: filterTelemetryText.implicitWidth + 16
-                        implicitHeight: 28
-                        radius: CompanyTheme.radiusSm
-                        color: root.filterMode === "telemetry" ? CompanyTheme.primaryDim : "transparent"
-                        border.color: root.filterMode === "telemetry" ? CompanyTheme.primary : CompanyTheme.borderCard
-                        border.width: 1
-
-                        Text {
-                            id: filterTelemetryText
-                            anchors.centerIn: parent
-                            text: qsTr("Telemetry Only")
-                            color: root.filterMode === "telemetry" ? CompanyTheme.primary : CompanyTheme.textSecondary
-                            font.pointSize: CompanyTheme.fontTiny
-                            font.bold: true
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            onClicked: root.filterMode = "telemetry"
-                        }
-                    }
+                Text {
+                    text: qsTr("Downloading onboard log… %1%  (%2, ETA %3)")
+                        .arg(Math.round(companyFlightLogManager.downloadPercent))
+                        .arg(companyFlightLogManager.downloadSpeedStr)
+                        .arg(companyFlightLogManager.downloadEtaStr)
+                    color: CompanyTheme.textPrimary
+                    font.pointSize: CompanyTheme.fontSmall
+                    font.bold: true
                 }
 
                 Item { Layout.fillWidth: true }
 
-                // Transport Mode Badge (MAVLink FTP vs MAVLink Messages)
-                Rectangle {
-                    visible: root._hasVehicle && root._logCount > 0
-                    Layout.preferredHeight: 28
-                    radius: CompanyTheme.radiusSm
-                    color: CompanyTheme.bgCardSecondary
-                    border.color: CompanyTheme.borderCard
+                CompanyButton {
+                    text: qsTr("Cancel")
+                    isDanger: true
+                    onClicked: companyFlightLogManager.cancel()
+                }
+            }
+        }
+
+        // ====================================================================
+        // 4. FILTER PILLS, SEARCH BOX, DATE FILTER & REFRESH BAR
+        // ====================================================================
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+
+            // Filter pills: All Logs / Vehicle Logs / Telemetry Logs
+            Repeater {
+                model: [
+                    { id: "all",       label: qsTr("All Logs") },
+                    { id: "onboard",   label: qsTr("Vehicle Logs") },
+                    { id: "telemetry", label: qsTr("Telemetry Logs") }
+                ]
+
+                delegate: Rectangle {
+                    id: filterPill
+                    required property var modelData
+                    readonly property bool active: root.filterMode === filterPill.modelData.id
+
+                    Layout.preferredHeight: 34
+                    implicitWidth: filterLbl.implicitWidth + 24
+                    radius: 8
+                    color: filterPill.active
+                        ? root._accentBlue
+                        : (filterMouse.containsMouse ? CompanyTheme.bgCardHover : CompanyTheme.bgCard)
+                    border.color: filterPill.active ? root._accentBlue : CompanyTheme.borderCard
                     border.width: 1
-                    implicitWidth: transportText.implicitWidth + 16
 
                     Text {
-                        id: transportText
+                        id: filterLbl
                         anchors.centerIn: parent
-                        text: OnboardLogController.transport === "ftp" ? qsTr("TRANSPORT: MAVLINK FTP (FAST)") : qsTr("TRANSPORT: MAVLINK MSGS")
-                        color: OnboardLogController.transport === "ftp" ? CompanyTheme.success : CompanyTheme.warning
-                        font.pointSize: CompanyTheme.fontTiny
+                        text: filterPill.modelData.label
+                        color: filterPill.active ? "#FFFFFF" : CompanyTheme.textPrimary
+                        font.pointSize: CompanyTheme.fontSmall
+                        font.bold: filterPill.active
+                    }
+
+                    MouseArea {
+                        id: filterMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            root.filterMode = filterPill.modelData.id
+                            root.currentPage = 1
+                        }
+                    }
+                }
+            }
+
+            Item { Layout.fillWidth: true }
+
+            // Search input
+            Rectangle {
+                Layout.preferredWidth: 210
+                Layout.preferredHeight: 34
+                radius: 8
+                color: CompanyTheme.bgCard
+                border.color: searchField.activeFocus ? root._accentBlue : CompanyTheme.borderCard
+                border.width: 1
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 8
+                    spacing: 6
+
+                    Text {
+                        text: "⌕"
+                        color: CompanyTheme.textMuted
+                        font.pixelSize: 15
+                    }
+
+                    TextInput {
+                        id: searchField
+                        Layout.fillWidth: true
+                        color: CompanyTheme.textPrimary
+                        font.pointSize: CompanyTheme.fontSmall
+                        clip: true
+                        onTextChanged: {
+                            root.searchQuery = text
+                            root.currentPage = 1
+                        }
+
+                        Text {
+                            anchors.fill: parent
+                            verticalAlignment: Text.AlignVCenter
+                            text: qsTr("Search logs...")
+                            color: CompanyTheme.textMuted
+                            font.pointSize: CompanyTheme.fontSmall
+                            visible: searchField.text.length === 0
+                        }
+                    }
+                }
+            }
+
+            // Select Date dropdown button
+            Rectangle {
+                id: dateBtn
+                Layout.preferredHeight: 34
+                implicitWidth: dateRow.implicitWidth + 20
+                radius: 8
+                color: dateMouse.containsMouse ? CompanyTheme.bgCardHover : CompanyTheme.bgCard
+                border.color: root.selectedDate.length > 0 ? root._accentBlue : CompanyTheme.borderCard
+                border.width: 1
+
+                RowLayout {
+                    id: dateRow
+                    anchors.centerIn: parent
+                    spacing: 6
+                    Text {
+                        text: root.selectedDate.length > 0 ? root.selectedDate : qsTr("Select Date")
+                        color: root.selectedDate.length > 0 ? root._accentBlue : CompanyTheme.textPrimary
+                        font.pointSize: CompanyTheme.fontSmall
+                        font.bold: root.selectedDate.length > 0
+                    }
+                }
+
+                MouseArea {
+                    id: dateMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: datePopup.open()
+                }
+
+                Popup {
+                    id: datePopup
+                    x: parent.width - width
+                    y: parent.height + 6
+                    width: 170
+                    padding: 6
+                    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+
+                    background: Rectangle {
+                        color: CompanyTheme.bgCard
+                        border.color: CompanyTheme.borderCard
+                        border.width: 1
+                        radius: 8
+                    }
+
+                    contentItem: ColumnLayout {
+                        spacing: 2
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 30
+                            radius: 6
+                            color: allDatesMouse.containsMouse ? CompanyTheme.bgCardHover : "transparent"
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.left: parent.left
+                                anchors.leftMargin: 10
+                                text: qsTr("All Dates")
+                                color: root.selectedDate === "" ? root._accentBlue : CompanyTheme.textPrimary
+                                font.pointSize: CompanyTheme.fontSmall
+                                font.bold: root.selectedDate === ""
+                            }
+                            MouseArea {
+                                id: allDatesMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    root.selectedDate = ""
+                                    root.currentPage = 1
+                                    datePopup.close()
+                                }
+                            }
+                        }
+
+                        Repeater {
+                            model: root._availableDates
+                            delegate: Rectangle {
+                                id: dateOpt
+                                required property string modelData
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 30
+                                radius: 6
+                                color: dateOptMouse.containsMouse ? CompanyTheme.bgCardHover : "transparent"
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: 10
+                                    text: dateOpt.modelData
+                                    color: root.selectedDate === dateOpt.modelData ? root._accentBlue : CompanyTheme.textPrimary
+                                    font.pointSize: CompanyTheme.fontSmall
+                                    font.family: CompanyTheme.fontMono
+                                }
+                                MouseArea {
+                                    id: dateOptMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        root.selectedDate = dateOpt.modelData
+                                        root.currentPage = 1
+                                        datePopup.close()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Refresh button
+            Rectangle {
+                Layout.preferredHeight: 34
+                implicitWidth: refreshRow.implicitWidth + 20
+                radius: 8
+                color: refreshMouse.containsMouse ? CompanyTheme.bgCardHover : CompanyTheme.bgCard
+                border.color: CompanyTheme.borderCard
+                border.width: 1
+
+                RowLayout {
+                    id: refreshRow
+                    anchors.centerIn: parent
+                    spacing: 6
+                    Text {
+                        text: "↻"
+                        color: CompanyTheme.textPrimary
+                        font.pixelSize: 15
+                    }
+                    Text {
+                        text: root._requestingList ? qsTr("Checking...") : qsTr("Refresh")
+                        color: CompanyTheme.textPrimary
+                        font.pointSize: CompanyTheme.fontSmall
                         font.bold: true
-                        font.family: CompanyTheme.fontMono
+                    }
+                }
+
+                MouseArea {
+                    id: refreshMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    enabled: !root._requestingList && !root._downloading
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        companyFlightLogManager.refresh()
+                        root._modelRev++
                     }
                 }
             }
         }
-    }
 
         // ====================================================================
-        // 5. MAIN LOG TABLE CONTAINER
+        // 5. LOGS DATA TABLE CARD + PAGINATION FOOTER
         // ====================================================================
         Rectangle {
             id: tableCard
             Layout.fillWidth: true
             Layout.fillHeight: true
-            radius: CompanyTheme.radiusMd
+            radius: 10
             color: CompanyTheme.bgCard
             border.color: CompanyTheme.borderCard
             border.width: 1
             clip: true
 
-            Flickable {
+            ColumnLayout {
                 anchors.fill: parent
-                contentWidth: Math.max(parent.width, 920)
-                contentHeight: parent.height
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
+                spacing: 0
 
-                ColumnLayout {
-                    width: Math.max(tableCard.width, 920)
-                    height: tableCard.height
-                    spacing: 0
-
-                // ------------------------------------------------------------
                 // Table Column Headers
-                // ------------------------------------------------------------
                 Rectangle {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 36
+                    Layout.preferredHeight: 40
                     color: CompanyTheme.bgCardSecondary
-                    border.color: CompanyTheme.borderCard
-                    border.width: 1
 
                     RowLayout {
                         anchors.fill: parent
-                        anchors.leftMargin: CompanyTheme.spacingMd
-                        anchors.rightMargin: CompanyTheme.spacingMd
-                        spacing: CompanyTheme.spacingSm
+                        anchors.leftMargin: 16
+                        anchors.rightMargin: 16
+                        spacing: 12
 
-                        // Checkbox Header
-                        Text {
-                            Layout.preferredWidth: 32
-                            text: ""
+                        // Master checkbox
+                        Item {
+                            Layout.preferredWidth: 24
+                            Layout.fillHeight: true
+
+                            Rectangle {
+                                anchors.centerIn: parent
+                                width: 16
+                                height: 16
+                                radius: 4
+                                color: companyFlightLogManager.allLogsSelected ? root._accentBlue : "transparent"
+                                border.color: companyFlightLogManager.allLogsSelected ? root._accentBlue : CompanyTheme.borderCard
+                                border.width: 1.5
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: "✓"
+                                    color: "#FFFFFF"
+                                    font.pixelSize: 10
+                                    font.bold: true
+                                    visible: companyFlightLogManager.allLogsSelected
+                                }
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: companyFlightLogManager.selectAll(!companyFlightLogManager.allLogsSelected)
+                            }
                         }
 
-                        // UAS & Log ID Column
-                        Text {
-                            Layout.preferredWidth: 100
-                            text: qsTr("SOURCE / ID")
-                            color: CompanyTheme.textMuted
-                            font.pointSize: CompanyTheme.fontTiny
-                            font.bold: true
-                            font.letterSpacing: 0.5
-                        }
+                        Text { Layout.preferredWidth: 80;  text: qsTr("Source");      color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny; font.bold: true }
+                        Text { Layout.preferredWidth: 135; text: qsTr("Type");        color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny; font.bold: true }
+                        Text { Layout.preferredWidth: 165; text: qsTr("Date & Time"); color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny; font.bold: true }
+                        Text { Layout.preferredWidth: 85;  text: qsTr("Size");        color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny; font.bold: true }
+                        Text { Layout.fillWidth: true;     text: qsTr("Status");      color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny; font.bold: true }
+                        Text { Layout.preferredWidth: 225; text: qsTr("Actions");     color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny; font.bold: true }
+                    }
 
-                        // Log Type Column
-                        Text {
-                            Layout.preferredWidth: 130
-                            text: qsTr("FORMAT / TYPE")
-                            color: CompanyTheme.textMuted
-                            font.pointSize: CompanyTheme.fontTiny
-                            font.bold: true
-                            font.letterSpacing: 0.5
-                        }
-
-                        // Date & Time Column
-                        Text {
-                            Layout.preferredWidth: 180
-                            text: qsTr("RECORDED TIMESTAMP")
-                            color: CompanyTheme.textMuted
-                            font.pointSize: CompanyTheme.fontTiny
-                            font.bold: true
-                            font.letterSpacing: 0.5
-                        }
-
-                        // File Size Column
-                        Text {
-                            Layout.preferredWidth: 110
-                            text: qsTr("FILE SIZE")
-                            color: CompanyTheme.textMuted
-                            font.pointSize: CompanyTheme.fontTiny
-                            font.bold: true
-                            font.letterSpacing: 0.5
-                        }
-
-                        // Status Column
-                        Text {
-                            Layout.preferredWidth: 180
-                            text: qsTr("LIFECYCLE STATUS")
-                            color: CompanyTheme.textMuted
-                            font.pointSize: CompanyTheme.fontTiny
-                            font.bold: true
-                            font.letterSpacing: 0.5
-                        }
-
-                        // Integrity & Local Path Column
-                        Text {
-                            Layout.fillWidth: true
-                            text: qsTr("INTEGRITY & LOCAL ARCHIVE PATH")
-                            color: CompanyTheme.textMuted
-                            font.pointSize: CompanyTheme.fontTiny
-                            font.bold: true
-                            font.letterSpacing: 0.5
-                        }
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        height: 1
+                        color: CompanyTheme.borderSubtle
                     }
                 }
 
-                // ------------------------------------------------------------
-                // Table Rows / Empty State Views
-                // ------------------------------------------------------------
+                // Rows Area
                 Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
 
-                    // State A: Disconnected State
+                    // Empty state
                     ColumnLayout {
                         anchors.centerIn: parent
-                        spacing: CompanyTheme.spacingSm
-                        visible: !root._hasVehicle && root._logCount === 0
-
-                        IconVector {
-                            Layout.alignment: Qt.AlignHCenter
-                            name: "signal"
-                            size: 40
-                            color: CompanyTheme.textMuted
-                        }
+                        visible: root._totalFiltered === 0
+                        spacing: 8
 
                         Text {
                             Layout.alignment: Qt.AlignHCenter
-                            text: qsTr("NO VEHICLE CONNECTED")
+                            text: root._requestingList ? qsTr("Loading flight logs...") : qsTr("No flight logs found")
                             color: CompanyTheme.textPrimary
-                            font.pointSize: CompanyTheme.fontH2
+                            font.pointSize: CompanyTheme.fontBody
                             font.bold: true
                         }
-
                         Text {
                             Layout.alignment: Qt.AlignHCenter
-                            text: qsTr("Connect UAS via telemetry link to access autonomous flight log acquisition.")
+                            text: root.searchQuery.length > 0 || root.selectedDate.length > 0
+                                ? qsTr("Try clearing your search or date filter.")
+                                : qsTr("Recorded telemetry and downloaded vehicle logs will appear here.")
                             color: CompanyTheme.textSecondary
                             font.pointSize: CompanyTheme.fontSmall
                         }
                     }
 
-                    // State C: Querying Log Directory
-                    ColumnLayout {
-                        anchors.centerIn: parent
-                        spacing: CompanyTheme.spacingSm
-                        visible: root._hasVehicle && root._requestingList
-
-                        StatusBadge {
-                            Layout.alignment: Qt.AlignHCenter
-                            text: qsTr("QUERYING ONBOARD LOG CATALOG...")
-                            badgeColor: CompanyTheme.warning
-                            showDot: true
-                            pulse: true
-                        }
-
-                        Text {
-                            Layout.alignment: Qt.AlignHCenter
-                            text: qsTr("Requesting log index from connected flight controller...")
-                            color: CompanyTheme.textSecondary
-                            font.pointSize: CompanyTheme.fontSmall
-                        }
-                    }
-
-                    // State B: Connected, but zero logs received
-                    ColumnLayout {
-                        anchors.centerIn: parent
-                        spacing: CompanyTheme.spacingSm
-                        visible: root._hasVehicle && !root._requestingList && root._logCount === 0
-
-                        IconVector {
-                            Layout.alignment: Qt.AlignHCenter
-                            name: "logs"
-                            size: 38
-                            color: CompanyTheme.textMuted
-                        }
-
-                        Text {
-                            Layout.alignment: Qt.AlignHCenter
-                            text: qsTr("NO FLIGHT LOGS FOUND")
-                            color: CompanyTheme.textPrimary
-                            font.pointSize: CompanyTheme.fontH2
-                            font.bold: true
-                        }
-
-                        Text {
-                            Layout.alignment: Qt.AlignHCenter
-                            text: qsTr("Autopilot memory has no recorded flight logs or catalog query has not completed.")
-                            color: CompanyTheme.textSecondary
-                            font.pointSize: CompanyTheme.fontSmall
-                        }
-
-                        Item { Layout.preferredHeight: 4 }
-
-                        CompanyButton {
-                            Layout.alignment: Qt.AlignHCenter
-                            text: qsTr("Query Autopilot Logs")
-                            isOutline: true
-                            onClicked: companyFlightLogManager.refresh()
-                        }
-                    }
-
-                    // Logs List View
                     ListView {
-                        id: logListView
+                        id: logsListView
                         anchors.fill: parent
-                        visible: root._logCount > 0
+                        visible: root._totalFiltered > 0
                         clip: true
-                        model: companyFlightLogManager.logEntries
-                        boundsBehavior: Flickable.StopAtBounds
+                        model: root._pagedLogs
 
                         delegate: Rectangle {
-                            id: rowDelegate
-                            required property var object
+                            id: rowItem
+                            required property var modelData
                             required property int index
 
-                            visible: {
-                                if (root.filterMode === "onboard") return rowDelegate.object.isOnboard
-                                if (root.filterMode === "telemetry") return rowDelegate.object.isTelemetry
-                                return true
+                            width: logsListView.width
+                            height: 52
+                            color: rowHoverArea.containsMouse ? CompanyTheme.bgCardHover : "transparent"
+
+                            MouseArea {
+                                id: rowHoverArea
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                acceptedButtons: Qt.NoButton
                             }
 
-                            width: logListView.width
-                            height: visible ? 42 : 0
-                            color: {
-                                if (rowDelegate.object.selected) {
-                                    return Qt.rgba(CompanyTheme.primary.r, CompanyTheme.primary.g, CompanyTheme.primary.b, 0.12)
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 16
+                                anchors.rightMargin: 16
+                                spacing: 12
+
+                                // Checkbox
+                                Item {
+                                    Layout.preferredWidth: 24
+                                    Layout.fillHeight: true
+
+                                    Rectangle {
+                                        anchors.centerIn: parent
+                                        width: 16
+                                        height: 16
+                                        radius: 4
+                                        color: rowItem.modelData.selected ? root._accentBlue : "transparent"
+                                        border.color: rowItem.modelData.selected ? root._accentBlue : CompanyTheme.borderCard
+                                        border.width: 1.5
+
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: "✓"
+                                            color: "#FFFFFF"
+                                            font.pixelSize: 10
+                                            font.bold: true
+                                            visible: rowItem.modelData.selected
+                                        }
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: rowItem.modelData.selected = !rowItem.modelData.selected
+                                    }
                                 }
-                                return rowMouseArea.containsMouse ? CompanyTheme.bgCardHover : (index % 2 === 0 ? "transparent" : CompanyTheme.bgCardSecondary)
+
+                                // Source
+                                Text {
+                                    Layout.preferredWidth: 80
+                                    text: "UAS #" + rowItem.modelData.uasId
+                                    color: CompanyTheme.textPrimary
+                                    font.pointSize: CompanyTheme.fontSmall
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                }
+
+                                // Type pill
+                                Item {
+                                    Layout.preferredWidth: 135
+                                    Layout.fillHeight: true
+
+                                    Rectangle {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        anchors.left: parent.left
+                                        height: 24
+                                        width: Math.min(parent.width, typeTxt.implicitWidth + 18)
+                                        radius: 12
+                                        color: rowItem.modelData.isTelemetry ? root._accentBlueSoft : root._accentPurpleSoft
+
+                                        Text {
+                                            id: typeTxt
+                                            anchors.centerIn: parent
+                                            text: rowItem.modelData.logType || (rowItem.modelData.isTelemetry ? qsTr("Telemetry (.tlog)") : qsTr("Flight Log"))
+                                            color: rowItem.modelData.isTelemetry ? root._accentBlue : root._accentPurple
+                                            font.pointSize: CompanyTheme.fontTiny
+                                            font.bold: true
+                                        }
+                                    }
+                                }
+
+                                // Date & Time
+                                Text {
+                                    Layout.preferredWidth: 165
+                                    text: {
+                                        var dt = rowItem.modelData.timestamp
+                                        if (!dt || isNaN(dt.getTime()) || dt.getFullYear() < 2015) return qsTr("Date Unknown")
+                                        return Qt.formatDateTime(dt, "yyyy-MM-dd  HH:mm:ss")
+                                    }
+                                    color: CompanyTheme.textSecondary
+                                    font.pointSize: CompanyTheme.fontSmall
+                                    font.family: CompanyTheme.fontMono
+                                }
+
+                                // Size
+                                Text {
+                                    Layout.preferredWidth: 85
+                                    text: rowItem.modelData.fileSizeStr || "--"
+                                    color: CompanyTheme.textPrimary
+                                    font.pointSize: CompanyTheme.fontSmall
+                                    font.bold: true
+                                }
+
+                                // Status pills (Saved + Verified)
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+
+                                    Rectangle {
+                                        height: 24
+                                        implicitWidth: stRow.implicitWidth + 16
+                                        radius: 12
+                                        color: root.statusBg(rowItem.modelData.status)
+
+                                        RowLayout {
+                                            id: stRow
+                                            anchors.centerIn: parent
+                                            spacing: 5
+                                            Text {
+                                                text: "✓"
+                                                color: root.statusColor(rowItem.modelData.status)
+                                                font.pixelSize: 11
+                                                font.bold: true
+                                            }
+                                            Text {
+                                                text: root.getFriendlyStatus(rowItem.modelData.status)
+                                                color: root.statusColor(rowItem.modelData.status)
+                                                font.pointSize: CompanyTheme.fontTiny
+                                                font.bold: true
+                                            }
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        visible: (rowItem.modelData.integrityStatus || "").length > 0
+                                        height: 24
+                                        implicitWidth: verRow.implicitWidth + 16
+                                        radius: 12
+                                        readonly property bool isVerified: (rowItem.modelData.integrityStatus || "").toLowerCase().indexOf("verified") !== -1
+                                        color: isVerified ? root._greenSoft : CompanyTheme.warningDim
+
+                                        RowLayout {
+                                            id: verRow
+                                            anchors.centerIn: parent
+                                            spacing: 5
+                                            Text {
+                                                text: parent.parent.isVerified ? "✓" : "•"
+                                                color: parent.parent.isVerified ? root._greenText : CompanyTheme.warning
+                                                font.pixelSize: 11
+                                                font.bold: true
+                                            }
+                                            Text {
+                                                text: rowItem.modelData.integrityStatus
+                                                color: parent.parent.isVerified ? root._greenText : CompanyTheme.warning
+                                                font.pointSize: CompanyTheme.fontTiny
+                                                font.bold: true
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Actions: Analyze, Download/Cloud, Overflow ⋮
+                                RowLayout {
+                                    Layout.preferredWidth: 225
+                                    spacing: 8
+
+                                    // Analyze button
+                                    Rectangle {
+                                        id: anBtn
+                                        readonly property bool hasLocal: rowItem.modelData.localFilePath && rowItem.modelData.localFilePath.length > 0
+                                        Layout.preferredHeight: 30
+                                        Layout.preferredWidth: 88
+                                        radius: 7
+                                        opacity: anBtn.hasLocal ? 1.0 : 0.45
+                                        color: (anBtn.hasLocal && anMouse.containsMouse) ? root._accentBlueSoft : "transparent"
+                                        border.color: anBtn.hasLocal ? root._accentBlue : CompanyTheme.borderCard
+                                        border.width: 1
+
+                                        RowLayout {
+                                            anchors.centerIn: parent
+                                            spacing: 5
+                                            IconVector { name: "chart"; size: 12; color: root._accentBlue }
+                                            Text {
+                                                text: qsTr("Analyze")
+                                                color: root._accentBlue
+                                                font.pointSize: CompanyTheme.fontTiny
+                                                font.bold: true
+                                            }
+                                        }
+
+                                        MouseArea {
+                                            id: anMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            enabled: anBtn.hasLocal
+                                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                            onClicked: root.analyzeLogRequested(rowItem.modelData.localFilePath)
+                                        }
+                                    }
+
+                                    // Download button
+                                    Rectangle {
+                                        id: dlRowBtn
+                                        readonly property bool hasLocal: rowItem.modelData.localFilePath && rowItem.modelData.localFilePath.length > 0
+                                        Layout.preferredHeight: 30
+                                        Layout.preferredWidth: 96
+                                        radius: 7
+                                        color: dlRowMouse.containsMouse ? CompanyTheme.bgCardHover : CompanyTheme.bgCardSecondary
+                                        border.color: CompanyTheme.borderCard
+                                        border.width: 1
+
+                                        RowLayout {
+                                            anchors.centerIn: parent
+                                            spacing: 5
+                                            Text {
+                                                text: "↓"
+                                                color: CompanyTheme.textPrimary
+                                                font.pixelSize: 12
+                                                font.bold: true
+                                            }
+                                            Text {
+                                                text: qsTr("Download")
+                                                color: CompanyTheme.textPrimary
+                                                font.pointSize: CompanyTheme.fontTiny
+                                                font.bold: true
+                                            }
+                                        }
+
+                                        MouseArea {
+                                            id: dlRowMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: {
+                                                if (dlRowBtn.hasLocal) {
+                                                    root._pendingSaveSrcPath = rowItem.modelData.localFilePath
+                                                    saveLogCopyDialog.openForSave()
+                                                } else if (root._hasVehicle && !root._isArmed) {
+                                                    rowItem.modelData.selected = true
+                                                    companyFlightLogManager.downloadSelected()
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Overflow ⋮ button
+                                    Rectangle {
+                                        Layout.preferredHeight: 30
+                                        Layout.preferredWidth: 26
+                                        radius: 6
+                                        color: moreMouse.containsMouse ? CompanyTheme.bgCardHover : "transparent"
+
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: "⋮"
+                                            color: CompanyTheme.textSecondary
+                                            font.pixelSize: 16
+                                            font.bold: true
+                                        }
+
+                                        MouseArea {
+                                            id: moreMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: rowOverflowPopup.open()
+                                        }
+
+                                        Popup {
+                                            id: rowOverflowPopup
+                                            x: parent.width - width
+                                            y: parent.height + 4
+                                            width: 170
+                                            padding: 6
+                                            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+
+                                            background: Rectangle {
+                                                color: CompanyTheme.bgCard
+                                                border.color: CompanyTheme.borderCard
+                                                border.width: 1
+                                                radius: 8
+                                            }
+
+                                            contentItem: ColumnLayout {
+                                                spacing: 2
+
+                                                Rectangle {
+                                                    Layout.fillWidth: true; Layout.preferredHeight: 30; radius: 6
+                                                    color: m1.containsMouse ? CompanyTheme.bgCardHover : "transparent"
+                                                    Text {
+                                                        anchors.verticalCenter: parent.verticalCenter; anchors.left: parent.left; anchors.leftMargin: 10
+                                                        text: qsTr("Open in Summary"); color: CompanyTheme.textPrimary; font.pointSize: CompanyTheme.fontTiny
+                                                    }
+                                                    MouseArea {
+                                                        id: m1; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                                        enabled: rowItem.modelData.localFilePath && rowItem.modelData.localFilePath.length > 0
+                                                        onClicked: { rowOverflowPopup.close(); root.analyzeLogRequested(rowItem.modelData.localFilePath) }
+                                                    }
+                                                }
+
+                                                Rectangle {
+                                                    Layout.fillWidth: true; Layout.preferredHeight: 30; radius: 6
+                                                    color: m2.containsMouse ? CompanyTheme.bgCardHover : "transparent"
+                                                    Text {
+                                                        anchors.verticalCenter: parent.verticalCenter; anchors.left: parent.left; anchors.leftMargin: 10
+                                                        text: qsTr("Upload to Cloud"); color: CompanyTheme.textPrimary; font.pointSize: CompanyTheme.fontTiny
+                                                    }
+                                                    MouseArea {
+                                                        id: m2; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                                        enabled: FleetSession.authenticated && rowItem.modelData.localFilePath && rowItem.modelData.localFilePath.length > 0
+                                                        onClicked: { rowOverflowPopup.close(); FleetSyncManager.uploadLogFile(FleetSession.accessToken, rowItem.modelData.localFilePath) }
+                                                    }
+                                                }
+
+                                                Rectangle {
+                                                    Layout.fillWidth: true; Layout.preferredHeight: 30; radius: 6
+                                                    color: m3.containsMouse ? CompanyTheme.bgCardHover : "transparent"
+                                                    Text {
+                                                        anchors.verticalCenter: parent.verticalCenter; anchors.left: parent.left; anchors.leftMargin: 10
+                                                        text: qsTr("Open Folder"); color: CompanyTheme.textPrimary; font.pointSize: CompanyTheme.fontTiny
+                                                    }
+                                                    MouseArea {
+                                                        id: m3; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                                        onClicked: {
+                                                            rowOverflowPopup.close()
+                                                            if (rowItem.modelData.isTelemetry) companyFlightLogManager.openTelemetryFolder()
+                                                            else companyFlightLogManager.openLogsFolder()
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
-                            // Subtle bottom divider
                             Rectangle {
                                 anchors.bottom: parent.bottom
                                 anchors.left: parent.left
@@ -978,208 +1276,138 @@ Item {
                                 height: 1
                                 color: CompanyTheme.borderSubtle
                             }
-
-                            MouseArea {
-                                id: rowMouseArea
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                enabled: !root._downloading && rowDelegate.object.isOnboard
-                                onClicked: {
-                                    rowDelegate.object.selected = !rowDelegate.object.selected
-                                }
-                            }
-
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.leftMargin: CompanyTheme.spacingMd
-                                anchors.rightMargin: CompanyTheme.spacingMd
-                                spacing: CompanyTheme.spacingSm
-
-                                // Checkbox Column
-                                Item {
-                                    Layout.preferredWidth: 32
-                                    Layout.fillHeight: true
-
-                                    Rectangle {
-                                        anchors.centerIn: parent
-                                        width: 16
-                                        height: 16
-                                        radius: 3
-                                        visible: rowDelegate.object.isOnboard
-                                        color: rowDelegate.object.selected ? CompanyTheme.primary : "transparent"
-                                        border.color: rowDelegate.object.selected ? CompanyTheme.primary : CompanyTheme.borderCard
-                                        border.width: 1.5
-
-                                        Text {
-                                            anchors.centerIn: parent
-                                            text: "✓"
-                                            color: CompanyTheme.textLight
-                                            font.pixelSize: 11
-                                            font.bold: true
-                                            visible: rowDelegate.object.selected
-                                        }
-                                    }
-                                }
-
-                                // UAS & Log ID Column
-                                Text {
-                                    Layout.preferredWidth: 100
-                                    text: {
-                                        if (rowDelegate.object.isTelemetry) {
-                                            return "UAS #" + rowDelegate.object.uasId + " (TLOG)"
-                                        }
-                                        return "UAS #" + rowDelegate.object.uasId + " - #" + rowDelegate.object.logId
-                                    }
-                                    color: CompanyTheme.textPrimary
-                                    font.pointSize: CompanyTheme.fontSmall
-                                    font.family: CompanyTheme.fontMono
-                                    font.bold: true
-                                }
-
-                                // Format / Type Column
-                                Rectangle {
-                                    Layout.preferredWidth: 130
-                                    Layout.preferredHeight: 22
-                                    radius: CompanyTheme.radiusSm
-                                    color: CompanyTheme.bgCardSecondary
-                                    border.color: CompanyTheme.borderCard
-                                    border.width: 1
-
-                                    Text {
-                                        anchors.centerIn: parent
-                                        text: rowDelegate.object.logType
-                                        color: rowDelegate.object.isTelemetry ? CompanyTheme.info : CompanyTheme.textSecondary
-                                        font.pointSize: CompanyTheme.fontTiny
-                                        font.family: CompanyTheme.fontMono
-                                        font.bold: true
-                                    }
-                                }
-
-                                // Date & Time Column
-                                Text {
-                                    Layout.preferredWidth: 180
-                                    text: {
-                                        var dt = rowDelegate.object.timestamp
-                                        if (!dt || isNaN(dt.getTime()) || dt.getFullYear() < 2015) {
-                                            return qsTr("Date Unknown")
-                                        }
-                                        return dt.toLocaleString(Qt.locale(), "yyyy-MM-dd HH:mm:ss")
-                                    }
-                                    color: CompanyTheme.textSecondary
-                                    font.pointSize: CompanyTheme.fontSmall
-                                    font.family: CompanyTheme.fontMono
-                                }
-
-                                // File Size Column
-                                Text {
-                                    Layout.preferredWidth: 110
-                                    text: rowDelegate.object.fileSizeStr
-                                    color: CompanyTheme.textPrimary
-                                    font.pointSize: CompanyTheme.fontSmall
-                                    font.family: CompanyTheme.fontMono
-                                    font.bold: true
-                                }
-
-                                // Status Column (All 10 required states supported)
-                                Rectangle {
-                                    Layout.preferredWidth: 180
-                                    Layout.preferredHeight: 22
-                                    radius: CompanyTheme.radiusSm
-                                    color: {
-                                        var col = root.getStatusColor(rowDelegate.object.status)
-                                        return Qt.rgba(col.r, col.g, col.b, 0.15)
-                                    }
-                                    border.color: root.getStatusColor(rowDelegate.object.status)
-                                    border.width: 1
-
-                                    RowLayout {
-                                        anchors.centerIn: parent
-                                        spacing: 4
-
-                                        Rectangle {
-                                            Layout.preferredWidth: 6
-                                            Layout.preferredHeight: 6
-                                            radius: 3
-                                            color: root.getStatusColor(rowDelegate.object.status)
-                                            visible: rowDelegate.object.status === "RECORDING" || rowDelegate.object.status === "DOWNLOADING"
-
-                                            SequentialAnimation on opacity {
-                                                running: true
-                                                loops: Animation.Infinite
-                                                NumberAnimation { from: 1.0; to: 0.2; duration: 700; easing.type: Easing.InOutQuad }
-                                                NumberAnimation { from: 0.2; to: 1.0; duration: 700; easing.type: Easing.InOutQuad }
-                                            }
-                                        }
-
-                                        Text {
-                                            text: rowDelegate.object.status.toUpperCase()
-                                            color: root.getStatusColor(rowDelegate.object.status)
-                                            font.pointSize: CompanyTheme.fontTiny
-                                            font.bold: true
-                                            font.letterSpacing: 0.4
-                                        }
-                                    }
-                                }
-
-                                // Integrity & Local Archive Path Column
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: CompanyTheme.spacingSm
-
-                                    // Integrity Badge
-                                    Rectangle {
-                                        Layout.preferredHeight: 20
-                                        radius: CompanyTheme.radiusSm
-                                        color: {
-                                            var ist = (rowDelegate.object.integrityStatus || "").toLowerCase()
-                                            if (ist.indexOf("verified") !== -1) return Qt.rgba(CompanyTheme.success.r, CompanyTheme.success.g, CompanyTheme.success.b, 0.18)
-                                            if (ist.indexOf("fail") !== -1) return Qt.rgba(CompanyTheme.danger.r, CompanyTheme.danger.g, CompanyTheme.danger.b, 0.18)
-                                            return Qt.rgba(CompanyTheme.warning.r, CompanyTheme.warning.g, CompanyTheme.warning.b, 0.18)
-                                        }
-                                        border.color: {
-                                            var ist = (rowDelegate.object.integrityStatus || "").toLowerCase()
-                                            if (ist.indexOf("verified") !== -1) return CompanyTheme.success
-                                            if (ist.indexOf("fail") !== -1) return CompanyTheme.danger
-                                            return CompanyTheme.warning
-                                        }
-                                        border.width: 1
-                                        implicitWidth: integrityText.implicitWidth + 12
-
-                                        Text {
-                                            id: integrityText
-                                            anchors.centerIn: parent
-                                            text: rowDelegate.object.integrityStatus
-                                            color: {
-                                                var ist = (rowDelegate.object.integrityStatus || "").toLowerCase()
-                                                if (ist.indexOf("verified") !== -1) return CompanyTheme.success
-                                                if (ist.indexOf("fail") !== -1) return CompanyTheme.danger
-                                                return CompanyTheme.warning
-                                            }
-                                            font.pointSize: CompanyTheme.fontTiny
-                                            font.bold: true
-                                        }
-                                    }
-
-                                    // Local File Path Display
-                                    Text {
-                                        Layout.fillWidth: true
-                                        text: {
-                                            var lp = rowDelegate.object.localFilePath
-                                            if (lp && lp.length > 0) return lp
-                                            return qsTr("On Autopilot Flash Memory")
-                                        }
-                                        color: rowDelegate.object.localFilePath ? CompanyTheme.textPrimary : CompanyTheme.textMuted
-                                        font.pointSize: CompanyTheme.fontTiny
-                                        font.family: CompanyTheme.fontMono
-                                        elide: Text.ElideMiddle
-                                    }
-                                }
-                            }
                         }
                     }
                 }
             }
         }
+
+        // ====================================================================
+        // 6. PAGINATION FOOTER
+        // ====================================================================
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 34
+            spacing: 8
+
+            Text {
+                text: root._totalFiltered > 0
+                    ? qsTr("Showing %1 – %2 of %3 logs").arg(root._startIndex + 1).arg(root._endIndex).arg(root._totalFiltered)
+                    : qsTr("Showing 0 logs")
+                color: CompanyTheme.textSecondary
+                font.pointSize: CompanyTheme.fontSmall
+            }
+
+            Item { Layout.fillWidth: true }
+
+            // Prev button
+            Rectangle {
+                Layout.preferredWidth: 30
+                Layout.preferredHeight: 30
+                radius: 7
+                color: (root._safePage > 1 && prevMouse.containsMouse) ? CompanyTheme.bgCardHover : CompanyTheme.bgCard
+                border.color: CompanyTheme.borderCard
+                border.width: 1
+                opacity: root._safePage > 1 ? 1.0 : 0.45
+
+                Text {
+                    anchors.centerIn: parent
+                    text: "‹"
+                    color: CompanyTheme.textPrimary
+                    font.pixelSize: 16
+                }
+
+                MouseArea {
+                    id: prevMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    enabled: root._safePage > 1
+                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    onClicked: root.currentPage = root._safePage - 1
+                }
+            }
+
+            // Page number buttons (up to 7 clean buttons)
+            Repeater {
+                model: Math.min(7, root._totalPages)
+
+                delegate: Rectangle {
+                    id: pageBtn
+                    required property int index
+                    readonly property int pageNum: {
+                        if (root._totalPages <= 7) return index + 1
+                        if (root._safePage <= 4) return index + 1
+                        if (root._safePage >= root._totalPages - 3) return root._totalPages - 6 + index
+                        return root._safePage - 3 + index
+                    }
+                    readonly property bool isCurrent: pageNum === root._safePage
+
+                    Layout.preferredWidth: 30
+                    Layout.preferredHeight: 30
+                    radius: 7
+                    color: isCurrent
+                        ? root._accentBlue
+                        : (pgMouse.containsMouse ? CompanyTheme.bgCardHover : CompanyTheme.bgCard)
+                    border.color: isCurrent ? root._accentBlue : CompanyTheme.borderCard
+                    border.width: 1
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: String(pageBtn.pageNum)
+                        color: pageBtn.isCurrent ? "#FFFFFF" : CompanyTheme.textPrimary
+                        font.pointSize: CompanyTheme.fontTiny
+                        font.bold: pageBtn.isCurrent
+                    }
+
+                    MouseArea {
+                        id: pgMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.currentPage = pageBtn.pageNum
+                    }
+                }
+            }
+
+            // Next button
+            Rectangle {
+                Layout.preferredWidth: 30
+                Layout.preferredHeight: 30
+                radius: 7
+                color: (root._safePage < root._totalPages && nextMouse.containsMouse) ? CompanyTheme.bgCardHover : CompanyTheme.bgCard
+                border.color: CompanyTheme.borderCard
+                border.width: 1
+                opacity: root._safePage < root._totalPages ? 1.0 : 0.45
+
+                Text {
+                    anchors.centerIn: parent
+                    text: "›"
+                    color: CompanyTheme.textPrimary
+                    font.pixelSize: 16
+                }
+
+                MouseArea {
+                    id: nextMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    enabled: root._safePage < root._totalPages
+                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    onClicked: root.currentPage = root._safePage + 1
+                }
+            }
+        }
     }
-}
+
+    QGCFileDialog {
+        id: saveLogCopyDialog
+        title: qsTr("Download / Save Flight Log")
+        nameFilters: [ qsTr("Flight Logs (*.tlog *.csv *.bin *.ulg *.log)"), qsTr("All files (*)") ]
+        onAcceptedForSave: (file) => {
+            close()
+            if (root._pendingSaveSrcPath.length > 0) {
+                FlightLogAnalyzer.copyLogFile(root._pendingSaveSrcPath, file)
+                root._pendingSaveSrcPath = ""
+            }
+        }
+    }
 }

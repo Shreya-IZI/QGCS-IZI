@@ -1,5 +1,7 @@
 #include "QGCNetworkHelper.h"
 
+#include <atomic>
+
 #include <QtBluetooth/QBluetoothLocalDevice>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QFile>
@@ -747,8 +749,26 @@ bool isNetworkAvailable()
     return netInfo->reachability() != QNetworkInformation::Reachability::Disconnected;
 }
 
+namespace {
+std::atomic_bool g_offlineOnlyMode{false};
+}
+
+bool isOfflineOnlyMode()
+{
+    return g_offlineOnlyMode.load(std::memory_order_relaxed);
+}
+
+void setOfflineOnlyMode(bool enabled)
+{
+    g_offlineOnlyMode.store(enabled, std::memory_order_relaxed);
+}
+
 bool isInternetAvailable()
 {
+    if (g_offlineOnlyMode.load(std::memory_order_relaxed)) {
+        return false;
+    }
+
     if (QNetworkInformation::availableBackends().isEmpty()) {
         return false;
     }

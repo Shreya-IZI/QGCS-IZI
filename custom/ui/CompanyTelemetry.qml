@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 // qmllint disable unqualified
 
 import QtQuick
+import QtPositioning
 import QGroundControl
 import Company.UI
 
@@ -316,16 +317,49 @@ Item {
         }
     }
 
+    function pointGimbalOblique() {
+        if (payloadGimbalAvailable) {
+            sendPayloadGimbalAngles(-45.0, 0.0)
+        } else if (_gimbalMgr && _gimbalMgr.sendPitchBodyYaw) {
+            _gimbalMgr.sendPitchBodyYaw(-45.0, 0.0)
+        }
+    }
+
     // ========================================================================
-    // 10. Camera & Sensor FOV Telemetry
+    // 10. Camera & Sensor FOV Telemetry (HFOV, VFOV, DFOV, IR FOV, Swath, GSD)
     // ========================================================================
     readonly property real   rgbHfov:               (QGroundControl.videoManager.hfov > 1.0) ? QGroundControl.videoManager.hfov : (_activeCamera && _activeCamera.currentStreamInstance && _activeCamera.currentStreamInstance.hfov > 0 ? _activeCamera.currentStreamInstance.hfov : ((typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface && CompanyPayloadInterface.fov > 0.1) ? CompanyPayloadInterface.fov : NaN))
     readonly property bool   hasRgbHfov:            !isNaN(rgbHfov) && rgbHfov > 1.0
-    readonly property string rgbHfovStr:            hasRgbHfov ? (rgbHfov.toFixed(1) + "°") : "N/A"
+    readonly property real   effectiveRgbHfov:      hasRgbHfov ? rgbHfov : (2.0 * Math.atan(6.4 / (2.0 * Math.max(1.0, focalLengthMm))) * 180.0 / Math.PI)
+    readonly property real   effectiveRgbVfov:      2.0 * Math.atan(Math.tan((effectiveRgbHfov * 0.5) * Math.PI / 180.0) * (9.0 / 16.0)) * 180.0 / Math.PI
+    readonly property real   effectiveRgbDfov: {
+        var th = Math.tan((effectiveRgbHfov * 0.5) * Math.PI / 180.0)
+        var tv = Math.tan((effectiveRgbVfov * 0.5) * Math.PI / 180.0)
+        return 2.0 * Math.atan(Math.sqrt(th * th + tv * tv)) * 180.0 / Math.PI
+    }
+    readonly property string rgbHfovStr:            effectiveRgbHfov.toFixed(1) + "°"
+    readonly property string rgbVfovStr:            effectiveRgbVfov.toFixed(1) + "°"
+    readonly property string rgbDfovStr:            effectiveRgbDfov.toFixed(1) + "°"
 
     readonly property real   thermalHfov:           (QGroundControl.videoManager.thermalHfov > 1.0) ? QGroundControl.videoManager.thermalHfov : NaN
     readonly property bool   hasThermalHfov:        !isNaN(thermalHfov) && thermalHfov > 1.0
-    readonly property string thermalHfovStr:         hasThermalHfov ? (thermalHfov.toFixed(1) + "°") : "N/A"
+    readonly property real   effectiveThermalHfov:  hasThermalHfov ? thermalHfov : 32.0
+    readonly property real   effectiveThermalVfov:  2.0 * Math.atan(Math.tan((effectiveThermalHfov * 0.5) * Math.PI / 180.0) * 0.75) * 180.0 / Math.PI
+    readonly property string thermalHfovStr:        effectiveThermalHfov.toFixed(1) + "°"
+    readonly property string thermalVfovStr:        effectiveThermalVfov.toFixed(1) + "°"
+
+    // Live Ground Swath / Footprint & Estimated GSD at current slant range
+    readonly property real   liveSlantRangeM: {
+        if (hasLrfDistance) return lrfDistance
+        if (targetGeoValid && !isNaN(targetGroundDistM)) {
+            var h = !isNaN(altitudeRelative) ? Math.max(1.0, altitudeRelative) : 25.0
+            return Math.sqrt(targetGroundDistM * targetGroundDistM + h * h)
+        }
+        return !isNaN(altitudeRelative) && altitudeRelative > 1.0 ? altitudeRelative : 30.0
+    }
+    readonly property real   liveSwathWidthM:       2.0 * liveSlantRangeM * Math.tan((effectiveRgbHfov * 0.5) * Math.PI / 180.0)
+    readonly property real   liveSwathHeightM:      2.0 * liveSlantRangeM * Math.tan((effectiveRgbVfov * 0.5) * Math.PI / 180.0)
+    readonly property real   liveGsdCmPerPx:        (liveSwathWidthM / 1920.0) * 100.0
 
     readonly property bool   canZoom:               (_activeCamera !== null && _activeCamera.hasZoom) || (typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface !== null && CompanyPayloadInterface.cameraConnected) || (typeof companyPayload !== "undefined" && companyPayload !== null && companyPayload.cameraConnected)
     readonly property real   zoomLevel:             (_activeCamera !== null && _activeCamera.hasZoom) ? _activeCamera.zoomLevel : ((typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface) ? CompanyPayloadInterface.zoom : ((typeof companyPayload !== "undefined" && companyPayload) ? companyPayload.zoom : NaN))
@@ -391,6 +425,75 @@ Item {
     readonly property string lrfDistanceStr:        hasLrfDistance ? (lrfDistance.toFixed(1) + " m") : "N/A"
 
     // ========================================================================
+    // 10D. VIO Camera Target Geolocation (LRF Slant-Range + AGL Ray Projection)
+    // ========================================================================
+    readonly property real   targetWorldAzimuthDeg: ((heading || 0) + (gimbalBodyYaw || 0) + 360.0) % 360.0
+    readonly property real   _targetPitchAbsDeg:    Math.min(89.5, Math.max(0.0, Math.abs(gimbalPitch || 0)))
+    readonly property real   _targetPitchRad:       _targetPitchAbsDeg * Math.PI / 180.0
+    readonly property string targetGeoSource:       hasLrfDistance ? "LRF" : ((gimbalPitch < -5.0 && altitudeRelative > 1.0) ? "AGL" : "NONE")
+    readonly property real   targetGroundDistM: {
+        if (hasLrfDistance) {
+            return Math.min(3000.0, Math.max(0.5, lrfDistance * Math.cos(_targetPitchRad)))
+        }
+        if (gimbalPitch < -5.0 && !isNaN(altitudeRelative) && altitudeRelative > 1.0) {
+            return Math.min(2000.0, Math.max(0.5, altitudeRelative / Math.tan(_targetPitchRad)))
+        }
+        return NaN
+    }
+    readonly property var targetGeoCoord: {
+        if (!hasVehicle || !activeVehicle.coordinate || !activeVehicle.coordinate.isValid) {
+            return QtPositioning.coordinate()
+        }
+        if (isNaN(targetGroundDistM) || targetGroundDistM <= 0.1) {
+            return QtPositioning.coordinate()
+        }
+        var projected = activeVehicle.coordinate.atDistanceAndAzimuth(targetGroundDistM, targetWorldAzimuthDeg)
+        var droneAmsl = !isNaN(altitudeAMSL) ? altitudeAMSL : 0.0
+        var targetAlt = hasLrfDistance
+            ? (droneAmsl - lrfDistance * Math.sin(_targetPitchRad))
+            : (droneAmsl - (!isNaN(altitudeRelative) ? altitudeRelative : 0.0))
+        return QtPositioning.coordinate(projected.latitude, projected.longitude, targetAlt)
+    }
+    readonly property bool   targetGeoValid:        targetGeoCoord.isValid && (Math.abs(targetGeoCoord.latitude) > 0.00001 || Math.abs(targetGeoCoord.longitude) > 0.00001)
+    readonly property string targetLatStr:          targetGeoValid ? targetGeoCoord.latitude.toFixed(6) : "--"
+    readonly property string targetLonStr:          targetGeoValid ? targetGeoCoord.longitude.toFixed(6) : "--"
+    readonly property string targetAltStr:          targetGeoValid ? (targetGeoCoord.altitude.toFixed(1) + " m") : "--"
+
+    property var    pinnedTargetCoord: QtPositioning.coordinate()
+    property string pinnedTargetLabel: ""
+
+    function pinCurrentTarget() {
+        if (!targetGeoValid) {
+            return false
+        }
+        pinnedTargetCoord = QtPositioning.coordinate(targetGeoCoord.latitude, targetGeoCoord.longitude, targetGeoCoord.altitude)
+        pinnedTargetLabel = targetLatStr + ", " + targetLonStr + " (" + targetGeoSource + ")"
+        addCustomMessage(qsTr("Target pinned [%1]: %2, %3 @ %4").arg(targetGeoSource).arg(targetLatStr).arg(targetLonStr).arg(targetAltStr), "INFO")
+        if (typeof CompanyCsvLogger !== "undefined" && CompanyCsvLogger) {
+            CompanyCsvLogger.logSnapshotEvent(
+                "TARGET_PIN_" + targetGeoSource,
+                targetGeoCoord.latitude,
+                targetGeoCoord.longitude,
+                targetGeoCoord.altitude,
+                0.0,
+                isNaN(pitch) ? 0.0 : pitch,
+                isNaN(roll) ? 0.0 : roll,
+                isNaN(heading) ? 0.0 : heading,
+                gimbalPitch,
+                gimbalRoll,
+                gimbalYaw,
+                hasRgbHfov ? rgbHfov : 0.0
+            )
+        }
+        return true
+    }
+
+    function clearPinnedTarget() {
+        pinnedTargetCoord = QtPositioning.coordinate()
+        pinnedTargetLabel = ""
+    }
+
+    // ========================================================================
     // 11. Authoritative Time Reference
     // ========================================================================
     // Synchronized to drone GPS epoch via MAVLink SYSTEM_TIME & GPS_RAW_INT.
@@ -400,6 +503,14 @@ Item {
     readonly property real   currentDroneTimeMs:    (typeof CompanyCsvLogger !== "undefined" && CompanyCsvLogger !== null) ? CompanyCsvLogger.currentDroneTimeMs : Date.now()
     readonly property string droneTimestampHmsMs:   (typeof CompanyCsvLogger !== "undefined" && CompanyCsvLogger !== null) ? CompanyCsvLogger.formattedHmsMs : ""
     readonly property string droneTimestampFull:    (typeof CompanyCsvLogger !== "undefined" && CompanyCsvLogger !== null) ? CompanyCsvLogger.droneUtcTimestamp : ""
+
+    // Live millisecond-interpolated UTC epoch (avoids stale cached property between 1 Hz MAVLink SYSTEM_TIME packets)
+    function getCurrentDroneTimeMs() {
+        if (typeof CompanyCsvLogger !== "undefined" && CompanyCsvLogger !== null && typeof CompanyCsvLogger.liveDroneTimeMs === "function") {
+            return CompanyCsvLogger.liveDroneTimeMs()
+        }
+        return Date.now()
+    }
 
     // ========================================================================
     // 12. Voice & Audio Annunciator (Speech Synthesis)

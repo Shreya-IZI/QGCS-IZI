@@ -3,6 +3,9 @@
 #include "CompanyFlightLogManager.h"
 #include "CompanyNetworkSettings.h"
 #include "CompanyPayloadInterface.h"
+#include "FleetSyncManager.h"
+#include "FlightLogAnalyzer.h"
+#include "SurveyFlightParameters.h"
 #include "SafeTManager.h"
 #include "TetherOptions.h"
 #include "QGCLoggingCategory.h"
@@ -107,8 +110,12 @@ void TetherPlugin::createRootWindow(QQmlApplicationEngine *qmlEngine)
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "CompanyCsvLogger", CompanyCsvLogger::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "CompanyFlightLogManager", CompanyFlightLogManager::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "CompanyNetworkSettings", CompanyNetworkSettings::instance());
+    qmlRegisterSingletonInstance("Company.UI", 1, 0, "FleetSyncManager", new FleetSyncManager(qGuiApp));
+    qmlRegisterSingletonInstance("Company.UI", 1, 0, "FlightLogAnalyzer", FlightLogAnalyzer::instance());
+    qmlRegisterType<SurveyFlightParameters>("Company.UI", 1, 0, "SurveyFlightParameters");
     qmlEngine->rootContext()->setContextProperty(QStringLiteral("companyCsvLogger"), CompanyCsvLogger::instance());
     qmlEngine->rootContext()->setContextProperty(QStringLiteral("companyFlightLogManager"), CompanyFlightLogManager::instance());
+    qmlEngine->rootContext()->setContextProperty(QStringLiteral("flightLogAnalyzer"), FlightLogAnalyzer::instance());
     qmlEngine->rootContext()->setContextProperty(QStringLiteral("companyNetworkSettings"), CompanyNetworkSettings::instance());
 
     // Register Tether Singleton (Completely replaces CompanyDataOutput)

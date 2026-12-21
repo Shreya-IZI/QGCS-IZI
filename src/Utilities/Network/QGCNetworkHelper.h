@@ -333,6 +333,10 @@ bool isNetworkAvailable();
 /// Check if internet is reachable (online state, stricter than isNetworkAvailable)
 bool isInternetAvailable();
 
+/// Air-gapped / strict offline-only mode (blocks all outbound internet checks/fetches when true)
+bool isOfflineOnlyMode();
+void setOfflineOnlyMode(bool enabled);
+
 /// Check if current network connection is Ethernet
 bool isNetworkEthernet();
 

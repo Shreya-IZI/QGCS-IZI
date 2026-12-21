@@ -46,6 +46,9 @@ class CompanyNetworkSettings : public QObject
     Q_PROPERTY(QString ethernetLogProtocol     READ ethernetLogProtocol     WRITE setEthernetLogProtocol     NOTIFY ethernetLogProtocolChanged)
     Q_PROPERTY(bool    ethernetLogAutoOffload  READ ethernetLogAutoOffload  WRITE setEthernetLogAutoOffload  NOTIFY ethernetLogAutoOffloadChanged)
 
+    // Air-Gapped / Strict Offline-Only Mode (No Internet Allowed)
+    Q_PROPERTY(bool    offlineOnlyMode         READ offlineOnlyMode         WRITE setOfflineOnlyMode         NOTIFY offlineOnlyModeChanged)
+
 public:
     explicit CompanyNetworkSettings(QObject *parent = nullptr);
     ~CompanyNetworkSettings() override = default;
@@ -78,6 +81,7 @@ public:
     int     ethernetLogHttpPort() const    { return _ethernetLogHttpPort; }
     QString ethernetLogProtocol() const    { return _ethernetLogProtocol; }
     bool    ethernetLogAutoOffload() const { return _ethernetLogAutoOffload; }
+    bool    offlineOnlyMode() const        { return _offlineOnlyMode; }
 
     // Setters
     Q_INVOKABLE void setThermalVideoUrl(const QString &url);
@@ -104,6 +108,7 @@ public:
     Q_INVOKABLE void setEthernetLogHttpPort(int port);
     Q_INVOKABLE void setEthernetLogProtocol(const QString &protocol);
     Q_INVOKABLE void setEthernetLogAutoOffload(bool autoOffload);
+    Q_INVOKABLE void setOfflineOnlyMode(bool enabled);
 
     // Validation Helpers
     Q_INVOKABLE bool isValidIPv4(const QString &ip) const;
@@ -140,6 +145,7 @@ signals:
     void ethernetLogHttpPortChanged(int port);
     void ethernetLogProtocolChanged(const QString &protocol);
     void ethernetLogAutoOffloadChanged(bool autoOffload);
+    void offlineOnlyModeChanged(bool enabled);
 
 private:
     void _syncWithQGCSettings();
@@ -173,4 +179,5 @@ private:
     int     _ethernetLogHttpPort    = 8080;
     QString _ethernetLogProtocol    = QStringLiteral("MAVLink FTP (UDP)");
     bool    _ethernetLogAutoOffload = true;
+    bool    _offlineOnlyMode = true;
 };

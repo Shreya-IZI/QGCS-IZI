@@ -14,10 +14,11 @@ set(CPACK_BINARY_DEB ON)
 # ----------------------------------------------------------------------------
 # Package Metadata
 # ----------------------------------------------------------------------------
+string(TOLOWER "${CMAKE_PROJECT_NAME}" _qgc_deb_package_name)
 set(CPACK_DEB_COMPONENT_INSTALL ON)
-set(CPACK_PACKAGING_INSTALL_PREFIX "/opt/QGroundControl")
+set(CPACK_PACKAGING_INSTALL_PREFIX "/opt/${CMAKE_PROJECT_NAME}")
 list(APPEND CPACK_PRE_BUILD_SCRIPTS "${CMAKE_SOURCE_DIR}/cmake/install/FinalizeNativePackage.cmake")
-set(CPACK_DEBIAN_PACKAGE_NAME "qgroundcontrol")
+set(CPACK_DEBIAN_PACKAGE_NAME "${_qgc_deb_package_name}")
 set(CPACK_DEBIAN_FILE_NAME "DEB-DEFAULT")
 # set(CPACK_DEBIAN_PACKAGE_EPOCH
 set(CPACK_DEBIAN_PACKAGE_VERSION "${CPACK_PACKAGE_VERSION}")
@@ -44,7 +45,7 @@ set(CPACK_DEBIAN_PACKAGE_HOMEPAGE "${PROJECT_HOMEPAGE_URL}")
 # Advanced DEB Options
 # ----------------------------------------------------------------------------
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
-set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS_PRIVATE_DIRS "/opt/QGroundControl/lib")
+set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS_PRIVATE_DIRS "/opt/${CMAKE_PROJECT_NAME}/lib")
 # set(CPACK_DEBIAN_PACKAGE_DEBUG
 # set(CPACK_DEBIAN_PACKAGE_PREDEPENDS
 # set(CPACK_DEBIAN_PACKAGE_ENHANCES

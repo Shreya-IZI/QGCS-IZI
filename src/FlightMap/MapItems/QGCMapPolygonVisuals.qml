@@ -220,8 +220,17 @@ Item {
 
     QGCMenu {
         id: menu
+        padding: 6
 
         property int _editingVertexIndex: -1
+
+        background: Rectangle {
+            implicitWidth: 164
+            color: "#0F172A"
+            border.color: "#334155"
+            border.width: 1
+            radius: 8
+        }
 
         function popupVertex(curIndex) {
             menu._editingVertexIndex = curIndex
@@ -236,7 +245,20 @@ Item {
         QGCMenuItem {
             id:             removeVertexItem
             visible:        !_circleMode
-            text:           qsTr("Remove vertex")
+            text:           qsTr("Delete")
+            contentItem: Text {
+                text: removeVertexItem.text
+                color: removeVertexItem.highlighted ? "#FFFFFF" : "#F87171"
+                font.bold: true
+                font.pointSize: 9.5
+                verticalAlignment: Text.AlignVCenter
+                leftPadding: 8
+            }
+            background: Rectangle {
+                implicitHeight: 30
+                radius: 5
+                color: removeVertexItem.highlighted ? "#991B1B" : "transparent"
+            }
             onTriggered: {
                 if (menu._editingVertexIndex >= 0) {
                     mapPolygon.removeVertex(menu._editingVertexIndex)
@@ -246,23 +268,69 @@ Item {
 
         QGCMenuSeparator {
             visible:        removeVertexItem.visible
+            contentItem: Rectangle {
+                implicitHeight: 1
+                color: "#1E293B"
+            }
         }
 
         QGCMenuItem {
-            text:           qsTr("Set radius..." )
+            id:             setRadiusItem
+            text:           qsTr("Set radius...")
             visible:        _circleMode
+            contentItem: Text {
+                text: setRadiusItem.text
+                color: "#E2E8F0"
+                font.bold: true
+                font.pointSize: 9.5
+                verticalAlignment: Text.AlignVCenter
+                leftPadding: 8
+            }
+            background: Rectangle {
+                implicitHeight: 30
+                radius: 5
+                color: setRadiusItem.highlighted ? "#1E3A8A" : "transparent"
+            }
             onTriggered:    editCircleRadiusDialogFactory.open()
         }
 
         QGCMenuItem {
-            text:           qsTr("Edit position..." )
+            id:             editCenterItem
+            text:           qsTr("Edit")
             visible:        _circleMode
+            contentItem: Text {
+                text: editCenterItem.text
+                color: editCenterItem.highlighted ? "#FFFFFF" : "#38BDF8"
+                font.bold: true
+                font.pointSize: 9.5
+                verticalAlignment: Text.AlignVCenter
+                leftPadding: 8
+            }
+            background: Rectangle {
+                implicitHeight: 30
+                radius: 5
+                color: editCenterItem.highlighted ? "#1E40AF" : "transparent"
+            }
             onTriggered:    editCenterPositionDialogFactory.open()
         }
 
         QGCMenuItem {
-            text:           qsTr("Edit position..." )
+            id:             editVertexItem
+            text:           qsTr("Edit")
             visible:        !_circleMode && menu._editingVertexIndex >= 0
+            contentItem: Text {
+                text: editVertexItem.text
+                color: editVertexItem.highlighted ? "#FFFFFF" : "#38BDF8"
+                font.bold: true
+                font.pointSize: 9.5
+                verticalAlignment: Text.AlignVCenter
+                leftPadding: 8
+            }
+            background: Rectangle {
+                implicitHeight: 30
+                radius: 5
+                color: editVertexItem.highlighted ? "#1E40AF" : "transparent"
+            }
             onTriggered:    editVertexPositionDialogFactory.open()
         }
     }

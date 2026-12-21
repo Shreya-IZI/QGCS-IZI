@@ -537,7 +537,7 @@ Rectangle {
                                         { id: 6, title: qsTr("Vehicle Parameters"), desc: qsTr("Cube Orange MAVLink parameter database & tuning"), icon: "params" },
                                         { id: 7, title: qsTr("Vehicle Setup"), desc: qsTr("Sensors, Radio, Flight Modes & Calibration"), icon: "setup" },
                                         { id: 3, title: qsTr("Fleet & Swarm"), desc: qsTr("Multi-UAS tracking & asset management"), icon: "fleet" },
-                                        { id: 4, title: qsTr("Flight Logs"), desc: qsTr("Dataflash logs, telemetry replay & analysis"), icon: "logs" },
+                                        { id: 4, title: qsTr("Analyze & Logs"), desc: qsTr("Flight summary, track replay, log viewer, vibration & MAVLink"), icon: "logs" },
                                         { id: 5, title: qsTr("System Settings"), desc: qsTr("Comm links, units & application config"), icon: "settings" }
                                     ]
 
@@ -1116,7 +1116,7 @@ Rectangle {
                 }
             }
 
-            // UTC clock
+            // Synchronized UTC clock (uses Drone GPS UTC when available, matching CameraView OSD)
             RowLayout {
                 spacing: 5
                 Layout.leftMargin: 6
@@ -1131,17 +1131,23 @@ Rectangle {
                     font.family: CompanyTheme.fontMono
 
                     Timer {
-                        interval: 1000
+                        interval: 250
                         running: true
                         repeat: true
                         triggeredOnStart: true
-                        onTriggered: clockText.text = Qt.formatDateTime(new Date(), "hh:mm:ss")
+                        onTriggered: {
+                            var d = new Date(CompanyTelemetry.getCurrentDroneTimeMs())
+                            var hh = String(d.getUTCHours()).padStart(2, "0")
+                            var mm = String(d.getUTCMinutes()).padStart(2, "0")
+                            var ss = String(d.getUTCSeconds()).padStart(2, "0")
+                            clockText.text = hh + ":" + mm + ":" + ss
+                        }
                     }
                 }
 
                 Text {
-                    text: "UTC"
-                    color: CompanyTheme.textMuted
+                    text: CompanyTelemetry.hasDroneGpsTime ? "GPS UTC" : "UTC"
+                    color: CompanyTelemetry.hasDroneGpsTime ? CompanyTheme.success : CompanyTheme.textMuted
                     font.pointSize: CompanyTheme.fontTiny
                     font.bold: true
                 }

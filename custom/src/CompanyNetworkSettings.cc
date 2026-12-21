@@ -7,6 +7,7 @@
 
 #include "MavlinkSettings.h"
 #include "QGCLoggingCategory.h"
+#include "QGCNetworkHelper.h"
 #include "SettingsManager.h"
 
 QGC_LOGGING_CATEGORY(CompanyNetworkSettingsLog, "Company.NetworkSettings")
@@ -306,6 +307,14 @@ void CompanyNetworkSettings::loadSettings()
     _ethernetLogAutoOffload = settings.contains(QStringLiteral("autoOffload")) ? settings.value(QStringLiteral("autoOffload")).toBool() : true;
     settings.endGroup();
 
+    // Air-Gapped / Strict Offline-Only Mode (default ON for no-internet GCS operation)
+    settings.beginGroup(QStringLiteral("Company_OfflineMode"));
+    _offlineOnlyMode = settings.contains(QStringLiteral("offlineOnlyMode"))
+        ? settings.value(QStringLiteral("offlineOnlyMode")).toBool()
+        : true;
+    settings.endGroup();
+    QGCNetworkHelper::setOfflineOnlyMode(_offlineOnlyMode);
+
     emit thermalVideoUrlChanged(_thermalVideoUrl);
     emit thermalVideoPortChanged(_thermalVideoPort);
     emit thermalVideoTypeChanged(_thermalVideoType);
@@ -331,6 +340,7 @@ void CompanyNetworkSettings::loadSettings()
     emit ethernetLogHttpPortChanged(_ethernetLogHttpPort);
     emit ethernetLogProtocolChanged(_ethernetLogProtocol);
     emit ethernetLogAutoOffloadChanged(_ethernetLogAutoOffload);
+    emit offlineOnlyModeChanged(_offlineOnlyMode);
 
     qCDebug(CompanyNetworkSettingsLog) << "Loaded CompanyNetworkSettings from QSettings";
 }
@@ -379,7 +389,23 @@ void CompanyNetworkSettings::saveSettings()
     settings.setValue(QStringLiteral("autoOffload"), _ethernetLogAutoOffload);
     settings.endGroup();
 
+    // Air-Gapped / Strict Offline-Only Mode
+    settings.beginGroup(QStringLiteral("Company_OfflineMode"));
+    settings.setValue(QStringLiteral("offlineOnlyMode"), _offlineOnlyMode);
+    settings.endGroup();
+
     settings.sync();
     qCDebug(CompanyNetworkSettingsLog) << "Saved CompanyNetworkSettings to QSettings";
+}
+
+void CompanyNetworkSettings::setOfflineOnlyMode(bool enabled)
+{
+    if (_offlineOnlyMode != enabled) {
+        _offlineOnlyMode = enabled;
+        QGCNetworkHelper::setOfflineOnlyMode(_offlineOnlyMode);
+        emit offlineOnlyModeChanged(_offlineOnlyMode);
+        saveSettings();
+        qCInfo(CompanyNetworkSettingsLog) << "Air-gapped offline-only mode set to:" << _offlineOnlyMode;
+    }
 }
 

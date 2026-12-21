@@ -480,7 +480,9 @@ void FirmwarePlugin::_updateFlightModeList(FlightModeList &flightModeList)
     _modeEnumToString.clear();
 
     for (FirmwareFlightMode &flightMode : flightModeList) {
-        _modeEnumToString[flightMode.custom_mode] = flightMode.mode_name;
+        if (!_modeEnumToString.contains(flightMode.custom_mode)) {
+            _modeEnumToString[flightMode.custom_mode] = flightMode.mode_name;
+        }
         _addNewFlightMode(flightMode);
     }
 

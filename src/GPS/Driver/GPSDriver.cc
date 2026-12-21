@@ -54,7 +54,7 @@ bool GPSDriver::configure()
             .output_rate = 0,
             .heading_offset = 0.0f,
             .uart2_baudrate = 57600,
-            .ppk_output = false,
+            .ppk_output = _config.enablePpkOutput,
             .jam_det_sensitivity_hi = false,
             .mode = GPSDriverUBX::UBXMode::Normal,
         };

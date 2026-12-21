@@ -68,6 +68,7 @@ public:
 
 signals:
     void bandwidthChanged();
+    void rawRtcmReceived(const QByteArray& data);
 
 private:
     static void _sendMessageOnAllLinks(const mavlink_gps_rtcm_data_t& data);

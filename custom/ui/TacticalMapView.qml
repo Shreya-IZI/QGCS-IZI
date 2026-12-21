@@ -26,6 +26,22 @@ Item {
     readonly property real _heading:         CompanyTelemetry.heading
     readonly property bool _isArmed:         CompanyTelemetry.armed
     readonly property string _flightMode:    CompanyTelemetry.flightMode
+    property bool showMissionReferenceGrid:  false
+
+    function clearMissionOverlay() {
+        showMissionReferenceGrid = false
+        trajectoryPolyline.path = []
+    }
+
+    function enableMissionOverlay() {
+        showMissionReferenceGrid = true
+    }
+
+    PlanMasterController {
+        id: flyPlanController
+        flyView: true
+        Component.onCompleted: start()
+    }
 
     // ------------------------------------------------------------------------
     // Dynamic Return-to-Home Battery Range Calculations
@@ -73,6 +89,19 @@ Item {
         allowGCSLocationCenter: true
         allowVehicleLocationCenter: root.followVehicle
 
+        FacilityAirspaceLayer {
+            mapObject: flightMap
+        }
+
+        OpenSkyAircraftLayer {
+        }
+
+        onCenterChanged: {
+            if (flightMap.center && flightMap.center.isValid) {
+                OpenSkyData.setMapCenter(flightMap.center.latitude, flightMap.center.longitude)
+            }
+        }
+
         // Suspend follow mode when operator manually pans the map
         onMapPanStart: {
             root.followVehicle = false
@@ -87,6 +116,28 @@ Item {
                 if (root.followVehicle && root._hasValidCoord) {
                     flightMap.center = root._activeVehicle.coordinate
                 }
+            }
+        }
+
+        // --------------------------------------------------------------------
+        // Uploaded Mission Reference Grid / Path (White, Read-Only Reference)
+        // --------------------------------------------------------------------
+        MapItemView {
+            id: missionReferenceGridView
+            model: (root.showMissionReferenceGrid && flyPlanController && flyPlanController.missionController)
+                ? flyPlanController.missionController.simpleFlightPathSegments
+                : null
+            delegate: MapPolyline {
+                id: refSegment
+                required property var object
+                line.width: 2.0
+                line.color: "#FFFFFF"
+                opacity: 0.85
+                z: QGroundControl.zOrderWaypointLines
+                path: (refSegment.object && refSegment.object.coordinate1 && refSegment.object.coordinate1.isValid
+                       && refSegment.object.coordinate2 && refSegment.object.coordinate2.isValid)
+                    ? [refSegment.object.coordinate1, refSegment.object.coordinate2]
+                    : []
             }
         }
 
@@ -196,8 +247,11 @@ Item {
         readonly property real _camGroundDistM: Math.min(1500.0, _camAltM / Math.tan(_camPitchRad))
         readonly property real _camHalfWidthM: Math.max(5.0, _camGroundDistM * Math.tan((_camHfovDeg * 0.5) * Math.PI / 180.0))
         readonly property var _mtiCoord: {
+            if (CompanyTelemetry.targetGeoValid) return CompanyTelemetry.targetGeoCoord
             if (!root._hasVehicle || !root._hasValidCoord) return QtPositioning.coordinate()
-            var rangeM = CompanyTelemetry.hasLrfDistance ? CompanyTelemetry.lrfDistance : flightMap._camGroundDistM
+            var rangeM = CompanyTelemetry.hasLrfDistance
+                ? (CompanyTelemetry.lrfDistance * Math.cos(flightMap._camPitchRad))
+                : flightMap._camGroundDistM
             return root._vehicleCoord.atDistanceAndAzimuth(Math.min(2000.0, Math.max(5.0, rangeM)), flightMap._camYawDeg)
         }
 
@@ -219,6 +273,103 @@ Item {
                 var backRight  = c.atDistanceAndAzimuth(hd, (yaw + 180) % 360).atDistanceAndAzimuth(hw * 0.75, (yaw + 90) % 360)
                 var backLeft   = c.atDistanceAndAzimuth(hd, (yaw + 180) % 360).atDistanceAndAzimuth(hw * 0.75, (yaw - 90 + 360) % 360)
                 return [root._vehicleCoord, backLeft, frontLeft, frontRight, backRight]
+            }
+        }
+
+        // Auto-detected Sea Splash Geo-Location Pins
+        MapItemView {
+            model: (typeof SeaSplashDetector !== "undefined" && SeaSplashDetector) ? SeaSplashDetector.splashEvents : []
+            delegate: MapQuickItem {
+                id: splashMapPin
+                required property var modelData
+                coordinate: QtPositioning.coordinate(modelData.latitude || 0, modelData.longitude || 0)
+                visible: Boolean(modelData.hasGeo)
+                z: QGroundControl.zOrderMapItems + 3
+                anchorPoint.x: splashPinCol.width / 2
+                anchorPoint.y: splashPinCol.height
+
+                sourceItem: Column {
+                    id: splashPinCol
+                    spacing: 2
+
+                    Rectangle {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        height: 22
+                        width: splashPinTxt.implicitWidth + 12
+                        radius: 4
+                        color: Qt.rgba(0.05, 0.45, 0.58, 0.94)
+                        border.color: "#38BDF8"
+                        border.width: 1
+
+                        Text {
+                            id: splashPinTxt
+                            anchors.centerIn: parent
+                            text: qsTr("SPLASH #%1 • %2, %3")
+                                .arg(splashMapPin.modelData.id || 1)
+                                .arg(Number(splashMapPin.modelData.latitude || 0).toFixed(5))
+                                .arg(Number(splashMapPin.modelData.longitude || 0).toFixed(5))
+                            color: "#FFFFFF"
+                            font.pointSize: 7
+                            font.bold: true
+                            font.family: CompanyTheme.fontMono
+                        }
+                    }
+
+                    Rectangle {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: 14
+                        height: 14
+                        radius: 7
+                        color: "#0EA5E9"
+                        border.color: "#FFFFFF"
+                        border.width: 2
+                    }
+                }
+            }
+        }
+
+        // Pinned VIO Target Geo-Location Marker
+        MapQuickItem {
+            id: pinnedTargetMarker
+            coordinate: CompanyTelemetry.pinnedTargetCoord
+            visible: CompanyTelemetry.pinnedTargetCoord && CompanyTelemetry.pinnedTargetCoord.isValid
+            z: QGroundControl.zOrderMapItems + 2
+            anchorPoint.x: pinnedTargetBadge.width / 2
+            anchorPoint.y: pinnedTargetBadge.height
+
+            sourceItem: Column {
+                id: pinnedTargetBadge
+                spacing: 2
+
+                Rectangle {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    height: 22
+                    width: pinLabelTxt.implicitWidth + 14
+                    radius: 4
+                    color: Qt.rgba(0.75, 0.12, 0.12, 0.92)
+                    border.color: "#FCA5A5"
+                    border.width: 1
+
+                    Text {
+                        id: pinLabelTxt
+                        anchors.centerIn: parent
+                        text: qsTr("TGT PIN: %1").arg(CompanyTelemetry.pinnedTargetLabel)
+                        color: "#FFFFFF"
+                        font.pointSize: 7
+                        font.bold: true
+                        font.family: CompanyTheme.fontMono
+                    }
+                }
+
+                Rectangle {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: 12
+                    height: 12
+                    radius: 6
+                    color: "#EF4444"
+                    border.color: "#FFFFFF"
+                    border.width: 2
+                }
             }
         }
 
@@ -322,8 +473,9 @@ Item {
     // ------------------------------------------------------------------------
     Rectangle {
         id: telemetryCard
+        property bool collapsed: false
         anchors.top: parent.top
-        anchors.topMargin: 48
+        anchors.topMargin: 60
         anchors.left: parent.left
         anchors.leftMargin: CompanyTheme.spacingMd
         z: 10
@@ -331,18 +483,61 @@ Item {
         color: CompanyTheme.bgOverlayDark
         border.color: CompanyTheme.borderCard
         border.width: 1
-        implicitWidth: telemetryLayout.implicitWidth + CompanyTheme.spacingMd * 2
-        implicitHeight: telemetryLayout.implicitHeight + CompanyTheme.spacingSm * 2
+        implicitWidth: (collapsed ? telemetryCollapsedRow.implicitWidth : telemetryLayout.implicitWidth) + CompanyTheme.spacingMd * 2
+        implicitHeight: (collapsed ? telemetryCollapsedRow.implicitHeight : telemetryLayout.implicitHeight) + CompanyTheme.spacingSm * 2
+        clip: true
 
         WheelBlocker { }
+
+        // Minimized Pill
+        RowLayout {
+            id: telemetryCollapsedRow
+            anchors.centerIn: parent
+            visible: telemetryCard.collapsed
+            spacing: 6
+
+            Rectangle {
+                Layout.preferredWidth: 6
+                Layout.preferredHeight: 6
+                radius: 3
+                color: root._hasVehicle ? (root._isArmed ? CompanyTheme.danger : CompanyTheme.success) : CompanyTheme.warning
+            }
+            Text {
+                text: root._hasVehicle ? qsTr("UAS #%1").arg(root._activeVehicle.id) : qsTr("UAS #1")
+                color: CompanyTheme.textPrimary
+                font.pointSize: CompanyTheme.fontSmall
+                font.bold: true
+            }
+            Text {
+                text: root._isArmed ? qsTr("ARMED") : qsTr("DISARMED")
+                color: root._isArmed ? CompanyTheme.danger : CompanyTheme.warning
+                font.pointSize: CompanyTheme.fontTiny
+                font.bold: true
+            }
+            Text {
+                text: "+"
+                color: CompanyTheme.textSecondary
+                font.pointSize: 10
+                font.bold: true
+            }
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            visible: telemetryCard.collapsed
+            cursorShape: Qt.PointingHandCursor
+            onClicked: telemetryCard.collapsed = false
+        }
 
         ColumnLayout {
             id: telemetryLayout
             anchors.centerIn: parent
+            visible: !telemetryCard.collapsed
             spacing: 4
 
-            // Row 1: UAS #1 | DISARMED | CUSTOM: 0x0
+            // Row 1: UAS #1 | DISARMED | MODE | Minimize
             RowLayout {
+                Layout.fillWidth: true
                 spacing: 6
 
                 Rectangle {
@@ -387,6 +582,29 @@ Item {
                     font.pointSize: CompanyTheme.fontTiny
                     font.bold: true
                 }
+
+                Item { Layout.fillWidth: true }
+
+                Rectangle {
+                    width: 18
+                    height: 18
+                    radius: 3
+                    color: telMinMouse.containsMouse ? CompanyTheme.bgCardHover : "transparent"
+                    Text {
+                        anchors.centerIn: parent
+                        text: "—"
+                        color: CompanyTheme.textSecondary
+                        font.pointSize: 8
+                        font.bold: true
+                    }
+                    MouseArea {
+                        id: telMinMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: telemetryCard.collapsed = true
+                    }
+                }
             }
 
             // Row 2: ALT 0.0m | GS 0.0m/s | HDG 0°
@@ -430,17 +648,49 @@ Item {
                 }
             }
 
-            // Row 3: RTK / GNSS Fix & Safe RTH Battery Range
+            // Row 3: GNSS Fix, Satellites, Battery & Home Distance / RTH Range
             RowLayout {
                 spacing: 8
                 visible: root._hasVehicle
 
                 Text {
-                    text: CompanyTelemetry.gpsFixType + " (" + CompanyTelemetry.gpsSatellites + "s)"
+                    text: CompanyTelemetry.gpsFixType + " • " + CompanyTelemetry.gpsSatellites + " Sats"
                     color: CompanyTelemetry.isRtkFixed ? CompanyTheme.info : (CompanyTelemetry.gpsLock >= 3 ? CompanyTheme.textSecondary : CompanyTheme.warning)
                     font.pointSize: CompanyTheme.fontTiny
                     font.family: CompanyTheme.fontMono
                     font.bold: true
+                }
+
+                Text {
+                    visible: CompanyTelemetry.hasBattery
+                    text: "•"
+                    color: CompanyTheme.textMuted
+                    font.pointSize: CompanyTheme.fontTiny
+                }
+
+                Text {
+                    visible: CompanyTelemetry.hasBattery
+                    text: "BAT " + CompanyTelemetry.batteryPercentStr + " (" + CompanyTelemetry.batteryVoltageStr + ")"
+                    color: (CompanyTelemetry.batteryPercent <= 20) ? CompanyTheme.danger : (CompanyTelemetry.batteryPercent <= 35 ? CompanyTheme.warning : CompanyTheme.success)
+                    font.pointSize: CompanyTheme.fontTiny
+                    font.family: CompanyTheme.fontMono
+                    font.bold: true
+                }
+
+                Text {
+                    visible: root._hasHomeCoord && root._hasValidCoord
+                    text: "•"
+                    color: CompanyTheme.textMuted
+                    font.pointSize: CompanyTheme.fontTiny
+                }
+
+                Text {
+                    visible: root._hasHomeCoord && root._hasValidCoord
+                    readonly property real homeDistM: (root._hasHomeCoord && root._hasValidCoord) ? root._vehicleCoord.distanceTo(root._homeCoord) : 0
+                    text: "HOME " + (homeDistM >= 1000 ? (homeDistM / 1000.0).toFixed(2) + "km" : Math.round(homeDistM) + "m")
+                    color: CompanyTheme.textSecondary
+                    font.pointSize: CompanyTheme.fontTiny
+                    font.family: CompanyTheme.fontMono
                 }
 
                 Text {
@@ -457,6 +707,84 @@ Item {
                     font.pointSize: CompanyTheme.fontTiny
                     font.family: CompanyTheme.fontMono
                     font.bold: true
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Active Splash / Target Pin Quick Controls (Jump to Pin / Clear Pins)
+    // ------------------------------------------------------------------------
+    Rectangle {
+        id: mapPinsActionBar
+        readonly property bool _hasSplash: typeof SeaSplashDetector !== "undefined" && SeaSplashDetector && SeaSplashDetector.splashEvents.length > 0 && SeaSplashDetector.latestSplash && SeaSplashDetector.latestSplash.hasGeo
+        readonly property bool _hasTgtPin: CompanyTelemetry.pinnedTargetCoord && CompanyTelemetry.pinnedTargetCoord.isValid
+        visible: _hasSplash || _hasTgtPin
+        anchors.top: rthBreachWarning.visible ? rthBreachWarning.bottom : telemetryCard.bottom
+        anchors.left: parent.left
+        anchors.leftMargin: CompanyTheme.spacingMd
+        anchors.topMargin: 6
+        z: 11
+        height: 28
+        width: pinBarRow.implicitWidth + 16
+        radius: CompanyTheme.radiusSm
+        color: CompanyTheme.bgOverlayDark
+        border.color: _hasSplash ? "#38BDF8" : "#FCA5A5"
+        border.width: 1
+
+        RowLayout {
+            id: pinBarRow
+            anchors.centerIn: parent
+            spacing: 8
+
+            Text {
+                text: mapPinsActionBar._hasSplash
+                    ? qsTr("SPLASH PIN (%1)").arg(SeaSplashDetector.splashEvents.length)
+                    : qsTr("TARGET PIN ACTIVE")
+                color: mapPinsActionBar._hasSplash ? "#38BDF8" : "#FCA5A5"
+                font.pointSize: CompanyTheme.fontTiny
+                font.bold: true
+                font.family: CompanyTheme.fontMono
+            }
+
+            Rectangle {
+                height: 20
+                implicitWidth: jumpPinTxt.implicitWidth + 12
+                radius: 4
+                color: CompanyTheme.primary
+                Text { id: jumpPinTxt; anchors.centerIn: parent; text: qsTr("Jump to Pin"); color: "#FFFFFF"; font.pointSize: 7; font.bold: true }
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        if (mapPinsActionBar._hasSplash) {
+                            var s = SeaSplashDetector.latestSplash
+                            flightMap.center = QtPositioning.coordinate(s.latitude, s.longitude)
+                            flightMap.zoomLevel = Math.max(flightMap.zoomLevel, 17)
+                        } else if (mapPinsActionBar._hasTgtPin) {
+                            flightMap.center = CompanyTelemetry.pinnedTargetCoord
+                            flightMap.zoomLevel = Math.max(flightMap.zoomLevel, 17)
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 20
+                implicitWidth: clearPinsTxt.implicitWidth + 10
+                radius: 4
+                color: CompanyTheme.bgCard
+                border.color: CompanyTheme.borderCard
+                Text { id: clearPinsTxt; anchors.centerIn: parent; text: qsTr("Clear"); color: CompanyTheme.textSecondary; font.pointSize: 7; font.bold: true }
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        if (typeof SeaSplashDetector !== "undefined" && SeaSplashDetector) {
+                            SeaSplashDetector.clearSplashEvents()
+                        }
+                        CompanyTelemetry.clearPinnedTarget()
+                    }
                 }
             }
         }
@@ -512,7 +840,7 @@ Item {
         anchors.leftMargin: CompanyTheme.spacingMd
         anchors.topMargin: 6
         z: 10
-        visible: !root._hasVehicle || !root._hasValidCoord
+        visible: root._hasVehicle && !root._hasValidCoord
         radius: CompanyTheme.radiusSm
         color: CompanyTheme.bgOverlayDark
         border.color: CompanyTheme.borderCard
@@ -641,6 +969,14 @@ Item {
         }
     }
 
+    AirspaceZonesControl {
+        anchors.top: mapTypePill.bottom
+        anchors.topMargin: CompanyTheme.spacingSm
+        anchors.right: parent.right
+        anchors.rightMargin: CompanyTheme.spacingMd
+        z: 12
+    }
+
     // ------------------------------------------------------------------------
     // Bottom-Right Tactical Navigation Tool Rail
     // ------------------------------------------------------------------------
@@ -657,6 +993,48 @@ Item {
         width: 38
         implicitHeight: toolRailColumn.implicitHeight + 12
 
+        property string hoveredTooltip: ""
+        property real hoveredTooltipY: 0
+
+        function animateZoom(targetZoom) {
+            smoothZoomAnim.stop()
+            smoothZoomAnim.to = Math.max(flightMap.minimumZoomLevel, Math.min(flightMap.maximumZoomLevel, targetZoom))
+            smoothZoomAnim.start()
+        }
+
+        NumberAnimation {
+            id: smoothZoomAnim
+            target: flightMap
+            property: "zoomLevel"
+            duration: 180
+            easing.type: Easing.OutCubic
+        }
+
+        Rectangle {
+            id: mapRailTooltip
+            visible: parent.hoveredTooltip.length > 0
+            anchors.right: parent.left
+            anchors.rightMargin: 8
+            y: parent.hoveredTooltipY
+            width: tooltipLabel.implicitWidth + 16
+            height: 24
+            radius: 6
+            color: CompanyTheme.bgOverlayDark
+            border.color: CompanyTheme.borderCard
+            border.width: 1
+            opacity: visible ? 1.0 : 0.0
+            Behavior on opacity { NumberAnimation { duration: 120 } }
+
+            Text {
+                id: tooltipLabel
+                anchors.centerIn: parent
+                text: parent.parent.hoveredTooltip
+                color: CompanyTheme.textPrimary
+                font.pointSize: 8
+                font.bold: true
+            }
+        }
+
         WheelBlocker { }
 
         ColumnLayout {
@@ -671,8 +1049,10 @@ Item {
                 Layout.preferredHeight: 28
                 radius: CompanyTheme.radiusSm
                 color: zoomInMouseArea.containsMouse ? CompanyTheme.bgCardHover : CompanyTheme.bgCardSecondary
-                border.color: CompanyTheme.borderCard
+                border.color: zoomInMouseArea.containsMouse ? CompanyTheme.primary : CompanyTheme.borderCard
                 border.width: 1
+                scale: zoomInMouseArea.pressed ? 0.88 : (zoomInMouseArea.containsMouse ? 1.06 : 1.0)
+                Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
 
                 Text {
                     anchors.centerIn: parent
@@ -687,8 +1067,12 @@ Item {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
+                    onContainsMouseChanged: {
+                        toolRail.hoveredTooltip = containsMouse ? qsTr("Zoom In") : ""
+                        toolRail.hoveredTooltipY = zoomInBtn.y + 8
+                    }
                     onClicked: {
-                        flightMap.zoomLevel = Math.min(flightMap.maximumZoomLevel, flightMap.zoomLevel + 1)
+                        toolRail.animateZoom(flightMap.zoomLevel + 1)
                     }
                 }
             }
@@ -700,8 +1084,10 @@ Item {
                 Layout.preferredHeight: 28
                 radius: CompanyTheme.radiusSm
                 color: zoomOutMouseArea.containsMouse ? CompanyTheme.bgCardHover : CompanyTheme.bgCardSecondary
-                border.color: CompanyTheme.borderCard
+                border.color: zoomOutMouseArea.containsMouse ? CompanyTheme.primary : CompanyTheme.borderCard
                 border.width: 1
+                scale: zoomOutMouseArea.pressed ? 0.88 : (zoomOutMouseArea.containsMouse ? 1.06 : 1.0)
+                Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
 
                 Text {
                     anchors.centerIn: parent
@@ -716,8 +1102,12 @@ Item {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
+                    onContainsMouseChanged: {
+                        toolRail.hoveredTooltip = containsMouse ? qsTr("Zoom Out") : ""
+                        toolRail.hoveredTooltipY = zoomOutBtn.y + 8
+                    }
                     onClicked: {
-                        flightMap.zoomLevel = Math.max(flightMap.minimumZoomLevel, flightMap.zoomLevel - 1)
+                        toolRail.animateZoom(flightMap.zoomLevel - 1)
                     }
                 }
             }
@@ -730,22 +1120,60 @@ Item {
                 color: CompanyTheme.borderCard
             }
 
-            // Button 3: Center on Vehicle
+            // Button 3: Center on Drone / Follow Vehicle
             Rectangle {
                 id: centerVehicleBtn
                 Layout.preferredWidth: 28
                 Layout.preferredHeight: 28
                 radius: CompanyTheme.radiusSm
-                color: centerVehicleMouseArea.containsMouse ? CompanyTheme.bgCardHover : CompanyTheme.bgCardSecondary
-                border.color: root._hasValidCoord ? CompanyTheme.borderCard : CompanyTheme.borderSubtle
+                color: (root.followVehicle && root._hasValidCoord)
+                    ? Qt.rgba(CompanyTheme.primary.r, CompanyTheme.primary.g, CompanyTheme.primary.b, 0.22)
+                    : (centerVehicleMouseArea.containsMouse ? CompanyTheme.bgCardHover : CompanyTheme.bgCardSecondary)
+                border.color: (root.followVehicle && root._hasValidCoord)
+                    ? CompanyTheme.primary
+                    : (root._hasValidCoord ? CompanyTheme.borderCard : CompanyTheme.borderSubtle)
                 border.width: 1
                 opacity: root._hasValidCoord ? 1.0 : 0.4
+                scale: centerVehicleMouseArea.pressed ? 0.88 : (centerVehicleMouseArea.containsMouse ? 1.06 : 1.0)
+                Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
+
+                // Follow-drone pulsing glow ring
+                Rectangle {
+                    id: dronePulseRing
+                    anchors.centerIn: parent
+                    width: parent.width
+                    height: parent.height
+                    radius: parent.radius
+                    color: "transparent"
+                    border.color: CompanyTheme.primary
+                    border.width: 1.5
+                    visible: root.followVehicle && root._hasValidCoord
+                    opacity: 0
+
+                    SequentialAnimation {
+                        running: dronePulseRing.visible
+                        loops: Animation.Infinite
+                        ParallelAnimation {
+                            NumberAnimation { target: dronePulseRing; property: "scale"; from: 1.0; to: 1.45; duration: 900; easing.type: Easing.OutCubic }
+                            NumberAnimation { target: dronePulseRing; property: "opacity"; from: 0.75; to: 0.0; duration: 900; easing.type: Easing.OutCubic }
+                        }
+                        PauseAnimation { duration: 400 }
+                    }
+                }
 
                 IconVector {
+                    id: droneIcon
                     anchors.centerIn: parent
-                    name: "flight"
-                    size: 14
-                    color: root._hasValidCoord ? CompanyTheme.textPrimary : CompanyTheme.textMuted
+                    name: "drone"
+                    size: 16
+                    color: (root.followVehicle && root._hasValidCoord) ? CompanyTheme.primary : (root._hasValidCoord ? CompanyTheme.textPrimary : CompanyTheme.textMuted)
+
+                    SequentialAnimation on anchors.verticalCenterOffset {
+                        running: root.followVehicle && root._hasValidCoord
+                        loops: Animation.Infinite
+                        NumberAnimation { from: 0; to: -1.5; duration: 700; easing.type: Easing.InOutSine }
+                        NumberAnimation { from: -1.5; to: 0; duration: 700; easing.type: Easing.InOutSine }
+                    }
                 }
 
                 MouseArea {
@@ -754,6 +1182,12 @@ Item {
                     enabled: root._hasValidCoord
                     hoverEnabled: true
                     cursorShape: root._hasValidCoord ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    onContainsMouseChanged: {
+                        toolRail.hoveredTooltip = containsMouse
+                            ? (root._hasValidCoord ? (root.followVehicle ? qsTr("Following Drone") : qsTr("Center on Drone")) : qsTr("No Drone Connected"))
+                            : ""
+                        toolRail.hoveredTooltipY = centerVehicleBtn.y + 8
+                    }
                     onClicked: {
                         if (root._hasValidCoord) {
                             flightMap.center = root._vehicleCoord
@@ -770,14 +1204,16 @@ Item {
                 Layout.preferredHeight: 28
                 radius: CompanyTheme.radiusSm
                 color: centerHomeMouseArea.containsMouse ? CompanyTheme.bgCardHover : CompanyTheme.bgCardSecondary
-                border.color: root._hasHomeCoord ? CompanyTheme.borderCard : CompanyTheme.borderSubtle
+                border.color: root._hasHomeCoord ? (centerHomeMouseArea.containsMouse ? CompanyTheme.warning : CompanyTheme.borderCard) : CompanyTheme.borderSubtle
                 border.width: 1
                 opacity: root._hasHomeCoord ? 1.0 : 0.4
+                scale: centerHomeMouseArea.pressed ? 0.88 : (centerHomeMouseArea.containsMouse ? 1.06 : 1.0)
+                Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
 
                 IconVector {
                     anchors.centerIn: parent
                     name: "rtl"
-                    size: 14
+                    size: 15
                     color: root._hasHomeCoord ? CompanyTheme.warning : CompanyTheme.textMuted
                 }
 
@@ -787,6 +1223,12 @@ Item {
                     enabled: root._hasHomeCoord
                     hoverEnabled: true
                     cursorShape: root._hasHomeCoord ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    onContainsMouseChanged: {
+                        toolRail.hoveredTooltip = containsMouse
+                            ? (root._hasHomeCoord ? qsTr("Home Point") : qsTr("No Home Point"))
+                            : ""
+                        toolRail.hoveredTooltipY = centerHomeBtn.y + 8
+                    }
                     onClicked: {
                         if (root._hasHomeCoord) {
                             flightMap.center = root._homeCoord
@@ -796,22 +1238,42 @@ Item {
                 }
             }
 
-            // Button 5: Center on GCS / Operator Location
+            // Button 5: Center on Operator / Man Location (GCS)
             Rectangle {
                 id: centerGcsBtn
                 Layout.preferredWidth: 28
                 Layout.preferredHeight: 28
                 radius: CompanyTheme.radiusSm
-                readonly property bool _hasGcs: flightMap.gcsPosition && flightMap.gcsPosition.isValid
+                readonly property bool _hasGcs: (flightMap.gcsPosition && flightMap.gcsPosition.isValid) || WeatherData.hasGcsCoordinate
                 color: centerGcsMouseArea.containsMouse ? CompanyTheme.bgCardHover : CompanyTheme.bgCardSecondary
-                border.color: _hasGcs ? CompanyTheme.borderCard : CompanyTheme.borderSubtle
+                border.color: _hasGcs ? (centerGcsMouseArea.containsMouse ? CompanyTheme.primary : CompanyTheme.borderCard) : CompanyTheme.borderSubtle
                 border.width: 1
                 opacity: _hasGcs ? 1.0 : 0.4
+                scale: centerGcsMouseArea.pressed ? 0.88 : (centerGcsMouseArea.containsMouse ? 1.06 : 1.0)
+                Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
+
+                Rectangle {
+                    id: gcsRippleRing
+                    anchors.centerIn: parent
+                    width: parent.width
+                    height: parent.height
+                    radius: parent.radius
+                    color: "transparent"
+                    border.color: CompanyTheme.primary
+                    border.width: 1.5
+                    opacity: 0
+
+                    ParallelAnimation {
+                        id: gcsRippleAnim
+                        NumberAnimation { target: gcsRippleRing; property: "scale"; from: 1.0; to: 1.6; duration: 450; easing.type: Easing.OutCubic }
+                        NumberAnimation { target: gcsRippleRing; property: "opacity"; from: 0.9; to: 0.0; duration: 450; easing.type: Easing.OutCubic }
+                    }
+                }
 
                 IconVector {
                     anchors.centerIn: parent
-                    name: "radio"
-                    size: 14
+                    name: "pilot"
+                    size: 15
                     color: centerGcsBtn._hasGcs ? CompanyTheme.primary : CompanyTheme.textMuted
                 }
 
@@ -821,10 +1283,19 @@ Item {
                     enabled: centerGcsBtn._hasGcs
                     hoverEnabled: true
                     cursorShape: centerGcsBtn._hasGcs ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    onContainsMouseChanged: {
+                        toolRail.hoveredTooltip = containsMouse ? qsTr("My Location") : ""
+                        toolRail.hoveredTooltipY = centerGcsBtn.y + 8
+                    }
                     onClicked: {
-                        if (centerGcsBtn._hasGcs) {
+                        gcsRippleAnim.restart()
+                        if (flightMap.gcsPosition && flightMap.gcsPosition.isValid) {
                             flightMap.center = flightMap.gcsPosition
-                            flightMap.zoomLevel = QGroundControl.flightMapInitialZoom
+                            toolRail.animateZoom(QGroundControl.flightMapInitialZoom)
+                            root.followVehicle = false
+                        } else if (WeatherData.hasGcsCoordinate) {
+                            flightMap.center = WeatherData.gcsCoordinate
+                            toolRail.animateZoom(QGroundControl.flightMapInitialZoom)
                             root.followVehicle = false
                         }
                     }
@@ -834,8 +1305,41 @@ Item {
     }
 
     // ------------------------------------------------------------------------
-    // Initialization: Center to Vehicle / GCS / Last Position
+    // Initialization: Center to Vehicle / GCS / Current Location
     // ------------------------------------------------------------------------
+    function centerToCurrentLocation() {
+        if (root._hasValidCoord) {
+            flightMap.center = root._vehicleCoord
+            flightMap.zoomLevel = QGroundControl.flightMapInitialZoom
+        } else if (flightMap.gcsPosition && flightMap.gcsPosition.isValid) {
+            flightMap.center = flightMap.gcsPosition
+            flightMap.zoomLevel = QGroundControl.flightMapInitialZoom
+        } else if (WeatherData.hasGcsCoordinate) {
+            flightMap.center = WeatherData.gcsCoordinate
+            flightMap.zoomLevel = QGroundControl.flightMapInitialZoom
+        } else {
+            WeatherData.ensureGcsCoordinate()
+            flightMap.center = QGroundControl.flightMapPosition
+            flightMap.zoomLevel = 10.0
+        }
+    }
+
+    Connections {
+        target: WeatherData
+        function onGcsCoordinateChanged() {
+            if (root.visible && !root._hasValidCoord && !(flightMap.gcsPosition && flightMap.gcsPosition.isValid) && WeatherData.hasGcsCoordinate) {
+                flightMap.center = WeatherData.gcsCoordinate
+                flightMap.zoomLevel = QGroundControl.flightMapInitialZoom
+            }
+        }
+    }
+
+    onVisibleChanged: {
+        if (visible && !root._hasValidCoord) {
+            centerToCurrentLocation()
+        }
+    }
+
     Component.onCompleted: {
         var providerFact = QGroundControl.settingsManager.flightMapSettings.mapProvider
         var typeFact = QGroundControl.settingsManager.flightMapSettings.mapType
@@ -845,15 +1349,6 @@ Item {
                 typeFact.rawValue = "Hybrid"
             }
         }
-        if (root._hasValidCoord) {
-            flightMap.center = root._vehicleCoord
-            flightMap.zoomLevel = QGroundControl.flightMapInitialZoom
-        } else if (flightMap.gcsPosition && flightMap.gcsPosition.isValid) {
-            flightMap.center = flightMap.gcsPosition
-            flightMap.zoomLevel = QGroundControl.flightMapInitialZoom
-        } else {
-            flightMap.center = QGroundControl.flightMapPosition
-            flightMap.zoomLevel = 10.0
-        }
+        centerToCurrentLocation()
     }
 }

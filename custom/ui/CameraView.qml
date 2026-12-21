@@ -15,6 +15,7 @@ Item {
     property string currentMode: "RGB_ONLY"
     property bool showGimbalPad: false
     property bool hasMapPip: false
+    property real mapPipClearance: 292
     property bool showHudOverlay: true
 
     focus: true
@@ -196,10 +197,9 @@ Item {
         interval: 100 // 10 Hz refresh to prevent GC pressure and event-loop lag
         running: root.visible
         repeat: true
+        triggeredOnStart: true
         onTriggered: {
-            var nowMs = CompanyTelemetry.hasDroneGpsTime ?
-                CompanyTelemetry.currentDroneTimeMs :
-                Date.now();
+            var nowMs = CompanyTelemetry.getCurrentDroneTimeMs();
             var d = new Date(nowMs);
             var y = d.getUTCFullYear();
             var mo = _padNumber(d.getUTCMonth() + 1, 2);
@@ -452,16 +452,21 @@ Item {
         anchors.fill: parent
 
         // --------------------------------------------------------------------
-        // Superimposed Video Tactical HUD Overlay (Attitude Horizon & Flight Data)
+        // Attitude / Compass HUD Overlay (Bottom-Right, out of center video, collapsible)
         // --------------------------------------------------------------------
         AttitudeHorizonHUD {
             id: videoHudOverlay
-            anchors.centerIn: parent
-            width: root._isNarrow ? 260 : 320
-            height: root._isNarrow ? 180 : 220
+            anchors.bottom: parent.bottom
+            anchors.right: parent.right
+            anchors.bottomMargin: 60
+            anchors.rightMargin: 78
+            width: collapsed ? 48 : (root._isNarrow ? 220 : 256)
+            height: collapsed ? 36 : (root._isNarrow ? 148 : 176)
             z: 22
             visible: root.showHudOverlay && (root.currentMode !== "STANDBY") && CompanyTelemetry.hasVehicle
-            opacity: 0.88
+            opacity: 0.92
+            Behavior on width { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+            Behavior on height { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
         }
 
         // --------------------------------------------------------------------
@@ -577,6 +582,50 @@ Item {
                           ? VideoOutput.PreserveAspectCrop
                           : VideoOutput.PreserveAspectFit
                 visible: true // Keep VideoOutput mounted in scene graph so QVideoSink receives frames
+                Component.onCompleted: {
+                    if (typeof SeaSplashDetector !== "undefined" && SeaSplashDetector) {
+                        SeaSplashDetector.videoSink = rgbVideoOutput.videoSink
+                    }
+                }
+            }
+
+            // Live Sea Splash Bounding Box & Crosshair Overlay
+            Rectangle {
+                visible: typeof SeaSplashDetector !== "undefined" && SeaSplashDetector && SeaSplashDetector.splashActive && SeaSplashDetector.activeBoxNorm.width > 0
+                x: (typeof SeaSplashDetector !== "undefined" && SeaSplashDetector) ? SeaSplashDetector.activeBoxNorm.x * rgbVideoOutput.width : 0
+                y: (typeof SeaSplashDetector !== "undefined" && SeaSplashDetector) ? SeaSplashDetector.activeBoxNorm.y * rgbVideoOutput.height : 0
+                width: (typeof SeaSplashDetector !== "undefined" && SeaSplashDetector) ? SeaSplashDetector.activeBoxNorm.width * rgbVideoOutput.width : 0
+                height: (typeof SeaSplashDetector !== "undefined" && SeaSplashDetector) ? SeaSplashDetector.activeBoxNorm.height * rgbVideoOutput.height : 0
+                color: Qt.rgba(0.94, 0.27, 0.27, 0.16)
+                border.color: "#EF4444"
+                border.width: 2.5
+                radius: 4
+                z: 12
+
+                Rectangle {
+                    anchors.bottom: parent.top
+                    anchors.bottomMargin: 4
+                    anchors.left: parent.left
+                    height: 20
+                    width: splashBoxLbl.implicitWidth + 12
+                    radius: 4
+                    color: Qt.rgba(0.75, 0.12, 0.12, 0.92)
+                    Text {
+                        id: splashBoxLbl
+                        anchors.centerIn: parent
+                        text: {
+                            if (typeof SeaSplashDetector === "undefined" || !SeaSplashDetector || !SeaSplashDetector.latestSplash) return "SPLASH"
+                            var s = SeaSplashDetector.latestSplash
+                            return s.hasGeo
+                                ? qsTr("SPLASH • %1, %2 (%3m)").arg(Number(s.latitude).toFixed(5)).arg(Number(s.longitude).toFixed(5)).arg(Math.round(s.distanceM || 0))
+                                : qsTr("SPLASH DETECTED")
+                        }
+                        color: "#FFFFFF"
+                        font.pointSize: 7.5
+                        font.bold: true
+                        font.family: "Monospace"
+                    }
+                }
             }
 
             // Optical Center Reticle (RGB)
@@ -1059,7 +1108,9 @@ Item {
             visible: CompanyTelemetry.hasVehicle
             anchors.top: parent.top
             anchors.left: parent.left
-            anchors.topMargin: (root._isNarrow ? 82 : 52) + (vioPaletteBar.visible ? 30 : 0)
+            anchors.topMargin: vioPaletteBar.visible
+                ? (vioPaletteBar.y + vioPaletteBar.height + 8)
+                : (root._isNarrow ? 82 : 60)
             anchors.leftMargin: CompanyTheme.spacingMd
             radius: CompanyTheme.radiusSm
             color: CompanyTheme.bgOverlayDark
@@ -1308,6 +1359,38 @@ Item {
                     }
                 }
 
+                // Row 3: Live Active Camera FOV (Horizontal / Vertical / Diagonal)
+                RowLayout {
+                    Layout.alignment: Qt.AlignRight
+                    spacing: 8
+
+                    readonly property bool _isIrMode: root.currentMode === "THERMAL_ONLY" || root.currentMode === "THERMAL_CAMERA"
+                    readonly property real _zoomDiv: Math.max(1.0, root.digitalZoom)
+                    readonly property real _hFov: (_isIrMode ? CompanyTelemetry.effectiveThermalHfov : CompanyTelemetry.effectiveRgbHfov) / _zoomDiv
+                    readonly property real _vFov: (_isIrMode ? CompanyTelemetry.effectiveThermalVfov : CompanyTelemetry.effectiveRgbVfov) / _zoomDiv
+                    readonly property real _dFov: {
+                        var th = Math.tan((_hFov * 0.5) * Math.PI / 180.0)
+                        var tv = Math.tan((_vFov * 0.5) * Math.PI / 180.0)
+                        return 2.0 * Math.atan(Math.sqrt(th * th + tv * tv)) * 180.0 / Math.PI
+                    }
+
+                    Text {
+                        text: parent._isIrMode
+                            ? qsTr("IR FOV  H:%1° • V:%2° • D:%3°")
+                                .arg(parent._hFov.toFixed(1))
+                                .arg(parent._vFov.toFixed(1))
+                                .arg(parent._dFov.toFixed(1))
+                            : qsTr("FOV  H:%1° • V:%2° • D:%3°")
+                                .arg(parent._hFov.toFixed(1))
+                                .arg(parent._vFov.toFixed(1))
+                                .arg(parent._dFov.toFixed(1))
+                        color: parent._isIrMode ? CompanyTheme.accent : CompanyTheme.djiCyan
+                        font.pointSize: CompanyTheme.fontTiny
+                        font.bold: true
+                        font.family: "Monospace"
+                    }
+                }
+
                 // Row 3: Recording Status Badge (Active when recording)
                 RowLayout {
                     Layout.alignment: Qt.AlignRight
@@ -1376,23 +1459,60 @@ Item {
         // --------------------------------------------------------------------
         Rectangle {
             id: osdBottomLeft
+            property bool collapsed: false
             visible: CompanyTelemetry.hasVehicle || root.showGimbalPad || (CompanyTelemetry._activeGimbal !== null)
             anchors.bottom: parent.bottom
             anchors.left: parent.left
-            anchors.bottomMargin: 62
-            anchors.leftMargin: root.hasMapPip ? (CompanyTheme.spacingMd + 230) : CompanyTheme.spacingMd
+            anchors.bottomMargin: 60
+            anchors.leftMargin: root.hasMapPip ? (CompanyTheme.spacingMd + root.mapPipClearance) : CompanyTheme.spacingMd
+            Behavior on anchors.leftMargin { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
             radius: CompanyTheme.radiusSm
             color: CompanyTheme.bgOverlayDark
             border.color: CompanyTheme.borderCard
             border.width: 1
-            implicitWidth: osdBottomLeftLayout.implicitWidth + 16
-            implicitHeight: osdBottomLeftLayout.implicitHeight + 12
+            implicitWidth: collapsed ? (gmbCollapsedRow.implicitWidth + 18) : (osdBottomLeftLayout.implicitWidth + 16)
+            implicitHeight: collapsed ? 34 : (osdBottomLeftLayout.implicitHeight + 12)
             width: implicitWidth
             height: implicitHeight
+            clip: true
+
+            // Minimized Pill for Gimbal & Payload
+            RowLayout {
+                id: gmbCollapsedRow
+                anchors.centerIn: parent
+                visible: osdBottomLeft.collapsed
+                spacing: 8
+                Text {
+                    text: qsTr("GIMBAL & PAYLOAD")
+                    color: CompanyTheme.textPrimary
+                    font.pointSize: CompanyTheme.fontTiny
+                    font.bold: true
+                }
+                Text {
+                    text: CompanyTelemetry.gimbalPitchStr + " • " + CompanyTelemetry.rgbHfovStr
+                    color: CompanyTheme.djiCyan
+                    font.pointSize: 7.5
+                    font.family: "Monospace"
+                }
+                Text {
+                    text: "+"
+                    color: CompanyTheme.textSecondary
+                    font.pointSize: 10
+                    font.bold: true
+                }
+            }
+
+            MouseArea {
+                anchors.fill: parent
+                visible: osdBottomLeft.collapsed
+                cursorShape: Qt.PointingHandCursor
+                onClicked: osdBottomLeft.collapsed = false
+            }
 
             ColumnLayout {
                 id: osdBottomLeftLayout
                 anchors.centerIn: parent
+                visible: !osdBottomLeft.collapsed
                 spacing: 5
 
                 // Row 1: Gimbal Movement Header, Status Pill & Presets
@@ -1437,18 +1557,18 @@ Item {
                     }
 
                     Text {
-                        text: qsTr("GIMBAL MOVEMENT")
-                        color: CompanyTheme.textSecondary
+                        text: qsTr("GIMBAL & PAYLOAD")
+                        color: CompanyTheme.textPrimary
                         font.pointSize: CompanyTheme.fontTiny
                         font.bold: true
                         font.letterSpacing: 0.5
                     }
 
-                    // Motion State Pill (STABILIZED, SLEWING, YAW LOCK, RETRACTED)
+                    // Motion State Pill (STABILIZED, SLEWING, YAW LOCK, OFFLINE)
                     Rectangle {
                         radius: CompanyTheme.radiusSm - 1
                         height: 18
-                        implicitWidth: gmbStateText.implicitWidth + 8
+                        implicitWidth: gmbStateText.implicitWidth + 10
                         color: {
                             var st = CompanyTelemetry.gimbalMotionState
                             if (st === "SLEWING") return CompanyTheme.warningDim
@@ -1476,15 +1596,17 @@ Item {
                                 if (st === "YAW LOCK") return CompanyTheme.primary
                                 return CompanyTheme.textMuted
                             }
-                            font.pointSize: 7.5
+                            font.pointSize: 7
                             font.bold: true
                         }
                     }
 
-                    // Gimbal Center Preset Action
+                    Item { Layout.fillWidth: true }
+
+                    // Gimbal Center Preset Action (0°)
                     Rectangle {
                         height: 18
-                        implicitWidth: gmbCenterText.implicitWidth + 8
+                        implicitWidth: gmbCenterText.implicitWidth + 10
                         radius: CompanyTheme.radiusSm - 1
                         color: gmbCenterMouse.containsMouse ? CompanyTheme.bgCardHover : CompanyTheme.bgCard
                         border.color: gmbCenterMouse.containsMouse ? CompanyTheme.borderActive : CompanyTheme.borderCard
@@ -1495,7 +1617,7 @@ Item {
                             anchors.centerIn: parent
                             text: qsTr("CENTER")
                             color: CompanyTheme.textPrimary
-                            font.pointSize: 7.5
+                            font.pointSize: 7
                             font.bold: true
                         }
 
@@ -1508,10 +1630,37 @@ Item {
                         }
                     }
 
+                    // Oblique (-45°) Sea Search Preset Action
+                    Rectangle {
+                        height: 18
+                        implicitWidth: gmbObliqueText.implicitWidth + 10
+                        radius: CompanyTheme.radiusSm - 1
+                        color: gmbObliqueMouse.containsMouse ? CompanyTheme.bgCardHover : CompanyTheme.bgCard
+                        border.color: gmbObliqueMouse.containsMouse ? CompanyTheme.borderActive : CompanyTheme.borderCard
+                        border.width: 1
+
+                        Text {
+                            id: gmbObliqueText
+                            anchors.centerIn: parent
+                            text: qsTr("-45°")
+                            color: CompanyTheme.djiCyan
+                            font.pointSize: 7
+                            font.bold: true
+                        }
+
+                        MouseArea {
+                            id: gmbObliqueMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: CompanyTelemetry.pointGimbalOblique()
+                        }
+                    }
+
                     // Nadir (-90°) Preset Action
                     Rectangle {
                         height: 18
-                        implicitWidth: gmbNadirText.implicitWidth + 8
+                        implicitWidth: gmbNadirText.implicitWidth + 10
                         radius: CompanyTheme.radiusSm - 1
                         color: gmbNadirMouse.containsMouse ? CompanyTheme.bgCardHover : CompanyTheme.bgCard
                         border.color: gmbNadirMouse.containsMouse ? CompanyTheme.borderActive : CompanyTheme.borderCard
@@ -1522,7 +1671,7 @@ Item {
                             anchors.centerIn: parent
                             text: qsTr("NADIR -90°")
                             color: CompanyTheme.textPrimary
-                            font.pointSize: 7.5
+                            font.pointSize: 7
                             font.bold: true
                         }
 
@@ -1534,105 +1683,178 @@ Item {
                             onClicked: CompanyTelemetry.pointGimbalNadir()
                         }
                     }
-                }
 
-                // Row 2: Comprehensive Angles (Pitch, Body Yaw, World Yaw, Roll)
-                RowLayout {
-                    spacing: 12
-                    Text {
-                        text: "PITCH: " + CompanyTelemetry.gimbalPitchStr + (!isNaN(CompanyTelemetry.gimbalPitch) && CompanyTelemetry.gimbalPitch <= -85 ? " (NADIR)" : (!isNaN(CompanyTelemetry.gimbalPitch) && Math.abs(CompanyTelemetry.gimbalPitch) <= 5 ? " (LEVEL)" : ""))
-                        color: CompanyTheme.textPrimary
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.bold: true
-                        font.family: "Monospace"
-                    }
-                    Text {
-                        text: "REL YAW: " + CompanyTelemetry.gimbalBodyYawStr
-                        color: CompanyTheme.primary
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.bold: true
-                        font.family: "Monospace"
-                    }
-                    Text {
-                        text: "WORLD YAW: " + CompanyTelemetry.gimbalYawStr
-                        color: CompanyTheme.textSecondary
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.family: "Monospace"
-                    }
-                    Text {
-                        text: "ROLL: " + CompanyTelemetry.gimbalRollStr
-                        color: CompanyTheme.textMuted
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.family: "Monospace"
+                    // Minimize Gimbal & Payload Card button
+                    Rectangle {
+                        height: 18
+                        width: 20
+                        radius: CompanyTheme.radiusSm - 1
+                        color: gmbMinMouse.containsMouse ? CompanyTheme.bgCardHover : CompanyTheme.bgCard
+                        border.color: CompanyTheme.borderCard
+                        border.width: 1
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: "—"
+                            color: CompanyTheme.textSecondary
+                            font.pointSize: 8
+                            font.bold: true
+                        }
+
+                        MouseArea {
+                            id: gmbMinMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: osdBottomLeft.collapsed = true
+                        }
                     }
                 }
 
-                // Row 3: Motion Rates (Degrees/sec)
-                RowLayout {
-                    spacing: 12
-                    visible: CompanyTelemetry.hasGimbal
-                    Text {
-                        text: "RATE PITCH: " + (CompanyTelemetry.gimbalPitchRate !== 0 ? CompanyTelemetry.gimbalPitchRate.toFixed(1) : "0.0") + "°/s"
-                        color: Math.abs(CompanyTelemetry.gimbalPitchRate) > 0.5 ? CompanyTheme.warning : CompanyTheme.textMuted
-                        font.pointSize: 7.5
-                        font.family: "Monospace"
+                Rectangle { Layout.fillWidth: true; height: 1; color: CompanyTheme.borderCard; opacity: 0.45 }
+
+                // Aligned 4-Column Telemetry Grid (Gimbal Angles, All FOVs, Optics, Swath & GSD)
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: 4
+                    columnSpacing: 14
+                    rowSpacing: 4
+
+                    // Row A: Gimbal Angles
+                    ColumnLayout {
+                        spacing: 0
+                        Text { text: qsTr("PITCH"); color: CompanyTheme.textMuted; font.pointSize: 6; font.bold: true }
+                        Text {
+                            text: CompanyTelemetry.gimbalPitchStr + (!isNaN(CompanyTelemetry.gimbalPitch) && CompanyTelemetry.gimbalPitch <= -85 ? " NADIR" : (!isNaN(CompanyTelemetry.gimbalPitch) && Math.abs(CompanyTelemetry.gimbalPitch) <= 5 ? " LVL" : ""))
+                            color: CompanyTheme.textPrimary
+                            font.pointSize: CompanyTheme.fontTiny
+                            font.bold: true
+                            font.family: "Monospace"
+                        }
                     }
-                    Text {
-                        text: "RATE YAW: " + (CompanyTelemetry.gimbalYawRate !== 0 ? CompanyTelemetry.gimbalYawRate.toFixed(1) : "0.0") + "°/s"
-                        color: Math.abs(CompanyTelemetry.gimbalYawRate) > 0.5 ? CompanyTheme.warning : CompanyTheme.textMuted
-                        font.pointSize: 7.5
-                        font.family: "Monospace"
+                    ColumnLayout {
+                        spacing: 0
+                        Text { text: qsTr("REL YAW"); color: CompanyTheme.textMuted; font.pointSize: 6; font.bold: true }
+                        Text {
+                            text: CompanyTelemetry.gimbalBodyYawStr
+                            color: CompanyTheme.primary
+                            font.pointSize: CompanyTheme.fontTiny
+                            font.bold: true
+                            font.family: "Monospace"
+                        }
+                    }
+                    ColumnLayout {
+                        spacing: 0
+                        Text { text: qsTr("WORLD YAW"); color: CompanyTheme.textMuted; font.pointSize: 6; font.bold: true }
+                        Text {
+                            text: CompanyTelemetry.gimbalYawStr
+                            color: CompanyTheme.textSecondary
+                            font.pointSize: CompanyTheme.fontTiny
+                            font.family: "Monospace"
+                        }
+                    }
+                    ColumnLayout {
+                        spacing: 0
+                        Text { text: qsTr("ROLL / RATE"); color: CompanyTheme.textMuted; font.pointSize: 6; font.bold: true }
+                        Text {
+                            text: CompanyTelemetry.gimbalRollStr + " • " + CompanyTelemetry.gimbalPitchRate.toFixed(0) + "°/s"
+                            color: Math.abs(CompanyTelemetry.gimbalPitchRate) > 0.5 ? CompanyTheme.warning : CompanyTheme.textSecondary
+                            font.pointSize: CompanyTheme.fontTiny
+                            font.family: "Monospace"
+                        }
+                    }
+
+                    // Row B: All Fields of View (HFOV, VFOV, DFOV, IR FOV)
+                    ColumnLayout {
+                        spacing: 0
+                        Text { text: qsTr("EO HFOV"); color: CompanyTheme.textMuted; font.pointSize: 6; font.bold: true }
+                        Text {
+                            text: CompanyTelemetry.rgbHfovStr + (CompanyTelemetry.hasRgbHfov ? "" : " est")
+                            color: CompanyTheme.djiCyan
+                            font.pointSize: CompanyTheme.fontTiny
+                            font.bold: true
+                            font.family: "Monospace"
+                        }
+                    }
+                    ColumnLayout {
+                        spacing: 0
+                        Text { text: qsTr("EO VFOV"); color: CompanyTheme.textMuted; font.pointSize: 6; font.bold: true }
+                        Text {
+                            text: CompanyTelemetry.rgbVfovStr
+                            color: CompanyTheme.djiCyan
+                            font.pointSize: CompanyTheme.fontTiny
+                            font.bold: true
+                            font.family: "Monospace"
+                        }
+                    }
+                    ColumnLayout {
+                        spacing: 0
+                        Text { text: qsTr("EO DFOV"); color: CompanyTheme.textMuted; font.pointSize: 6; font.bold: true }
+                        Text {
+                            text: CompanyTelemetry.rgbDfovStr
+                            color: CompanyTheme.djiCyan
+                            font.pointSize: CompanyTheme.fontTiny
+                            font.bold: true
+                            font.family: "Monospace"
+                        }
+                    }
+                    ColumnLayout {
+                        spacing: 0
+                        Text { text: qsTr("IR H×V FOV"); color: CompanyTheme.textMuted; font.pointSize: 6; font.bold: true }
+                        Text {
+                            text: CompanyTelemetry.thermalHfovStr + "×" + CompanyTelemetry.thermalVfovStr
+                            color: CompanyTheme.accent
+                            font.pointSize: CompanyTheme.fontTiny
+                            font.bold: true
+                            font.family: "Monospace"
+                        }
+                    }
+
+                    // Row C: Optics, Zoom, Ground Swath & Live GSD
+                    ColumnLayout {
+                        spacing: 0
+                        Text { text: qsTr("OPTICS / ZOOM"); color: CompanyTheme.textMuted; font.pointSize: 6; font.bold: true }
+                        Text {
+                            text: CompanyTelemetry.focalLengthStr + " • " + (CompanyTelemetry.zoomLevelStr !== "--" ? CompanyTelemetry.zoomLevelStr : (root.digitalZoom.toFixed(1) + "x"))
+                            color: CompanyTheme.textPrimary
+                            font.pointSize: 7.5
+                            font.family: "Monospace"
+                        }
+                    }
+                    ColumnLayout {
+                        spacing: 0
+                        Text { text: qsTr("SWATH (W×H)"); color: CompanyTheme.textMuted; font.pointSize: 6; font.bold: true }
+                        Text {
+                            text: CompanyTelemetry.liveSwathWidthM.toFixed(0) + "×" + CompanyTelemetry.liveSwathHeightM.toFixed(0) + " m"
+                            color: CompanyTheme.textPrimary
+                            font.pointSize: 7.5
+                            font.family: "Monospace"
+                        }
+                    }
+                    ColumnLayout {
+                        spacing: 0
+                        Text { text: qsTr("LIVE GSD"); color: CompanyTheme.textMuted; font.pointSize: 6; font.bold: true }
+                        Text {
+                            text: CompanyTelemetry.liveGsdCmPerPx.toFixed(2) + " cm/px"
+                            color: CompanyTheme.success
+                            font.pointSize: 7.5
+                            font.bold: true
+                            font.family: "Monospace"
+                        }
+                    }
+                    ColumnLayout {
+                        spacing: 0
+                        Text { text: qsTr("MAG / LRF"); color: CompanyTheme.textMuted; font.pointSize: 6; font.bold: true }
+                        Text {
+                            text: CompanyTelemetry.hasLrfDistance ? ("LRF " + CompanyTelemetry.lrfDistanceStr) : CompanyTelemetry.magStr
+                            color: CompanyTelemetry.hasLrfDistance ? CompanyTheme.success : (CompanyTelemetry.hasMag ? CompanyTheme.textPrimary : CompanyTheme.textMuted)
+                            font.pointSize: 7.5
+                            font.family: "Monospace"
+                        }
                     }
                 }
 
-                // Row 4: Mode-Aware Sensor HFOV
-                RowLayout {
-                    spacing: 10
-                    Text {
-                        visible: root.currentMode !== "THERMAL_ONLY" && root.currentMode !== "THERMAL_CAMERA"
-                        text: "RGB HFOV: " + CompanyTelemetry.rgbHfovStr
-                        color: CompanyTheme.primary
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.bold: true
-                        font.family: "Monospace"
-                    }
-                    Text {
-                        visible: root.currentMode === "SIDE_BY_SIDE" || root.currentMode === "PIP"
-                        text: "|"
-                        color: CompanyTheme.borderCard
-                        font.pointSize: CompanyTheme.fontTiny
-                    }
-                    Text {
-                        visible: root.currentMode === "THERMAL_ONLY" || root.currentMode === "THERMAL_CAMERA" || root.currentMode === "SIDE_BY_SIDE" || root.currentMode === "PIP"
-                        text: "IR HFOV: " + CompanyTelemetry.thermalHfovStr
-                        color: CompanyTheme.accent
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.bold: true
-                        font.family: "Monospace"
-                    }
-                }
-
-                // Row 4B: Optics (Focal Length, f-number) & Magnetometer
-                RowLayout {
-                    spacing: 10
-                    Text {
-                        text: "FOCAL: " + CompanyTelemetry.focalLengthStr + " • " + CompanyTelemetry.fNumberStr
-                        color: CompanyTheme.textSecondary
-                        font.pointSize: 7.5
-                        font.family: "Monospace"
-                    }
-                    Text {
-                        text: "|"
-                        color: CompanyTheme.borderCard
-                        font.pointSize: 7.5
-                    }
-                    Text {
-                        text: "MAG: " + CompanyTelemetry.magStr
-                        color: CompanyTelemetry.hasMag ? CompanyTheme.textPrimary : CompanyTheme.textMuted
-                        font.pointSize: 7.5
-                        font.family: "Monospace"
-                    }
-                }
+                Rectangle { Layout.fillWidth: true; height: 1; color: CompanyTheme.borderCard; opacity: 0.45 }
 
                 // Row 5: Laser Rangefinder (LRF) & Payload Status
                 RowLayout {
@@ -1658,6 +1880,197 @@ Item {
                         color: CompanyTheme.warning
                         font.pointSize: CompanyTheme.fontTiny
                         font.bold: true
+                    }
+                }
+
+                // Row 6: Live VIO Target Geolocation (LRF / AGL Ray Projection) + Pin Button
+                RowLayout {
+                    spacing: 8
+                    visible: CompanyTelemetry.targetGeoValid
+
+                    Rectangle {
+                        height: 16
+                        implicitWidth: tgtSrcTxt.implicitWidth + 8
+                        radius: 3
+                        color: CompanyTelemetry.targetGeoSource === "LRF" ? CompanyTheme.successDim : CompanyTheme.primaryDim
+                        border.color: CompanyTelemetry.targetGeoSource === "LRF" ? CompanyTheme.success : CompanyTheme.primary
+                        Text {
+                            id: tgtSrcTxt
+                            anchors.centerIn: parent
+                            text: "TGT " + CompanyTelemetry.targetGeoSource
+                            color: CompanyTelemetry.targetGeoSource === "LRF" ? CompanyTheme.success : CompanyTheme.primary
+                            font.pointSize: 6.5
+                            font.bold: true
+                            font.family: "Monospace"
+                        }
+                    }
+
+                    Text {
+                        text: "%1, %2  ALT %3  (%4 m)"
+                            .arg(CompanyTelemetry.targetLatStr)
+                            .arg(CompanyTelemetry.targetLonStr)
+                            .arg(CompanyTelemetry.targetAltStr)
+                            .arg(isNaN(CompanyTelemetry.targetGroundDistM) ? "--" : CompanyTelemetry.targetGroundDistM.toFixed(0))
+                        color: CompanyTheme.accent
+                        font.pointSize: CompanyTheme.fontTiny
+                        font.bold: true
+                        font.family: "Monospace"
+                    }
+
+                    Rectangle {
+                        height: 18
+                        implicitWidth: pinBtnTxt.implicitWidth + 10
+                        radius: 4
+                        color: pinBtnMouse.containsMouse ? CompanyTheme.primaryHover : CompanyTheme.primary
+                        Text {
+                            id: pinBtnTxt
+                            anchors.centerIn: parent
+                            text: qsTr("Pin Target")
+                            color: "#FFFFFF"
+                            font.pointSize: 6.5
+                            font.bold: true
+                        }
+                        MouseArea {
+                            id: pinBtnMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: CompanyTelemetry.pinCurrentTarget()
+                        }
+                    }
+
+                    Rectangle {
+                        visible: CompanyTelemetry.pinnedTargetCoord && CompanyTelemetry.pinnedTargetCoord.isValid
+                        height: 18
+                        implicitWidth: clrPinTxt.implicitWidth + 8
+                        radius: 4
+                        color: CompanyTheme.bgCard
+                        border.color: CompanyTheme.borderCard
+                        Text {
+                            id: clrPinTxt
+                            anchors.centerIn: parent
+                            text: qsTr("Clear")
+                            color: CompanyTheme.textSecondary
+                            font.pointSize: 6.5
+                            font.bold: true
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: CompanyTelemetry.clearPinnedTarget()
+                        }
+                    }
+                }
+
+                // Row 7: Sea Splash Watch (Auto-detects 2-3s sea splash & computes Lat/Lon)
+                RowLayout {
+                    spacing: 6
+
+                    Rectangle {
+                        height: 20
+                        implicitWidth: splashToggleTxt.implicitWidth + 14
+                        radius: 4
+                        readonly property bool isOn: typeof SeaSplashDetector !== "undefined" && SeaSplashDetector && SeaSplashDetector.enabled
+                        color: isOn ? Qt.rgba(0.05, 0.58, 0.53, 0.9) : CompanyTheme.bgCard
+                        border.color: isOn ? "#2DD4BF" : CompanyTheme.borderCard
+                        Text {
+                            id: splashToggleTxt
+                            anchors.centerIn: parent
+                            text: parent.isOn ? qsTr("● Sea Splash Watch: ON") : qsTr("Sea Splash Watch: OFF")
+                            color: parent.isOn ? "#FFFFFF" : CompanyTheme.textSecondary
+                            font.pointSize: 6.5
+                            font.bold: true
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                if (typeof SeaSplashDetector !== "undefined" && SeaSplashDetector) {
+                                    SeaSplashDetector.enabled = !SeaSplashDetector.enabled
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        visible: typeof SeaSplashDetector !== "undefined" && SeaSplashDetector && SeaSplashDetector.enabled
+                        height: 20
+                        implicitWidth: sensTxt.implicitWidth + 10
+                        radius: 4
+                        color: CompanyTheme.bgCard
+                        border.color: CompanyTheme.borderCard
+                        Text {
+                            id: sensTxt
+                            anchors.centerIn: parent
+                            readonly property int lvl: (typeof SeaSplashDetector !== "undefined" && SeaSplashDetector) ? SeaSplashDetector.sensitivity : 1
+                            text: lvl === 2 ? qsTr("Sens: High") : (lvl === 1 ? qsTr("Sens: Med") : qsTr("Sens: Low"))
+                            color: CompanyTheme.textPrimary
+                            font.pointSize: 6.5
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                if (typeof SeaSplashDetector !== "undefined" && SeaSplashDetector) {
+                                    SeaSplashDetector.sensitivity = (SeaSplashDetector.sensitivity + 1) % 3
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 20
+                        implicitWidth: testSpTxt.implicitWidth + 10
+                        radius: 4
+                        color: CompanyTheme.bgCard
+                        border.color: CompanyTheme.borderCard
+                        Text {
+                            id: testSpTxt
+                            anchors.centerIn: parent
+                            text: qsTr("Test Splash")
+                            color: CompanyTheme.djiCyan
+                            font.pointSize: 6.5
+                            font.bold: true
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                if (typeof SeaSplashDetector !== "undefined" && SeaSplashDetector) {
+                                    SeaSplashDetector.simulateSplashEvent()
+                                }
+                            }
+                        }
+                    }
+
+                    Text {
+                        visible: typeof SeaSplashDetector !== "undefined" && SeaSplashDetector && SeaSplashDetector.splashEvents.length > 0
+                        text: {
+                            var s = SeaSplashDetector.latestSplash
+                            if (!s) return ""
+                            return s.hasGeo
+                                ? qsTr("LAST SPLASH: %1, %2 (%3m)").arg(Number(s.latitude).toFixed(5)).arg(Number(s.longitude).toFixed(5)).arg(Math.round(s.distanceM || 0))
+                                : qsTr("LAST SPLASH: %1").arg(s.timestampUtc || "")
+                        }
+                        color: "#F87171"
+                        font.pointSize: 6.5
+                        font.bold: true
+                        font.family: "Monospace"
+                    }
+
+                    Rectangle {
+                        visible: typeof SeaSplashDetector !== "undefined" && SeaSplashDetector && SeaSplashDetector.splashEvents.length > 0
+                        height: 18
+                        implicitWidth: clrSpTxt.implicitWidth + 8
+                        radius: 4
+                        color: CompanyTheme.bgCard
+                        border.color: CompanyTheme.borderCard
+                        Text { id: clrSpTxt; anchors.centerIn: parent; text: qsTr("Clear"); color: CompanyTheme.textSecondary; font.pointSize: 6.5 }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: SeaSplashDetector.clearSplashEvents()
+                        }
                     }
                 }
             }

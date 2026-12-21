@@ -1,6 +1,13 @@
 #include "QGeoMapReplyQGC.h"
 
+#include <cmath>
+
+#include <QtCore/QBuffer>
 #include <QtCore/QFile>
+#include <QtGui/QFont>
+#include <QtGui/QImage>
+#include <QtGui/QPainter>
+#include <QtGui/QPen>
 #include <QtLocation/private/qgeotilespec_p.h>
 #include <QtNetwork/QNetworkAccessManager>
 #include <QtNetwork/QSslError>
@@ -198,7 +205,57 @@ void QGeoTiledMapReplyQGC::_cacheError(QGCMapTask::TaskType type, QStringView er
     Q_ASSERT(type == QGCMapTask::TaskType::taskFetchTile);
 
     if (!QGCNetworkHelper::isInternetAvailable()) {
-        setError(QGeoTiledMapReply::CommunicationError, tr("Network Not Available"));
+        // Render a crisp offline tactical coordinate grid tile so the map is always
+        // visible and georeferenced without internet or pre-downloaded tiles.
+        constexpr int kSize = 256;
+        QImage img(kSize, kSize, QImage::Format_RGB32);
+        img.fill(QColor(14, 21, 32));
+
+        QPainter p(&img);
+        p.setRenderHint(QPainter::Antialiasing, false);
+
+        // Minor 64px grid
+        p.setPen(QPen(QColor(28, 42, 62), 1));
+        for (int i = 64; i < kSize; i += 64) {
+            p.drawLine(i, 0, i, kSize);
+            p.drawLine(0, i, kSize, i);
+        }
+
+        // Major tile border
+        p.setPen(QPen(QColor(44, 66, 94), 1));
+        p.drawRect(0, 0, kSize - 1, kSize - 1);
+
+        // Compute WGS-84 lat/lon of tile top-left corner from Web Mercator (x, y, z)
+        const int z = tileSpec().zoom();
+        const double n = std::pow(2.0, z);
+        const double lonDeg = (static_cast<double>(tileSpec().x()) / n) * 360.0 - 180.0;
+        const double latRad = std::atan(std::sinh(3.14159265358979323846 * (1.0 - 2.0 * static_cast<double>(tileSpec().y()) / n)));
+        const double latDeg = latRad * (180.0 / 3.14159265358979323846);
+
+        QFont font(QStringLiteral("Monospace"));
+        font.setPixelSize(10);
+        p.setFont(font);
+        p.setPen(QColor(110, 148, 186));
+        const QString coordText = QStringLiteral("%1%2, %3%4")
+            .arg(std::abs(latDeg), 0, 'f', z >= 12 ? 4 : 2)
+            .arg(latDeg >= 0.0 ? QLatin1Char('N') : QLatin1Char('S'))
+            .arg(std::abs(lonDeg), 0, 'f', z >= 12 ? 4 : 2)
+            .arg(lonDeg >= 0.0 ? QLatin1Char('E') : QLatin1Char('W'));
+        p.drawText(8, 16, coordText);
+
+        p.setPen(QColor(68, 96, 128));
+        p.drawText(8, kSize - 8, QStringLiteral("Z%1 · OFFLINE GRID").arg(z));
+        p.end();
+
+        QByteArray pngBytes;
+        QBuffer buf(&pngBytes);
+        buf.open(QIODevice::WriteOnly);
+        img.save(&buf, "PNG");
+
+        setMapImageData(pngBytes);
+        setMapImageFormat(QStringLiteral("png"));
+        setCached(false);
+        setFinished(true);
         return;
     }
 

@@ -28,12 +28,13 @@ target_sources(${CMAKE_PROJECT_NAME}
         SpeedSectionTest.cc SpeedSectionTest.h
         StructureScanComplexItemTest.cc StructureScanComplexItemTest.h
         SurveyComplexItemTest.cc SurveyComplexItemTest.h
+        SurveyFlightParametersTest.cc SurveyFlightParametersTest.h
         TransectStyleComplexItemTestBase.cc TransectStyleComplexItemTestBase.h
         TransectStyleComplexItemTest.cc TransectStyleComplexItemTest.h
         VisualMissionItemTest.cc VisualMissionItemTest.h
 )
 
-target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/custom/src)
 
 # ----------------------------------------------------------------------------
 # Test Data Resources
@@ -98,4 +99,5 @@ add_qgc_test(SimpleMissionItemTest LABELS Unit MissionManager)
 add_qgc_test(SpeedSectionTest LABELS Unit MissionManager)
 add_qgc_test(StructureScanComplexItemTest LABELS Unit MissionManager RESOURCE_LOCK PlanViewSettings)
 add_qgc_test(SurveyComplexItemTest LABELS Unit MissionManager RESOURCE_LOCK PlanViewSettings)
+add_qgc_test(SurveyFlightParametersTest LABELS Unit MissionManager RESOURCE_LOCK PlanViewSettings)
 add_qgc_test(TransectStyleComplexItemTest LABELS Unit MissionManager RESOURCE_LOCK PlanViewSettings)
