@@ -57,6 +57,17 @@ LinkManager::LinkManager(QObject *parent)
 LinkManager::~LinkManager()
 {
     qCDebug(LinkManagerLog) << this;
+    QList<SharedLinkInterfacePtr> linksToRelease;
+    {
+        QMutexLocker locker(&_linksMutex);
+        linksToRelease.swap(_rgLinks);
+    }
+    for (const SharedLinkInterfacePtr &link : linksToRelease) {
+        if (link) {
+            (void) disconnect(link.get(), nullptr, this, nullptr);
+        }
+    }
+    linksToRelease.clear();
 }
 
 LinkManager *LinkManager::instance()
