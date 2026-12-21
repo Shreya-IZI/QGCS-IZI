@@ -60,6 +60,7 @@ Item {
     }
 
     property bool followVehicle:             true
+    property bool seaLevelFovMode:           true
 
     clip: true
 
@@ -187,33 +188,42 @@ Item {
         }
 
         // --------------------------------------------------------------------
-        // Camera Ground FOV Footprint Polygon & MTI (Moving Target Indicator)
+        // Camera Ground/Sea FOV Footprint Polygon & MTI (Moving Target Indicator)
         // --------------------------------------------------------------------
-        readonly property real _camAltM: Math.max(10.0, (root._hasVehicle && !isNaN(CompanyTelemetry.altitudeRelative)) ? CompanyTelemetry.altitudeRelative : 25.0)
-        readonly property real _camPitchRad: Math.max(0.15, Math.min(1.52, Math.abs(CompanyTelemetry.gimbalPitch) * Math.PI / 180.0))
+        readonly property real _camAltM: {
+            if (!root._hasVehicle) return 25.0
+            var alt = (root.seaLevelFovMode && !isNaN(CompanyTelemetry.altitudeAMSL) && CompanyTelemetry.altitudeAMSL > 0.5)
+                      ? CompanyTelemetry.altitudeAMSL
+                      : CompanyTelemetry.altitudeRelative
+            return Math.max(5.0, isNaN(alt) ? 25.0 : alt)
+        }
+        readonly property bool _camLookingDown: !isNaN(CompanyTelemetry.gimbalPitch) && (CompanyTelemetry.gimbalPitch <= -2.0)
+        readonly property real _camPitchRad: Math.max(0.035, Math.min(1.57, Math.abs(CompanyTelemetry.gimbalPitch) * Math.PI / 180.0))
         readonly property real _camYawDeg: ((CompanyTelemetry.heading || 0) + (CompanyTelemetry.gimbalBodyYaw || 0) + 360.0) % 360.0
         readonly property real _camHfovDeg: CompanyTelemetry.hasRgbHfov ? CompanyTelemetry.rgbHfov : 45.0
-        readonly property real _camGroundDistM: Math.min(1500.0, _camAltM / Math.tan(_camPitchRad))
-        readonly property real _camHalfWidthM: Math.max(5.0, _camGroundDistM * Math.tan((_camHfovDeg * 0.5) * Math.PI / 180.0))
+        readonly property real _camGroundDistM: Math.min(5000.0, _camAltM / Math.tan(_camPitchRad))
+        readonly property real _camSlantRangeM: Math.min(5500.0, _camAltM / Math.sin(_camPitchRad))
+        readonly property real _camHalfWidthM: Math.max(5.0, _camSlantRangeM * Math.tan((_camHfovDeg * 0.5) * Math.PI / 180.0))
+        readonly property real _camHalfDepthM: Math.min(2500.0, Math.max(6.0, (_camSlantRangeM * Math.tan((_camHfovDeg * 0.35) * Math.PI / 180.0)) / Math.max(0.25, Math.sin(_camPitchRad))))
         readonly property var _mtiCoord: {
-            if (!root._hasVehicle || !root._hasValidCoord) return QtPositioning.coordinate()
+            if (!root._hasVehicle || !root._hasValidCoord || !flightMap._camLookingDown) return QtPositioning.coordinate()
             var rangeM = CompanyTelemetry.hasLrfDistance ? CompanyTelemetry.lrfDistance : flightMap._camGroundDistM
-            return root._vehicleCoord.atDistanceAndAzimuth(Math.min(2000.0, Math.max(5.0, rangeM)), flightMap._camYawDeg)
+            return root._vehicleCoord.atDistanceAndAzimuth(Math.min(5000.0, Math.max(2.0, rangeM)), flightMap._camYawDeg)
         }
 
         MapPolygon {
             id: cameraFovPolygon
-            visible: root._hasVehicle && root._hasValidCoord
+            visible: root._hasVehicle && root._hasValidCoord && flightMap._camLookingDown
             z: QGroundControl.zOrderMapItems
-            color: Qt.rgba(0.0, 0.85, 1.0, 0.14)
+            color: Qt.rgba(0.0, 0.85, 1.0, 0.16)
             border.color: CompanyTheme.primary
             border.width: 1.5
             path: {
-                if (!root._hasVehicle || !root._hasValidCoord) return []
+                if (!root._hasVehicle || !root._hasValidCoord || !flightMap._camLookingDown) return []
                 var c = flightMap._mtiCoord
                 var yaw = flightMap._camYawDeg
                 var hw = flightMap._camHalfWidthM
-                var hd = Math.max(6.0, hw * 0.65)
+                var hd = flightMap._camHalfDepthM
                 var frontLeft  = c.atDistanceAndAzimuth(hd, yaw).atDistanceAndAzimuth(hw, (yaw - 90 + 360) % 360)
                 var frontRight = c.atDistanceAndAzimuth(hd, yaw).atDistanceAndAzimuth(hw, (yaw + 90) % 360)
                 var backRight  = c.atDistanceAndAzimuth(hd, (yaw + 180) % 360).atDistanceAndAzimuth(hw * 0.75, (yaw + 90) % 360)
@@ -829,6 +839,39 @@ Item {
                         }
                     }
                 }
+            }
+
+            // Button 6: FOV Altitude Reference Toggle (SEA / AMSL vs REL / AGL)
+            Rectangle {
+                id: fovRefBtn
+                Layout.preferredWidth: 34
+                Layout.preferredHeight: 28
+                radius: CompanyTheme.radiusSm
+                color: root.seaLevelFovMode ? Qt.rgba(0.0, 0.85, 1.0, 0.18) : CompanyTheme.bgCardSecondary
+                border.color: root.seaLevelFovMode ? CompanyTheme.primary : CompanyTheme.borderCard
+                border.width: 1
+
+                Text {
+                    anchors.centerIn: parent
+                    text: root.seaLevelFovMode ? qsTr("SEA") : qsTr("REL")
+                    color: root.seaLevelFovMode ? CompanyTheme.primary : CompanyTheme.textSecondary
+                    font.pointSize: 8
+                    font.bold: true
+                }
+
+                MouseArea {
+                    id: fovRefMouseArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.seaLevelFovMode = !root.seaLevelFovMode
+                }
+
+                ToolTip.visible: fovRefMouseArea.containsMouse
+                ToolTip.delay: 250
+                ToolTip.text: root.seaLevelFovMode
+                              ? qsTr("Camera FOV using AMSL (Sea Level = 0 m). Click for Relative (AGL).")
+                              : qsTr("Camera FOV using Home-Relative altitude. Click for Sea Level (AMSL).")
             }
         }
     }
