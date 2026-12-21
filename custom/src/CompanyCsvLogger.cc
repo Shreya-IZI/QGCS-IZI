@@ -1,6 +1,8 @@
 #include "CompanyCsvLogger.h"
 
+#include <algorithm>
 #include <cmath>
+#include <cstring>
 
 #include <QtCore/QApplicationStatic>
 #include <QtCore/QDateTime>
@@ -440,11 +442,24 @@ void CompanyCsvLogger::_initializeTelemetryCsv()
     _csvStream.setDevice(&_csvFile);
     _writeHeader();
 
+    // Open companion ArduPilot DataFlash .bin file alongside CSV
+    QString binFileName = _currentLogFileName;
+    if (binFileName.endsWith(QStringLiteral(".csv"))) {
+        binFileName.chop(4);
+    }
+    binFileName += QStringLiteral(".bin");
+    _binFile.setFileName(dir.absoluteFilePath(binFileName));
+    if (_binFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        _writeBinFmtHeaders();
+    } else {
+        qCWarning(CompanyCsvLoggerLog) << "Failed to open BIN file:" << _binFile.fileName();
+    }
+
     _samplesLogged = 0;
     emit samplesLoggedChanged(_samplesLogged);
     emit currentLogFileNameChanged(_currentLogFileName);
 
-    qCDebug(CompanyCsvLoggerLog) << "Opened CSV telemetry log:" << _csvFile.fileName();
+    qCDebug(CompanyCsvLoggerLog) << "Opened CSV/BIN telemetry log:" << _csvFile.fileName();
 }
 
 void CompanyCsvLogger::_closeTelemetryCsv()
@@ -454,6 +469,167 @@ void CompanyCsvLogger::_closeTelemetryCsv()
         _csvFile.close();
         qCDebug(CompanyCsvLoggerLog) << "Closed CSV telemetry log. Total samples:" << _samplesLogged;
     }
+    if (_binFile.isOpen()) {
+        _binFile.flush();
+        _binFile.close();
+    }
+}
+
+namespace {
+
+#pragma pack(push, 1)
+struct DfHeader {
+    uint8_t head1 = 0xA3;
+    uint8_t head2 = 0x95;
+    uint8_t msgid = 0;
+};
+
+struct DfFmt {
+    DfHeader hdr{0xA3, 0x95, 0x80};
+    uint8_t type = 0;
+    uint8_t length = 0;
+    char name[4]{};
+    char format[16]{};
+    char labels[64]{};
+};
+
+struct DfGps {
+    DfHeader hdr{0xA3, 0x95, 130};
+    uint64_t timeUs = 0;
+    uint8_t status = 0;
+    uint8_t nSats = 0;
+    int32_t lat = 0;
+    int32_t lng = 0;
+    float alt = 0.0f;
+    float altRel = 0.0f;
+    float hdop = 0.0f;
+    float vdop = 0.0f;
+};
+
+struct DfAtt {
+    DfHeader hdr{0xA3, 0x95, 131};
+    uint64_t timeUs = 0;
+    float roll = 0.0f;
+    float pitch = 0.0f;
+    float yaw = 0.0f;
+};
+
+struct DfMnt {
+    DfHeader hdr{0xA3, 0x95, 132};
+    uint64_t timeUs = 0;
+    float roll = 0.0f;
+    float pitch = 0.0f;
+    float yaw = 0.0f;
+};
+
+struct DfRfnd {
+    DfHeader hdr{0xA3, 0x95, 133};
+    uint64_t timeUs = 0;
+    float dist = 0.0f;
+    uint8_t stat = 0;
+};
+
+struct DfBaro {
+    DfHeader hdr{0xA3, 0x95, 134};
+    uint64_t timeUs = 0;
+    float alt = 0.0f;
+    float press = 0.0f;
+};
+
+struct DfMag {
+    DfHeader hdr{0xA3, 0x95, 135};
+    uint64_t timeUs = 0;
+    float magX = 0.0f;
+    float magY = 0.0f;
+    float magZ = 0.0f;
+};
+
+struct DfCam {
+    DfHeader hdr{0xA3, 0x95, 136};
+    uint64_t timeUs = 0;
+    float fov = 0.0f;
+};
+
+struct DfMsg {
+    DfHeader hdr{0xA3, 0x95, 137};
+    uint64_t timeUs = 0;
+    char message[64]{};
+};
+
+#ifdef IZI_PRODUCT_TETHERED
+struct DfTeth {
+    DfHeader hdr{0xA3, 0x95, 138};
+    uint64_t timeUs = 0;
+    float tension = 0.0f;
+    float length = 0.0f;
+    float volt = 0.0f;
+    float curr = 0.0f;
+    float temp = 0.0f;
+};
+#endif
+#pragma pack(pop)
+
+static_assert(sizeof(DfFmt)  == 89, "DfFmt size mismatch");
+static_assert(sizeof(DfGps)  == 37, "DfGps size mismatch");
+static_assert(sizeof(DfAtt)  == 23, "DfAtt size mismatch");
+static_assert(sizeof(DfMnt)  == 23, "DfMnt size mismatch");
+static_assert(sizeof(DfRfnd) == 16, "DfRfnd size mismatch");
+static_assert(sizeof(DfBaro) == 19, "DfBaro size mismatch");
+static_assert(sizeof(DfMag)  == 23, "DfMag size mismatch");
+static_assert(sizeof(DfCam)  == 15, "DfCam size mismatch");
+static_assert(sizeof(DfMsg)  == 75, "DfMsg size mismatch");
+
+void writeFmtRecord(QFile &file, uint8_t type, uint8_t length, const char *name, const char *fmt, const char *labels)
+{
+    DfFmt rec{};
+    rec.type = type;
+    rec.length = length;
+    std::memcpy(rec.name, name, std::min(std::strlen(name), sizeof(rec.name)));
+    std::memcpy(rec.format, fmt, std::min(std::strlen(fmt), sizeof(rec.format)));
+    std::memcpy(rec.labels, labels, std::min(std::strlen(labels), sizeof(rec.labels)));
+    file.write(reinterpret_cast<const char *>(&rec), sizeof(rec));
+}
+
+} // namespace
+
+uint64_t CompanyCsvLogger::_currentBinTimeUs() const
+{
+    const qint64 nowUs = currentDroneTimeMs() * 1000LL;
+    return (nowUs > 0) ? static_cast<uint64_t>(nowUs)
+                       : static_cast<uint64_t>(QDateTime::currentMSecsSinceEpoch() * 1000LL);
+}
+
+void CompanyCsvLogger::_writeBinFmtHeaders()
+{
+    if (!_binFile.isOpen()) {
+        return;
+    }
+    writeFmtRecord(_binFile, 128, sizeof(DfFmt),  "FMT",  "BBnNZ",     "Type,Length,Name,Format,Columns");
+    writeFmtRecord(_binFile, 130, sizeof(DfGps),  "GPS",  "QBBLLffff", "TimeUS,Status,NSats,Lat,Lng,Alt,AltRel,HDop,VDop");
+    writeFmtRecord(_binFile, 131, sizeof(DfAtt),  "ATT",  "Qfff",      "TimeUS,Roll,Pitch,Yaw");
+    writeFmtRecord(_binFile, 132, sizeof(DfMnt),  "MNT",  "Qfff",      "TimeUS,Roll,Pitch,Yaw");
+    writeFmtRecord(_binFile, 133, sizeof(DfRfnd), "RFND", "QfB",       "TimeUS,Dist,Stat");
+    writeFmtRecord(_binFile, 134, sizeof(DfBaro), "BARO", "Qff",       "TimeUS,Alt,Press");
+    writeFmtRecord(_binFile, 135, sizeof(DfMag),  "MAG",  "Qfff",      "TimeUS,MagX,MagY,MagZ");
+    writeFmtRecord(_binFile, 136, sizeof(DfCam),  "CAM",  "Qf",        "TimeUS,FOV");
+    writeFmtRecord(_binFile, 137, sizeof(DfMsg),  "MSG",  "QZ",        "TimeUS,Message");
+#ifdef IZI_PRODUCT_TETHERED
+    writeFmtRecord(_binFile, 138, sizeof(DfTeth), "TETH", "Qfffff",    "TimeUS,Tension,Length,Volt,Curr,Temp");
+#endif
+    _binFile.flush();
+}
+
+void CompanyCsvLogger::_writeBinMsg(uint64_t timeUs, const QString &message)
+{
+    if (!_binFile.isOpen()) {
+        return;
+    }
+    DfMsg pkt{};
+    pkt.timeUs = timeUs;
+    const QByteArray utf8 = message.toUtf8();
+    const size_t copyLen = std::min(static_cast<size_t>(utf8.size()), sizeof(pkt.message) - 1);
+    std::memcpy(pkt.message, utf8.constData(), copyLen);
+    _binFile.write(reinterpret_cast<const char *>(&pkt), sizeof(pkt));
 }
 
 void CompanyCsvLogger::_writeHeader()
@@ -670,6 +846,90 @@ void CompanyCsvLogger::_writeTelemetryRow()
     _csvStream << modeStr << "\n";
     _csvStream.flush();
 
+    // Write matching binary records to DataFlash .bin file
+    if (_binFile.isOpen()) {
+        const uint64_t timeUs = _currentBinTimeUs();
+        const bool validCoord = coord.isValid() && (std::abs(coord.latitude()) > 0.000001 || std::abs(coord.longitude()) > 0.000001);
+
+        DfGps gpsPkt{};
+        gpsPkt.timeUs = timeUs;
+        gpsPkt.status = validCoord ? 3 : 0;
+        gpsPkt.nSats  = static_cast<uint8_t>(std::clamp(sats, 0, 255));
+        gpsPkt.lat    = validCoord ? static_cast<int32_t>(std::llround(coord.latitude() * 1e7)) : 0;
+        gpsPkt.lng    = validCoord ? static_cast<int32_t>(std::llround(coord.longitude() * 1e7)) : 0;
+        gpsPkt.alt    = static_cast<float>(amsl);
+        gpsPkt.altRel = static_cast<float>(rel);
+        gpsPkt.hdop   = (hdop < 90.0) ? static_cast<float>(hdop) : 0.0f;
+        gpsPkt.vdop   = (vdop < 90.0) ? static_cast<float>(vdop) : 0.0f;
+        _binFile.write(reinterpret_cast<const char *>(&gpsPkt), sizeof(gpsPkt));
+
+        DfAtt attPkt{};
+        attPkt.timeUs = timeUs;
+        attPkt.roll   = static_cast<float>(roll);
+        attPkt.pitch  = static_cast<float>(pitch);
+        attPkt.yaw    = static_cast<float>(yaw);
+        _binFile.write(reinterpret_cast<const char *>(&attPkt), sizeof(attPkt));
+
+        if (hasGimbalAttitude() || CompanyPayloadInterface::instance()) {
+            DfMnt mntPkt{};
+            mntPkt.timeUs = timeUs;
+            mntPkt.roll   = static_cast<float>(lastGimbalRoll());
+            mntPkt.pitch  = static_cast<float>(lastGimbalPitch());
+            mntPkt.yaw    = static_cast<float>(lastGimbalYaw());
+            _binFile.write(reinterpret_cast<const char *>(&mntPkt), sizeof(mntPkt));
+        }
+
+        if (hasLrfDistance()) {
+            DfRfnd rfndPkt{};
+            rfndPkt.timeUs = timeUs;
+            rfndPkt.dist   = static_cast<float>(lastLrfDistance());
+            rfndPkt.stat   = 4;
+            _binFile.write(reinterpret_cast<const char *>(&rfndPkt), sizeof(rfndPkt));
+        }
+
+        if (_hasBaroPressure) {
+            DfBaro baroPkt{};
+            baroPkt.timeUs = timeUs;
+            baroPkt.alt    = static_cast<float>(rel);
+            baroPkt.press  = static_cast<float>(_lastBaroPressure * 100.0); // hPa -> Pa
+            _binFile.write(reinterpret_cast<const char *>(&baroPkt), sizeof(baroPkt));
+        }
+
+        if (_hasMag) {
+            DfMag magPkt{};
+            magPkt.timeUs = timeUs;
+            magPkt.magX   = static_cast<float>(_lastMagX);
+            magPkt.magY   = static_cast<float>(_lastMagY);
+            magPkt.magZ   = static_cast<float>(_lastMagZ);
+            _binFile.write(reinterpret_cast<const char *>(&magPkt), sizeof(magPkt));
+        }
+
+        if (fovStr != QStringLiteral("N/A")) {
+            DfCam camPkt{};
+            camPkt.timeUs = timeUs;
+            camPkt.fov    = fovStr.toFloat();
+            _binFile.write(reinterpret_cast<const char *>(&camPkt), sizeof(camPkt));
+        }
+
+#ifdef IZI_PRODUCT_TETHERED
+        if (safeT) {
+            DfTeth tethPkt{};
+            tethPkt.timeUs  = timeUs;
+            tethPkt.tension = safeT->tensionN();
+            tethPkt.length  = safeT->tetherLengthM();
+            tethPkt.volt    = safeT->stationVoltageV();
+            tethPkt.curr    = safeT->stationCurrentA();
+            tethPkt.temp    = safeT->drumTempC();
+            _binFile.write(reinterpret_cast<const char *>(&tethPkt), sizeof(tethPkt));
+        }
+#endif
+
+        if ((_samplesLogged % qMax(1, _loggingRateHz)) == 0) {
+            _writeBinMsg(timeUs, QStringLiteral("MODE:%1").arg(modeStr));
+        }
+        _binFile.flush();
+    }
+
     _samplesLogged++;
     emit samplesLoggedChanged(_samplesLogged);
 }
@@ -723,6 +983,10 @@ void CompanyCsvLogger::logSnapshotEvent(const QString &fileName,
 #endif
                    << fileName << "\n";
         _csvStream.flush();
+    }
+    if (_binFile.isOpen()) {
+        _writeBinMsg(_currentBinTimeUs(), QStringLiteral("SNAPSHOT:%1").arg(fileName));
+        _binFile.flush();
     }
 
     // Also append to dedicated snapshots_metadata.csv in photo save path
@@ -779,6 +1043,10 @@ void CompanyCsvLogger::logRecordStartEvent(const QString &fileName)
                    << "START: " << fileName << "\n";
         _csvStream.flush();
     }
+    if (_binFile.isOpen()) {
+        _writeBinMsg(_currentBinTimeUs(), QStringLiteral("RECORD_START:%1").arg(fileName));
+        _binFile.flush();
+    }
 
     _eventsLogged++;
     emit eventsLoggedChanged(_eventsLogged);
@@ -799,6 +1067,10 @@ void CompanyCsvLogger::logRecordStopEvent(const QString &fileName, int durationS
 #endif
                    << "STOP: " << fileName << " (duration: " << durationSec << "s)\n";
         _csvStream.flush();
+    }
+    if (_binFile.isOpen()) {
+        _writeBinMsg(_currentBinTimeUs(), QStringLiteral("RECORD_STOP:%1 (%2s)").arg(fileName).arg(durationSec));
+        _binFile.flush();
     }
 
     _eventsLogged++;
