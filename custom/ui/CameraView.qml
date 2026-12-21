@@ -1051,6 +1051,250 @@ Item {
         z: 25
 
         // --------------------------------------------------------------------
+        // TACTICAL GREEN EO/IR HUD OVERLAY (Azimuth Tape, Pitch Ladder, Reticle, TAG)
+        // --------------------------------------------------------------------
+        Item {
+            id: tacticalGreenHud
+            anchors.fill: parent
+            z: 1
+            readonly property color hudGreen: "#4ADE80"
+            readonly property real gimbalYaw: CompanyTelemetry.gimbalBodyYaw || 0.0
+            readonly property real gimbalPitch: CompanyTelemetry.gimbalPitch || 0.0
+            readonly property real totalHeading: ((CompanyTelemetry.heading || 0.0) + gimbalYaw + 360.0) % 360.0
+
+            function formatDms(deg, posChar, negChar) {
+                if (isNaN(deg)) return posChar + " 0°00'00.00\""
+                var hemi = deg >= 0 ? posChar : negChar
+                var absD = Math.abs(deg)
+                var d = Math.floor(absD)
+                var mFloat = (absD - d) * 60.0
+                var m = Math.floor(mFloat)
+                var s = (mFloat - m) * 60.0
+                return hemi + " " + d + "°" + String(m).padStart(2, "0") + "'" + s.toFixed(2).padStart(5, "0") + "\""
+            }
+
+            readonly property var targetCoord: {
+                if (!CompanyTelemetry.hasValidCoord) return QtPositioning.coordinate()
+                var alt = Math.max(5.0, !isNaN(CompanyTelemetry.altitudeAMSL) && CompanyTelemetry.altitudeAMSL > 0.5
+                                   ? CompanyTelemetry.altitudeAMSL
+                                   : (isNaN(CompanyTelemetry.altitudeRelative) ? 25.0 : CompanyTelemetry.altitudeRelative))
+                var pitchRad = Math.max(0.05, Math.min(1.52, Math.abs(gimbalPitch) * Math.PI / 180.0))
+                var rangeM = CompanyTelemetry.hasLrfDistance ? CompanyTelemetry.lrfDistance : Math.min(5000.0, alt / Math.tan(pitchRad))
+                return CompanyTelemetry.coordinate.atDistanceAndAzimuth(Math.min(5000.0, Math.max(0.0, rangeM)), totalHeading)
+            }
+
+            onGimbalYawChanged: azimuthTapeCanvas.requestPaint()
+            onGimbalPitchChanged: pitchLadderCanvas.requestPaint()
+
+            // 1. Top-Center Sliding Azimuth / Gimbal Yaw Tape
+            Canvas {
+                id: azimuthTapeCanvas
+                anchors.top: parent.top
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.topMargin: root._isNarrow ? 82 : 52
+                width: 300
+                height: 46
+
+                onPaint: {
+                    var ctx = getContext("2d")
+                    ctx.clearRect(0, 0, width, height)
+                    var cx = width / 2
+                    var pxPerDeg = 10.0
+                    var centerDeg = tacticalGreenHud.gimbalYaw
+                    var startDeg = Math.floor(centerDeg - 14)
+                    var endDeg = Math.ceil(centerDeg + 14)
+
+                    ctx.strokeStyle = tacticalGreenHud.hudGreen
+                    ctx.fillStyle = tacticalGreenHud.hudGreen
+                    ctx.font = "bold 10px Monospace"
+                    ctx.textAlign = "center"
+
+                    for (var d = startDeg; d <= endDeg; d++) {
+                        var x = cx + (d - centerDeg) * pxPerDeg
+                        if (x < 6 || x > width - 6) continue
+                        var isMajor = (d % 5 === 0)
+                        ctx.lineWidth = isMajor ? 1.6 : 1.0
+                        ctx.beginPath()
+                        ctx.moveTo(x, isMajor ? 14 : 18)
+                        ctx.lineTo(x, 24)
+                        ctx.stroke()
+                        if (isMajor) {
+                            ctx.fillText(String(d), x, 11)
+                        }
+                    }
+
+                    // Center index tick
+                    ctx.lineWidth = 2.0
+                    ctx.beginPath()
+                    ctx.moveTo(cx, 25)
+                    ctx.lineTo(cx, 32)
+                    ctx.stroke()
+                }
+
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.bottom: parent.bottom
+                    text: tacticalGreenHud.gimbalYaw.toFixed(2) + "°"
+                    color: tacticalGreenHud.hudGreen
+                    font.pixelSize: 11
+                    font.bold: true
+                    font.family: "Monospace"
+                }
+            }
+
+            // 2. Left-Center Vertical Gimbal Pitch Ladder
+            Canvas {
+                id: pitchLadderCanvas
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.leftMargin: 16
+                width: 58
+                height: 220
+
+                onPaint: {
+                    var ctx = getContext("2d")
+                    ctx.clearRect(0, 0, width, height)
+                    var cy = height / 2
+                    var pxPerDeg = 9.0
+                    var centerDeg = tacticalGreenHud.gimbalPitch
+                    var startDeg = Math.floor(centerDeg - 11)
+                    var endDeg = Math.ceil(centerDeg + 11)
+
+                    ctx.strokeStyle = tacticalGreenHud.hudGreen
+                    ctx.fillStyle = tacticalGreenHud.hudGreen
+                    ctx.font = "bold 10px Monospace"
+                    ctx.textAlign = "right"
+                    ctx.textBaseline = "middle"
+
+                    for (var d = startDeg; d <= endDeg; d++) {
+                        var y = cy - (d - centerDeg) * pxPerDeg
+                        if (y < 8 || y > height - 8) continue
+                        var isMajor = (d % 5 === 0)
+                        ctx.lineWidth = isMajor ? 1.6 : 1.0
+                        ctx.beginPath()
+                        ctx.moveTo(isMajor ? 26 : 32, y)
+                        ctx.lineTo(40, y)
+                        ctx.stroke()
+                        if (isMajor) {
+                            ctx.fillText(String(d), 22, y)
+                        }
+                    }
+
+                    // Center pointer
+                    ctx.lineWidth = 2.0
+                    ctx.beginPath()
+                    ctx.moveTo(42, cy)
+                    ctx.lineTo(52, cy)
+                    ctx.stroke()
+                }
+            }
+
+            // 3. Center Green Reticle (+) with N / E / S / W Compass Markers
+            Item {
+                anchors.centerIn: parent
+                width: 140
+                height: 140
+
+                // Crosshair arms with open center gap
+                Rectangle { anchors.centerIn: parent; anchors.horizontalCenterOffset: -18; width: 18; height: 1.5; color: tacticalGreenHud.hudGreen }
+                Rectangle { anchors.centerIn: parent; anchors.horizontalCenterOffset: 18;  width: 18; height: 1.5; color: tacticalGreenHud.hudGreen }
+                Rectangle { anchors.centerIn: parent; anchors.verticalCenterOffset: -18;   width: 1.5; height: 18; color: tacticalGreenHud.hudGreen }
+                Rectangle { anchors.centerIn: parent; anchors.verticalCenterOffset: 18;    width: 1.5; height: 18; color: tacticalGreenHud.hudGreen }
+
+                // Rotating N / E / S / W markers around reticle
+                Repeater {
+                    model: [
+                        { label: "N", angleDeg: 0 },
+                        { label: "E", angleDeg: 90 },
+                        { label: "S", angleDeg: 180 },
+                        { label: "W", angleDeg: 270 }
+                    ]
+                    Text {
+                        required property var modelData
+                        readonly property real rad: (modelData.angleDeg - tacticalGreenHud.totalHeading) * Math.PI / 180.0
+                        x: (parent.width / 2) + Math.sin(rad) * 54 - (width / 2)
+                        y: (parent.height / 2) - Math.cos(rad) * 54 - (height / 2)
+                        text: modelData.label
+                        color: tacticalGreenHud.hudGreen
+                        font.pixelSize: 11
+                        font.bold: true
+                        font.family: "Monospace"
+                    }
+                }
+            }
+
+            // 4. Top-Left Optics & LRF Strip (below osdTopLeft)
+            ColumnLayout {
+                anchors.top: osdTopLeft.visible ? osdTopLeft.bottom : parent.top
+                anchors.left: parent.left
+                anchors.topMargin: osdTopLeft.visible ? 8 : (root._isNarrow ? 82 : 52)
+                anchors.leftMargin: CompanyTheme.spacingMd + 4
+                spacing: 2
+
+                Text {
+                    text: "EO  " + root.digitalZoom.toFixed(1) + "x   FOV " + (CompanyTelemetry.hasRgbHfov ? CompanyTelemetry.rgbHfov.toFixed(1) : "--") + "°"
+                    color: tacticalGreenHud.hudGreen
+                    font.pixelSize: 11
+                    font.bold: true
+                    font.family: "Monospace"
+                }
+                Text {
+                    text: "IR  " + (root._payload ? root._payload.zoom.toFixed(1) : "1.0") + "x"
+                    color: tacticalGreenHud.hudGreen
+                    font.pixelSize: 11
+                    font.bold: true
+                    font.family: "Monospace"
+                }
+                Text {
+                    text: "LRF " + (CompanyTelemetry.hasLrfDistance ? CompanyTelemetry.lrfDistance.toFixed(1) + "m" : "--")
+                    color: tacticalGreenHud.hudGreen
+                    font.pixelSize: 11
+                    font.bold: true
+                    font.family: "Monospace"
+                }
+            }
+
+            // 5. Bottom-Right Target (TAG) Coordinates in DMS
+            ColumnLayout {
+                anchors.bottom: parent.bottom
+                anchors.right: parent.right
+                anchors.bottomMargin: 66
+                anchors.rightMargin: CompanyTheme.spacingMd
+                spacing: 1
+                visible: CompanyTelemetry.hasValidCoord
+
+                Text {
+                    text: "TAG"
+                    color: tacticalGreenHud.hudGreen
+                    font.pixelSize: 10
+                    font.bold: true
+                    font.family: "Monospace"
+                }
+                Text {
+                    text: tacticalGreenHud.formatDms(tacticalGreenHud.targetCoord.latitude, "N", "S")
+                    color: tacticalGreenHud.hudGreen
+                    font.pixelSize: 11
+                    font.bold: true
+                    font.family: "Monospace"
+                }
+                Text {
+                    text: tacticalGreenHud.formatDms(tacticalGreenHud.targetCoord.longitude, "E", "W")
+                    color: tacticalGreenHud.hudGreen
+                    font.pixelSize: 11
+                    font.bold: true
+                    font.family: "Monospace"
+                }
+                Text {
+                    text: "ALT " + (CompanyTelemetry.altitudeAMSL || 0.0).toFixed(3) + "m"
+                    color: tacticalGreenHud.hudGreen
+                    font.pixelSize: 11
+                    font.bold: true
+                    font.family: "Monospace"
+                }
+            }
+        }
+
+        // --------------------------------------------------------------------
         // TOP-LEFT OSD: Vehicle & Positioning Telemetry
         // Offset below DashboardView sub-navigation switcher (topMargin: 52)
         // --------------------------------------------------------------------
