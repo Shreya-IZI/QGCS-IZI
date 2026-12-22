@@ -714,11 +714,21 @@ Item {
 
                         RowLayout {
                             Layout.fillWidth: true
-                            Text { text: qsTr("Fix Lock State"); color: CompanyTheme.textSecondary; font.pointSize: CompanyTheme.fontSmall }
+                            Text { text: qsTr("GPS 1 Fix State"); color: CompanyTheme.textSecondary; font.pointSize: CompanyTheme.fontSmall }
                             Item { Layout.fillWidth: true }
                             StatusBadge {
-                                text: root._gps ? root._gps.lock.enumStringValue : "--"
-                                badgeColor: (root._gps && root._gps.lock.rawValue >= 3) ? CompanyTheme.success : CompanyTheme.warning
+                                text: root._gps ? (CompanyTelemetry.gpsFixType + " (" + CompanyTelemetry.gpsSatellites + "s)") : "--"
+                                badgeColor: (root._gps && root._gps.lock.rawValue >= 3) ? (CompanyTelemetry.isRtkActive ? CompanyTheme.info : CompanyTheme.success) : CompanyTheme.warning
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text { text: qsTr("GPS 2 Fix State"); color: CompanyTheme.textSecondary; font.pointSize: CompanyTheme.fontSmall }
+                            Item { Layout.fillWidth: true }
+                            StatusBadge {
+                                text: CompanyTelemetry.hasGps2 ? (CompanyTelemetry.gps2FixType + " (" + CompanyTelemetry.gps2Satellites + "s)") : "--"
+                                badgeColor: CompanyTelemetry.gps2IsRtkFixed ? CompanyTheme.info : (CompanyTelemetry.gps2Lock >= 3 ? CompanyTheme.success : CompanyTheme.textMuted)
                             }
                         }
 

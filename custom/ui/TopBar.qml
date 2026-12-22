@@ -1323,8 +1323,8 @@ Rectangle {
         rows: {
             if (!root._hasVehicle) return []
             var r = [
-                { label: qsTr("Fix type"), value: CompanyTelemetry.gpsFixType },
-                { label: qsTr("Satellites"), value: String(CompanyTelemetry.gpsSatellites) },
+                { label: qsTr("GPS 1 Fix"), value: CompanyTelemetry.gpsFixType + " (" + CompanyTelemetry.gpsSatellites + "s)" },
+                { label: qsTr("GPS 2 Fix"), value: CompanyTelemetry.hasGps2 ? (CompanyTelemetry.gps2FixType + " (" + CompanyTelemetry.gps2Satellites + "s)") : "--" },
                 { label: qsTr("HDOP"), value: CompanyTelemetry.gpsHdopStr },
                 { label: qsTr("VDOP"), value: CompanyTelemetry.gpsVdopStr }
             ]

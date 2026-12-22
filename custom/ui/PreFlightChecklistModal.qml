@@ -127,6 +127,43 @@ Item {
                 }
             }
 
+            // Step 1: Flight Mode Selection -> then Pre-Flight Audit
+            Rectangle {
+                Layout.fillWidth: true
+                height: 42
+                radius: 4
+                color: CompanyTheme.bgCardSecondary
+                border.color: CompanyTheme.borderCard
+                border.width: 1
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    spacing: 10
+
+                    Text { text: "0"; color: CompanyTheme.primary; font.bold: true; font.pointSize: 8 }
+                    Text { text: qsTr("Select Flight Mode (Before Pre-Flight)"); color: CompanyTheme.textPrimary; font.bold: true; font.pointSize: 7.5; Layout.fillWidth: true }
+                    ComboBox {
+                        id: preFlightModeCombo
+                        enabled: CompanyTelemetry.hasVehicle && CompanyTelemetry.activeVehicle && CompanyTelemetry.activeVehicle.flightModes.length > 0
+                        Layout.preferredWidth: 150
+                        Layout.preferredHeight: 28
+                        model: (CompanyTelemetry.hasVehicle && CompanyTelemetry.activeVehicle) ? CompanyTelemetry.activeVehicle.flightModes : ["STANDBY"]
+                        currentIndex: {
+                            if (!CompanyTelemetry.hasVehicle || !CompanyTelemetry.activeVehicle) return 0
+                            var idx = CompanyTelemetry.activeVehicle.flightModes.indexOf(CompanyTelemetry.flightMode)
+                            return idx >= 0 ? idx : 0
+                        }
+                        onActivated: (idx) => {
+                            if (CompanyTelemetry.hasVehicle && CompanyTelemetry.activeVehicle) {
+                                CompanyTelemetry.activeVehicle.flightMode = textAt(idx)
+                            }
+                        }
+                    }
+                }
+            }
+
             // Checklist Items
             ColumnLayout {
                 Layout.fillWidth: true

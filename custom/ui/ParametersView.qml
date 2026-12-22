@@ -582,7 +582,7 @@ Rectangle {
                         width: parent.width
                         height: 32
                         radius: 3
-                        color: catCol.isCurrentCat ? "#383838" : (catMouse.containsMouse ? CompanyTheme.bgCardHover : "#282828")
+                        color: catCol.isCurrentCat ? CompanyTheme.bgCardElevated : (catMouse.containsMouse ? CompanyTheme.bgCardHover : CompanyTheme.bgCardSecondary)
                         border.color: catCol.isCurrentCat ? CompanyTheme.borderActive : CompanyTheme.borderCard
 
                         RowLayout {

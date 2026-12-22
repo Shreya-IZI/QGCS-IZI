@@ -3984,6 +3984,74 @@ Item {
                         }
                         }
                     }
+
+                    // 6. RTK BASE CORRECTION INJECTION (RAW TCP RTCM3 -> GPS_RTCM_DATA)
+                    SettingsSection {
+                        id: rtkTcpSection
+                        title: qsTr("RTK BASE INJECTION (TCP RTCM)")
+                        iconName: "satellite"
+                        showActions: false
+                        statusText: root._netSettings ? root._netSettings.rtkTcpStatus : qsTr("DISCONNECTED")
+                        statusKind: (root._netSettings && root._netSettings.rtkTcpConnected) ? "ok" : "idle"
+                        onHeaderClicked: root._toggleSection(rtkTcpSection)
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 12
+
+                            Text {
+                                text: qsTr("Connect to a raw TCP RTCM3 base station stream (IP & Port) and inject GPS_RTCM_DATA corrections directly into the vehicle for 3D RTK Fix.")
+                                color: SettingsStyle.textMuted
+                                font.family: SettingsStyle.fontUi
+                                font.pixelSize: 11
+                                wrapMode: Text.WordWrap
+                                Layout.fillWidth: true
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 12
+
+                                SettingsField {
+                                    id: rtkHostField
+                                    Layout.fillWidth: true
+                                    label: qsTr("RTK Base IP / Host")
+                                    mono: true
+                                    text: root._netSettings ? root._netSettings.rtkTcpHost : "127.0.0.1"
+                                }
+
+                                SettingsField {
+                                    id: rtkPortField
+                                    Layout.preferredWidth: 120
+                                    label: qsTr("TCP Port")
+                                    mono: true
+                                    text: root._netSettings ? root._netSettings.rtkTcpPort.toString() : "2101"
+                                }
+
+                                SettingsButton {
+                                    Layout.alignment: Qt.AlignBottom
+                                    text: (root._netSettings && root._netSettings.rtkTcpConnected) ? qsTr("DISCONNECT RTK") : qsTr("CONNECT & INJECT")
+                                    primary: !(root._netSettings && root._netSettings.rtkTcpConnected)
+                                    onClicked: {
+                                        if (!root._netSettings) return
+                                        if (root._netSettings.rtkTcpConnected) {
+                                            root._netSettings.disconnectRtkTcp()
+                                        } else {
+                                            var p = parseInt(rtkPortField.text)
+                                            root._netSettings.connectRtkTcp(rtkHostField.text, isNaN(p) ? 2101 : p)
+                                        }
+                                    }
+                                }
+                            }
+
+                            Text {
+                                text: qsTr("Injected: %1 bytes").arg(root._netSettings ? root._netSettings.rtkTcpBytesInjected : 0)
+                                color: (root._netSettings && root._netSettings.rtkTcpBytesInjected > 0) ? SettingsStyle.statusOk : SettingsStyle.textSecondary
+                                font.family: SettingsStyle.fontMono
+                                font.pixelSize: 11
+                            }
+                        }
+                    }
                     }
 
                     // ================================================================
@@ -5810,7 +5878,7 @@ Item {
                                 Rectangle {
                                     Layout.fillWidth: true; Layout.preferredHeight: 14; radius: 7; color: SettingsStyle.bgInput
                                     Rectangle {
-                                        anchors.centerIn: parent
+                                        anchors.verticalCenter: parent.verticalCenter
                                         width: Math.abs(joystickSubTabCol.liveRoll) * (parent.width / 2)
                                         height: parent.height; radius: 7
                                         color: CompanyTheme.primary
@@ -5818,7 +5886,7 @@ Item {
                                     }
                                     Rectangle { anchors.centerIn: parent; width: 2; height: parent.height + 6; color: CompanyTheme.borderActive }
                                 }
-                                Text { text: (joystickSubTabCol.liveRoll >= 0 ? "+" : "") + (joystickSubTabCol.liveRoll * 100).toFixed(1) + "%"; color: CompanyTheme.textLight; font.pointSize: 10; font.family: CompanyTheme.fontMono; Layout.preferredWidth: 64; horizontalAlignment: Text.AlignRight }
+                                Text { text: (joystickSubTabCol.liveRoll >= 0 ? "+" : "") + (joystickSubTabCol.liveRoll * 100).toFixed(1) + "%"; color: CompanyTheme.textPrimary; font.pointSize: 10; font.family: CompanyTheme.fontMono; Layout.preferredWidth: 64; horizontalAlignment: Text.AlignRight }
                             }
 
                             // 2. PITCH (Longitudinal)
@@ -5829,7 +5897,7 @@ Item {
                                 Rectangle {
                                     Layout.fillWidth: true; Layout.preferredHeight: 14; radius: 7; color: SettingsStyle.bgInput
                                     Rectangle {
-                                        anchors.centerIn: parent
+                                        anchors.verticalCenter: parent.verticalCenter
                                         width: Math.abs(joystickSubTabCol.livePitch) * (parent.width / 2)
                                         height: parent.height; radius: 7
                                         color: CompanyTheme.primary
@@ -5837,7 +5905,7 @@ Item {
                                     }
                                     Rectangle { anchors.centerIn: parent; width: 2; height: parent.height + 6; color: CompanyTheme.borderActive }
                                 }
-                                Text { text: (joystickSubTabCol.livePitch >= 0 ? "+" : "") + (joystickSubTabCol.livePitch * 100).toFixed(1) + "%"; color: CompanyTheme.textLight; font.pointSize: 10; font.family: CompanyTheme.fontMono; Layout.preferredWidth: 64; horizontalAlignment: Text.AlignRight }
+                                Text { text: (joystickSubTabCol.livePitch >= 0 ? "+" : "") + (joystickSubTabCol.livePitch * 100).toFixed(1) + "%"; color: CompanyTheme.textPrimary; font.pointSize: 10; font.family: CompanyTheme.fontMono; Layout.preferredWidth: 64; horizontalAlignment: Text.AlignRight }
                             }
 
                             // 3. YAW (Heading)
@@ -5848,7 +5916,7 @@ Item {
                                 Rectangle {
                                     Layout.fillWidth: true; Layout.preferredHeight: 14; radius: 7; color: SettingsStyle.bgInput
                                     Rectangle {
-                                        anchors.centerIn: parent
+                                        anchors.verticalCenter: parent.verticalCenter
                                         width: Math.abs(joystickSubTabCol.liveYaw) * (parent.width / 2)
                                         height: parent.height; radius: 7
                                         color: CompanyTheme.primary
@@ -5856,7 +5924,7 @@ Item {
                                     }
                                     Rectangle { anchors.centerIn: parent; width: 2; height: parent.height + 6; color: CompanyTheme.borderActive }
                                 }
-                                Text { text: (joystickSubTabCol.liveYaw >= 0 ? "+" : "") + (joystickSubTabCol.liveYaw * 100).toFixed(1) + "%"; color: CompanyTheme.textLight; font.pointSize: 10; font.family: CompanyTheme.fontMono; Layout.preferredWidth: 64; horizontalAlignment: Text.AlignRight }
+                                Text { text: (joystickSubTabCol.liveYaw >= 0 ? "+" : "") + (joystickSubTabCol.liveYaw * 100).toFixed(1) + "%"; color: CompanyTheme.textPrimary; font.pointSize: 10; font.family: CompanyTheme.fontMono; Layout.preferredWidth: 64; horizontalAlignment: Text.AlignRight }
                             }
 
                             // 4. THROTTLE (Altitude / Power)

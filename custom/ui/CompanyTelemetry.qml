@@ -19,6 +19,7 @@ Item {
     // Internal FactGroup and Link helpers (null-guarded)
     readonly property var _battery:      (hasVehicle && activeVehicle.batteries && activeVehicle.batteries.count > 0) ? activeVehicle.batteries.get(0) : null
     readonly property var _gps:          (hasVehicle && activeVehicle.gps) ? activeVehicle.gps : null
+    readonly property var _gps2:         (hasVehicle && activeVehicle.gps2) ? activeVehicle.gps2 : null
     readonly property var _linkMgr:      (hasVehicle && activeVehicle.vehicleLinkManager) ? activeVehicle.vehicleLinkManager : null
     readonly property var _gimbalMgr:    (hasVehicle && activeVehicle.gimbalController) ? activeVehicle.gimbalController : null
     readonly property var _activeGimbal: (_gimbalMgr && _gimbalMgr.activeGimbal) ? _gimbalMgr.activeGimbal : null
@@ -118,8 +119,27 @@ Item {
 
     readonly property real   gpsHdop:            (_gps && _gps.hdop && !isNaN(_gps.hdop.value)) ? _gps.hdop.value : NaN
     readonly property string gpsHdopStr:         !isNaN(gpsHdop) ? gpsHdop.toFixed(2) : "--"
+    readonly property string hdopStr:            gpsHdopStr
     readonly property real   gpsVdop:            (_gps && _gps.vdop && !isNaN(_gps.vdop.value)) ? _gps.vdop.value : NaN
     readonly property string gpsVdopStr:         !isNaN(gpsVdop) ? gpsVdop.toFixed(2) : "--"
+
+    // Secondary GNSS Receiver (GPS 2)
+    readonly property bool   hasGps2:            _gps2 !== null
+    readonly property int    gps2Lock:           (_gps2 && _gps2.lock && !isNaN(_gps2.lock.rawValue)) ? Number(_gps2.lock.rawValue) : 0
+    readonly property int    gps2Satellites:     (_gps2 && _gps2.count && !isNaN(_gps2.count.rawValue) && _gps2.count.rawValue >= 0) ? Number(_gps2.count.rawValue) : 0
+    readonly property bool   gps2IsRtkFixed:     gps2Lock === 6
+    readonly property bool   gps2IsRtkFloat:     gps2Lock === 5
+    readonly property string gps2FixType: {
+        if (!hasVehicle || !hasGps2) return "--"
+        if (gps2IsRtkFixed) return "3D RTK FIX"
+        if (gps2IsRtkFloat) return "3D RTK FLOAT"
+        if (gps2Lock === 4) return "DGPS"
+        if (gps2Lock === 3) return "3D FIX"
+        if (gps2Lock === 2) return "2D FIX"
+        return "NO FIX"
+    }
+    readonly property real   gps2Hdop:           (_gps2 && _gps2.hdop && !isNaN(_gps2.hdop.value)) ? _gps2.hdop.value : NaN
+    readonly property string gps2HdopStr:        !isNaN(gps2Hdop) ? gps2Hdop.toFixed(2) : "--"
 
     // Ground Station RTK Base Receiver Facts (QGroundControl.gpsRtk)
     readonly property var    _gpsRtk:            QGroundControl.gpsRtk

@@ -454,6 +454,36 @@ Item {
                 }
 
                 Text {
+                    text: "•"
+                    color: CompanyTheme.textMuted
+                    font.pointSize: CompanyTheme.fontTiny
+                }
+
+                Text {
+                    text: "HDOP " + CompanyTelemetry.gpsHdopStr
+                    color: isNaN(CompanyTelemetry.gpsHdop) ? CompanyTheme.textMuted
+                         : (CompanyTelemetry.gpsHdop <= 1.5 ? CompanyTheme.success
+                         : (CompanyTelemetry.gpsHdop <= 2.5 ? CompanyTheme.warning : CompanyTheme.danger))
+                    font.pointSize: CompanyTheme.fontTiny
+                    font.family: CompanyTheme.fontMono
+                    font.bold: true
+                }
+
+                Text {
+                    text: "•"
+                    color: CompanyTheme.textMuted
+                    font.pointSize: CompanyTheme.fontTiny
+                }
+
+                Text {
+                    text: "HOME " + CompanyTelemetry.distToHomeStr
+                    color: CompanyTheme.textSecondary
+                    font.pointSize: CompanyTheme.fontTiny
+                    font.family: CompanyTheme.fontMono
+                    font.bold: true
+                }
+
+                Text {
                     visible: root._rthMaxRadiusMeters > 0
                     text: "•"
                     color: CompanyTheme.textMuted
@@ -464,6 +494,50 @@ Item {
                     visible: root._rthMaxRadiusMeters > 0
                     text: "RTH R: " + (root._rthMaxRadiusMeters >= 1000 ? (root._rthMaxRadiusMeters / 1000.0).toFixed(1) + "km" : Math.round(root._rthMaxRadiusMeters) + "m")
                     color: root._isBeyondRthRadius ? CompanyTheme.danger : (CompanyTelemetry.isLowEndurance ? CompanyTheme.warning : CompanyTheme.primary)
+                    font.pointSize: CompanyTheme.fontTiny
+                    font.family: CompanyTheme.fontMono
+                    font.bold: true
+                }
+            }
+
+            // Row 4: Drone Attitude (R/P/Y), Gimbal PAN, Battery V & A
+            RowLayout {
+                spacing: 8
+                visible: root._hasVehicle
+
+                Text {
+                    text: "R " + CompanyTelemetry.roll.toFixed(1) + "°  P " + CompanyTelemetry.pitch.toFixed(1) + "°  Y " + CompanyTelemetry.headingStr
+                    color: CompanyTheme.textSecondary
+                    font.pointSize: CompanyTheme.fontTiny
+                    font.family: CompanyTheme.fontMono
+                    font.bold: true
+                }
+
+                Text {
+                    text: "•"
+                    color: CompanyTheme.textMuted
+                    font.pointSize: CompanyTheme.fontTiny
+                }
+
+                Text {
+                    text: "PAN " + CompanyTelemetry.gimbalBodyYaw.toFixed(1) + "°"
+                    color: CompanyTheme.primary
+                    font.pointSize: CompanyTheme.fontTiny
+                    font.family: CompanyTheme.fontMono
+                    font.bold: true
+                }
+
+                Text {
+                    visible: CompanyTelemetry.hasBattery
+                    text: "•"
+                    color: CompanyTheme.textMuted
+                    font.pointSize: CompanyTheme.fontTiny
+                }
+
+                Text {
+                    visible: CompanyTelemetry.hasBattery
+                    text: CompanyTelemetry.batteryVoltageStr + " / " + CompanyTelemetry.batteryCurrentStr
+                    color: CompanyTheme.textSecondary
                     font.pointSize: CompanyTheme.fontTiny
                     font.family: CompanyTheme.fontMono
                     font.bold: true

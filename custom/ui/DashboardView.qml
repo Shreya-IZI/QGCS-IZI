@@ -823,6 +823,40 @@ Item {
                 }
             }
 
+            Rectangle { visible: !root._isNarrow; Layout.preferredWidth: 1; Layout.preferredHeight: 14; color: CompanyTheme.borderCard }
+
+            // Column 7b: HDOP
+            RowLayout {
+                visible: !root._isNarrow
+                spacing: 5
+                Text { text: "HDOP"; color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny; font.bold: true }
+                Text {
+                    text: CompanyTelemetry.gpsHdopStr
+                    color: isNaN(CompanyTelemetry.gpsHdop) ? CompanyTheme.textMuted
+                         : (CompanyTelemetry.gpsHdop <= 1.5 ? CompanyTheme.success
+                         : (CompanyTelemetry.gpsHdop <= 2.5 ? CompanyTheme.warning : CompanyTheme.danger))
+                    font.pointSize: CompanyTheme.fontSmall
+                    font.family: CompanyTheme.fontMono
+                    font.bold: true
+                }
+            }
+
+            Rectangle { visible: !root._isNarrow; Layout.preferredWidth: 1; Layout.preferredHeight: 14; color: CompanyTheme.borderCard }
+
+            // Column 7c: HOME Distance
+            RowLayout {
+                visible: !root._isNarrow
+                spacing: 5
+                Text { text: "HOME"; color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny; font.bold: true }
+                Text {
+                    text: CompanyTelemetry.distToHomeStr
+                    color: CompanyTheme.textPrimary
+                    font.pointSize: CompanyTheme.fontSmall
+                    font.family: CompanyTheme.fontMono
+                    font.bold: true
+                }
+            }
+
             Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 14; color: CompanyTheme.borderCard }
 
             // Column 8: BAT
@@ -846,6 +880,9 @@ Item {
                         var str = CompanyTelemetry.batteryPercentStr
                         if (!isNaN(CompanyTelemetry.batteryVoltage)) {
                             str += " • " + CompanyTelemetry.batteryVoltageStr
+                        }
+                        if (!isNaN(CompanyTelemetry.batteryCurrent)) {
+                            str += " • " + CompanyTelemetry.batteryCurrentStr
                         }
                         if (CompanyTelemetry.hasBatteryConsumed) {
                             str += " • " + CompanyTelemetry.batteryConsumedMahStr

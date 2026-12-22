@@ -15,7 +15,7 @@ Item {
     Rectangle {
         anchors.fill: parent
         radius: height / 2
-        color: root.checked ? SettingsStyle.accent : "#2B3038"
+        color: root.checked ? SettingsStyle.accent : SettingsStyle.bgSelected
         Behavior on color { ColorAnimation { duration: 120 } }
 
         Rectangle {

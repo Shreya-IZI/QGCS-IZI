@@ -1,34 +1,35 @@
 pragma Singleton
 
 import QtQuick
+import Company.UI
 
-// Visual tokens for the Settings page: neutral graphite surfaces, the IZI red kept for actions,
-// and desaturated status colours used only as dots and thin outlines
+// Visual tokens for the Settings page: adapts dynamically between dark tactical
+// graphite surfaces and high-contrast sunlight (light) mode via CompanyTheme.
 QtObject {
     id: root
 
-    readonly property color bgPage:      "#0C0E11"
-    readonly property color bgSection:   "#14171B"
-    readonly property color bgFooter:    "#111317"
-    readonly property color bgInput:     "#0E1013"
-    readonly property color bgElevated:  "#1C2026"
-    readonly property color bgSelected:  "#2A3038"
-    readonly property color bgHover:     "#232830"
+    readonly property color bgPage:      CompanyTheme.isSunlightMode ? "#F2F3F5" : "#0C0E11"
+    readonly property color bgSection:   CompanyTheme.isSunlightMode ? "#FFFFFF" : "#14171B"
+    readonly property color bgFooter:    CompanyTheme.isSunlightMode ? "#F8F9FA" : "#111317"
+    readonly property color bgInput:     CompanyTheme.isSunlightMode ? "#FFFFFF" : "#0E1013"
+    readonly property color bgElevated:  CompanyTheme.isSunlightMode ? "#E8EAED" : "#1C2026"
+    readonly property color bgSelected:  CompanyTheme.isSunlightMode ? "#DCE0E5" : "#2A3038"
+    readonly property color bgHover:     CompanyTheme.isSunlightMode ? "#E5E8EC" : "#232830"
 
-    readonly property color border:       Qt.rgba(1, 1, 1, 0.06)
-    readonly property color borderStrong: Qt.rgba(1, 1, 1, 0.10)
+    readonly property color border:       CompanyTheme.isSunlightMode ? Qt.rgba(0, 0, 0, 0.10) : Qt.rgba(1, 1, 1, 0.06)
+    readonly property color borderStrong: CompanyTheme.isSunlightMode ? Qt.rgba(0, 0, 0, 0.18) : Qt.rgba(1, 1, 1, 0.10)
 
     readonly property color accent:      "#D7262E"
     readonly property color accentHover: "#E43C43"
 
-    readonly property color statusOk:    "#6CC59A"
-    readonly property color statusWarn:  "#D8AE5E"
-    readonly property color statusError: "#E07A7F"
-    readonly property color statusIdle:  "#6B7480"
+    readonly property color statusOk:    CompanyTheme.isSunlightMode ? "#1F8A4C" : "#6CC59A"
+    readonly property color statusWarn:  CompanyTheme.isSunlightMode ? "#B4690E" : "#D8AE5E"
+    readonly property color statusError: CompanyTheme.isSunlightMode ? "#C82333" : "#E07A7F"
+    readonly property color statusIdle:  CompanyTheme.isSunlightMode ? "#5B6470" : "#6B7480"
 
-    readonly property color textPrimary:   "#E9ECEF"
-    readonly property color textSecondary: "#9BA4AE"
-    readonly property color textMuted:     "#626B76"
+    readonly property color textPrimary:   CompanyTheme.isSunlightMode ? "#111418" : "#E9ECEF"
+    readonly property color textSecondary: CompanyTheme.isSunlightMode ? "#4A5361" : "#9BA4AE"
+    readonly property color textMuted:     CompanyTheme.isSunlightMode ? "#6B7480" : "#626B76"
 
     readonly property real radiusSection: 10
     readonly property real radiusControl: 7

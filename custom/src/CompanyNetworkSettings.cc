@@ -6,7 +6,9 @@
 #include <QtNetwork/QHostAddress>
 
 #include "MavlinkSettings.h"
+#include "NTRIPManager.h"
 #include "QGCLoggingCategory.h"
+#include "RTCMMavlink.h"
 #include "SettingsManager.h"
 
 QGC_LOGGING_CATEGORY(CompanyNetworkSettingsLog, "Company.NetworkSettings")
@@ -21,6 +23,11 @@ CompanyNetworkSettings *CompanyNetworkSettings::instance()
 CompanyNetworkSettings::CompanyNetworkSettings(QObject *parent)
     : QObject(parent)
 {
+    (void) connect(&_rtkTcpSocket, &QTcpSocket::connected, this, &CompanyNetworkSettings::_onRtkTcpConnected);
+    (void) connect(&_rtkTcpSocket, &QTcpSocket::disconnected, this, &CompanyNetworkSettings::_onRtkTcpDisconnected);
+    (void) connect(&_rtkTcpSocket, &QTcpSocket::readyRead, this, &CompanyNetworkSettings::_onRtkTcpReadyRead);
+    (void) connect(&_rtkTcpSocket, &QTcpSocket::errorOccurred, this, &CompanyNetworkSettings::_onRtkTcpError);
+
     loadSettings();
     qCDebug(CompanyNetworkSettingsLog) << "CompanyNetworkSettings initialized";
 }
@@ -306,6 +313,13 @@ void CompanyNetworkSettings::loadSettings()
     _ethernetLogAutoOffload = settings.contains(QStringLiteral("autoOffload")) ? settings.value(QStringLiteral("autoOffload")).toBool() : true;
     settings.endGroup();
 
+    // RTK TCP Injection
+    settings.beginGroup(QStringLiteral("Company_RtkTcp"));
+    _rtkTcpHost = settings.value(QStringLiteral("host"), QStringLiteral("127.0.0.1")).toString();
+    _rtkTcpPort = settings.value(QStringLiteral("port"), 2101).toInt();
+    settings.endGroup();
+    emit rtkTcpChanged();
+
     emit thermalVideoUrlChanged(_thermalVideoUrl);
     emit thermalVideoPortChanged(_thermalVideoPort);
     emit thermalVideoTypeChanged(_thermalVideoType);
@@ -369,6 +383,12 @@ void CompanyNetworkSettings::saveSettings()
     settings.setValue(QStringLiteral("encryptionEnabled"), _pmddlEncryptEnabled);
     settings.endGroup();
 
+    // RTK TCP Injection
+    settings.beginGroup(QStringLiteral("Company_RtkTcp"));
+    settings.setValue(QStringLiteral("host"), _rtkTcpHost);
+    settings.setValue(QStringLiteral("port"), _rtkTcpPort);
+    settings.endGroup();
+
     // High-Speed Ethernet Log & Payload Offload
     settings.beginGroup(QStringLiteral("Company_EthernetLog"));
     settings.setValue(QStringLiteral("enabled"), _ethernetLogEnabled);
@@ -381,5 +401,106 @@ void CompanyNetworkSettings::saveSettings()
 
     settings.sync();
     qCDebug(CompanyNetworkSettingsLog) << "Saved CompanyNetworkSettings to QSettings";
+}
+
+void CompanyNetworkSettings::setRtkTcpHost(const QString &host)
+{
+    const QString trimmed = host.trimmed();
+    if (_rtkTcpHost != trimmed) {
+        _rtkTcpHost = trimmed;
+        saveSettings();
+        emit rtkTcpChanged();
+    }
+}
+
+void CompanyNetworkSettings::setRtkTcpPort(int port)
+{
+    if (isValidPort(port) && (_rtkTcpPort != port)) {
+        _rtkTcpPort = port;
+        saveSettings();
+        emit rtkTcpChanged();
+    }
+}
+
+void CompanyNetworkSettings::connectRtkTcp(const QString &host, int port)
+{
+    const QString targetHost = host.trimmed().isEmpty() ? _rtkTcpHost : host.trimmed();
+    const int targetPort = (port > 0 && port <= 65535) ? port : _rtkTcpPort;
+
+    if (!isValidHost(targetHost) || !isValidPort(targetPort)) {
+        _rtkTcpStatus = QStringLiteral("INVALID HOST OR PORT");
+        emit rtkTcpStateChanged();
+        return;
+    }
+
+    if (_rtkTcpHost != targetHost || _rtkTcpPort != targetPort) {
+        _rtkTcpHost = targetHost;
+        _rtkTcpPort = targetPort;
+        saveSettings();
+        emit rtkTcpChanged();
+    }
+
+    _rtkTcpSocket.abort();
+    _rtkTcpConnected = false;
+    _rtkTcpBytesInjected = 0;
+    _rtkTcpStatus = QStringLiteral("CONNECTING TO %1:%2...").arg(targetHost).arg(targetPort);
+    emit rtkTcpStateChanged();
+    emit rtkTcpStatsChanged();
+
+    _rtkTcpSocket.connectToHost(targetHost, static_cast<quint16>(targetPort));
+}
+
+void CompanyNetworkSettings::disconnectRtkTcp()
+{
+    _rtkTcpSocket.disconnectFromHost();
+    if (_rtkTcpSocket.state() != QAbstractSocket::UnconnectedState) {
+        _rtkTcpSocket.abort();
+    }
+    _rtkTcpConnected = false;
+    _rtkTcpStatus = QStringLiteral("DISCONNECTED");
+    emit rtkTcpStateChanged();
+}
+
+void CompanyNetworkSettings::_onRtkTcpConnected()
+{
+    _rtkTcpConnected = true;
+    _rtkTcpStatus = QStringLiteral("CONNECTED (%1:%2)").arg(_rtkTcpHost).arg(_rtkTcpPort);
+    emit rtkTcpStateChanged();
+}
+
+void CompanyNetworkSettings::_onRtkTcpDisconnected()
+{
+    _rtkTcpConnected = false;
+    _rtkTcpStatus = QStringLiteral("DISCONNECTED");
+    emit rtkTcpStateChanged();
+}
+
+void CompanyNetworkSettings::_onRtkTcpReadyRead()
+{
+    const QByteArray data = _rtkTcpSocket.readAll();
+    if (data.isEmpty()) {
+        return;
+    }
+
+    NTRIPManager *ntrip = NTRIPManager::instance();
+    RTCMMavlink *rtcm = ntrip ? ntrip->rtcmMavlink() : nullptr;
+    if (!rtcm) {
+        return;
+    }
+
+    constexpr qsizetype maxChunk = RTCMMavlink::kMaxAssembledLen;
+    for (qsizetype offset = 0; offset < data.size(); offset += maxChunk) {
+        rtcm->RTCMDataUpdate(data.mid(offset, maxChunk));
+    }
+
+    _rtkTcpBytesInjected += static_cast<quint64>(data.size());
+    emit rtkTcpStatsChanged();
+}
+
+void CompanyNetworkSettings::_onRtkTcpError(QAbstractSocket::SocketError)
+{
+    _rtkTcpConnected = false;
+    _rtkTcpStatus = QStringLiteral("ERROR: %1").arg(_rtkTcpSocket.errorString());
+    emit rtkTcpStateChanged();
 }
 
