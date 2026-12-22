@@ -8,6 +8,11 @@
 
 #if defined(Q_OS_UNIX)
 #include <signal.h>
+#elif defined(Q_OS_WIN)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #endif
 
 RunGuard::RunGuard(const QString &key)
@@ -63,7 +68,8 @@ bool RunGuard::tryToRun()
         return true;
     }
 
-#if !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS) && defined(Q_OS_UNIX)
+#if !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
+#if defined(Q_OS_UNIX)
     // If another instance holds the lock, attempt a clean takeover to prevent deadlocks
     qint64 existingPid = 0;
     QString existingHost, existingApp;
@@ -78,6 +84,22 @@ bool RunGuard::tryToRun()
         _lockFile.removeStaleLockFile();
         return _lockFile.tryLock(0);
     }
+#elif defined(Q_OS_WIN)
+    // If another instance holds the lock on Windows, terminate the stale/hung process and take over cleanly
+    qint64 existingPid = 0;
+    QString existingHost, existingApp;
+    if (_lockFile.getLockInfo(&existingPid, &existingHost, &existingApp) && existingPid > 0 && existingPid != QCoreApplication::applicationPid()) {
+        qWarning() << "Previous IZI GCS instance (PID" << existingPid << ") detected. Performing clean takeover...";
+        HANDLE hProcess = ::OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, static_cast<DWORD>(existingPid));
+        if (hProcess != nullptr) {
+            ::TerminateProcess(hProcess, 0);
+            ::WaitForSingleObject(hProcess, 1000);
+            ::CloseHandle(hProcess);
+        }
+        _lockFile.removeStaleLockFile();
+        return _lockFile.tryLock(0);
+    }
+#endif
 #endif
 
     return false;

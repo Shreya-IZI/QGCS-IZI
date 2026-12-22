@@ -1,4 +1,6 @@
 #include "LinkManager.h"
+
+#include <QtCore/QElapsedTimer>
 #include "LogReplayLink.h"
 #include "QGCNetworkHelper.h"
 #include "MAVLinkProtocol.h"
@@ -565,9 +567,11 @@ void LinkManager::shutdown()
     setConnectionsSuspended(tr("Shutdown"));
     disconnectAll();
 
-    // Wait for all the vehicles to go away to ensure an orderly shutdown and deletion of all objects
-    while (MultiVehicleManager::instance()->vehicles()->count()) {
-        QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+    // Wait for all the vehicles to go away to ensure an orderly shutdown and deletion of all objects (bounded to avoid hanging on close)
+    QElapsedTimer shutdownTimer;
+    shutdownTimer.start();
+    while (MultiVehicleManager::instance()->vehicles()->count() && shutdownTimer.elapsed() < 1500) {
+        QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 50);
     }
 }
 
