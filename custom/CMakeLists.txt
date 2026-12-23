@@ -23,9 +23,14 @@ endif()
 qt_add_library(CompanyUIModule STATIC)
 qgc_configure_target(CompanyUIModule)
 
+if(MSVC)
+    target_compile_options(CompanyUIModule PRIVATE /bigobj)
+endif()
+
 set(COMPANY_UI_QML_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/CompanyTheme.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/CompanyTelemetry.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/HomeScreen.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/MainWindow.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/TopBar.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/Sidebar.qml
@@ -46,6 +51,8 @@ set(COMPANY_UI_QML_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/OnboardingGuide.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/SafetyFailsafesModal.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/PreFlightChecklistModal.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/ConnectVehicleCard.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/ConnectAnimationOverlay.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/controls/CompanyCard.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/controls/CompanyButton.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/controls/StatusBadge.qml
@@ -53,7 +60,16 @@ set(COMPANY_UI_QML_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/controls/IconVector.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/controls/DroneGraphic.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/controls/IziLogo.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/controls/GcsWordmark.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/controls/WheelBlocker.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/controls/GimbalControlOverlay.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/tether/TetherMonitorCard.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/settings/SettingsStyle.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/settings/SettingsSection.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/settings/SettingsSwitch.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/settings/SettingsSegment.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/settings/SettingsButton.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/settings/SettingsField.qml
 )
 
 # Set resource aliases to filename so they are cleanly accessible in QML and C++
@@ -63,6 +79,7 @@ qgc_set_qt_resource_alias(${COMPANY_UI_QML_FILES})
 set_source_files_properties(
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/CompanyTheme.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/CompanyTelemetry.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/settings/SettingsStyle.qml
     PROPERTIES
     QT_QML_SINGLETON_TYPE TRUE
 )
@@ -82,6 +99,12 @@ qt_add_qml_module(CompanyUIModule
 set(CUSTOM_ICON_ICO "${CMAKE_CURRENT_SOURCE_DIR}/deploy/windows/WindowsIZI.ico")
 set(CUSTOM_ICON_PNG "${CMAKE_CURRENT_SOURCE_DIR}/res/icons/izi_icon.png")
 set(CUSTOM_ICON_SVG "${CMAKE_CURRENT_SOURCE_DIR}/res/icons/izi_icon.svg")
+set(CUSTOM_HERO_WORDMARK "${CMAKE_CURRENT_SOURCE_DIR}/res/icons/izi_hero_wordmark.png")
+set(CUSTOM_HEADER_LOGO "${CMAKE_CURRENT_SOURCE_DIR}/res/icons/izi_header_logo.png")
+set(CUSTOM_AERIAL_BG "${CMAKE_CURRENT_SOURCE_DIR}/res/images/home_aerial_bg.jpg")
+set(CUSTOM_HERO_BG "${CMAKE_CURRENT_SOURCE_DIR}/res/images/home_hero_drone.png")
+set(CUSTOM_CONNECT_DRONE "${CMAKE_CURRENT_SOURCE_DIR}/res/images/connect_drone.png")
+set(CUSTOM_WEATHER_ICON "${CMAKE_CURRENT_SOURCE_DIR}/res/images/weather.png")
 
 set_source_files_properties("${CUSTOM_ICON_ICO}"
     PROPERTIES QT_RESOURCE_ALIAS "qgroundcontrol.ico"
@@ -91,6 +114,24 @@ set_source_files_properties("${CUSTOM_ICON_PNG}"
 )
 set_source_files_properties("${CUSTOM_ICON_SVG}"
     PROPERTIES QT_RESOURCE_ALIAS "izi_icon.svg"
+)
+set_source_files_properties("${CUSTOM_HERO_WORDMARK}"
+    PROPERTIES QT_RESOURCE_ALIAS "izi_hero_wordmark.png"
+)
+set_source_files_properties("${CUSTOM_HEADER_LOGO}"
+    PROPERTIES QT_RESOURCE_ALIAS "izi_header_logo.png"
+)
+set_source_files_properties("${CUSTOM_AERIAL_BG}"
+    PROPERTIES QT_RESOURCE_ALIAS "home_aerial_bg.jpg"
+)
+set_source_files_properties("${CUSTOM_HERO_BG}"
+    PROPERTIES QT_RESOURCE_ALIAS "home_hero_drone.png"
+)
+set_source_files_properties("${CUSTOM_CONNECT_DRONE}"
+    PROPERTIES QT_RESOURCE_ALIAS "connect_drone.png"
+)
+set_source_files_properties("${CUSTOM_WEATHER_ICON}"
+    PROPERTIES QT_RESOURCE_ALIAS "weather.png"
 )
 
 qt_add_resources(${CMAKE_PROJECT_NAME} custom_app_icons
@@ -106,6 +147,31 @@ qt_add_resources(${CMAKE_PROJECT_NAME} custom_brand_icons
     FILES
         "${CUSTOM_ICON_PNG}"
         "${CUSTOM_ICON_SVG}"
+        "${CUSTOM_HERO_WORDMARK}"
+        "${CUSTOM_HEADER_LOGO}"
+)
+
+# Settings page typefaces (SIL Open Font License 1.1, licence texts alongside)
+qt_add_resources(${CMAKE_PROJECT_NAME} custom_settings_fonts
+    PREFIX "/res/fonts"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/res/fonts"
+    FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/res/fonts/Inter-Regular.ttf"
+        "${CMAKE_CURRENT_SOURCE_DIR}/res/fonts/Inter-Medium.ttf"
+        "${CMAKE_CURRENT_SOURCE_DIR}/res/fonts/Inter-SemiBold.ttf"
+        "${CMAKE_CURRENT_SOURCE_DIR}/res/fonts/Inter-Bold.ttf"
+        "${CMAKE_CURRENT_SOURCE_DIR}/res/fonts/JetBrainsMono-Regular.ttf"
+        "${CMAKE_CURRENT_SOURCE_DIR}/res/fonts/JetBrainsMono-Medium.ttf"
+        "${CMAKE_CURRENT_SOURCE_DIR}/res/fonts/JetBrainsMono-Bold.ttf"
+)
+
+qt_add_resources(${CMAKE_PROJECT_NAME} custom_brand_images
+    PREFIX "/res/images"
+    FILES
+        "${CUSTOM_AERIAL_BG}"
+        "${CUSTOM_HERO_BG}"
+        "${CUSTOM_CONNECT_DRONE}"
+        "${CUSTOM_WEATHER_ICON}"
 )
 
 # ----------------------------------------------------------------------------
@@ -182,6 +248,11 @@ else()
         ${CMAKE_CURRENT_SOURCE_DIR}/src/CompanyDataOutput.h
         ${CMAKE_CURRENT_SOURCE_DIR}/src/SimulatedPayloadAdapter.cc
         ${CMAKE_CURRENT_SOURCE_DIR}/src/SimulatedPayloadAdapter.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/GremsyVioLink.cc
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/GremsyVioLink.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/GremsyVioPayloadAdapter.cc
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/GremsyVioPayloadAdapter.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/VideoFrameMirror.h
         PARENT_SCOPE
     )
     set(CUSTOM_DEFINITIONS

@@ -3,10 +3,24 @@
 # ============================================================================
 
 # ----------------------------------------------------------------------------
+# Product Build Variant (Chandipur Default vs Tethered Drone GCS)
+# ----------------------------------------------------------------------------
+option(IZI_BUILD_TETHERED "Build IZI Tethered Drone GCS instead of Chandipur GCS" OFF)
+
+# ----------------------------------------------------------------------------
 # Application Branding
-# Note: QGC_APP_NAME is the CMake executable target name and must not contain spaces.
+# Note: QGC_APP_NAME stays "QGroundControl" as the CMake target/Unix package
+# identifier; Windows binary, install directory, and installer use IZI_GCS.
 # ----------------------------------------------------------------------------
 set(QGC_APP_NAME "QGroundControl" CACHE STRING "App Name" FORCE)
+set(QGC_APP_DISPLAY_NAME "IZI GCS" CACHE STRING "Application display name" FORCE)
+set(QGC_WINDOWS_APP_NAME "IZI_GCS" CACHE STRING "Windows Application Name" FORCE)
+set(QGC_WINDOWS_EXE_NAME "IZI_GCS" CACHE STRING "Windows Executable Name" FORCE)
+if(IZI_BUILD_TETHERED)
+    set(QGC_WINDOWS_INSTALLER_PREFIX "IZI_GCS-Tethered" CACHE STRING "Windows Installer Name Prefix" FORCE)
+else()
+    set(QGC_WINDOWS_INSTALLER_PREFIX "IZI_GCS-Chandipur" CACHE STRING "Windows Installer Name Prefix" FORCE)
+endif()
 set(QGC_APP_DESCRIPTION "IZI Ground Control Station" CACHE STRING "Application description" FORCE)
 set(QGC_ORG_NAME "IZI" CACHE STRING "Organization name" FORCE)
 set(QGC_ORG_DOMAIN "izi.internal" CACHE STRING "Organization domain" FORCE)

@@ -5,6 +5,7 @@
 #include <QtCore/QSettings>
 #include <QtCore/QString>
 #include <QtCore/QRegularExpression>
+#include <QtNetwork/QTcpSocket>
 
 Q_DECLARE_LOGGING_CATEGORY(CompanyNetworkSettingsLog)
 
@@ -45,6 +46,13 @@ class CompanyNetworkSettings : public QObject
     Q_PROPERTY(int     ethernetLogHttpPort     READ ethernetLogHttpPort     WRITE setEthernetLogHttpPort     NOTIFY ethernetLogHttpPortChanged)
     Q_PROPERTY(QString ethernetLogProtocol     READ ethernetLogProtocol     WRITE setEthernetLogProtocol     NOTIFY ethernetLogProtocolChanged)
     Q_PROPERTY(bool    ethernetLogAutoOffload  READ ethernetLogAutoOffload  WRITE setEthernetLogAutoOffload  NOTIFY ethernetLogAutoOffloadChanged)
+
+    // RTK Base Correction Injection over Raw TCP
+    Q_PROPERTY(QString rtkTcpHost          READ rtkTcpHost          WRITE setRtkTcpHost NOTIFY rtkTcpChanged)
+    Q_PROPERTY(int     rtkTcpPort          READ rtkTcpPort          WRITE setRtkTcpPort NOTIFY rtkTcpChanged)
+    Q_PROPERTY(bool    rtkTcpConnected     READ rtkTcpConnected                           NOTIFY rtkTcpStateChanged)
+    Q_PROPERTY(QString rtkTcpStatus        READ rtkTcpStatus                              NOTIFY rtkTcpStateChanged)
+    Q_PROPERTY(quint64 rtkTcpBytesInjected READ rtkTcpBytesInjected                       NOTIFY rtkTcpStatsChanged)
 
 public:
     explicit CompanyNetworkSettings(QObject *parent = nullptr);
@@ -114,6 +122,18 @@ public:
     Q_INVOKABLE void loadSettings();
     Q_INVOKABLE void saveSettings();
 
+    // RTK Base Correction Injection over Raw TCP
+    QString rtkTcpHost() const          { return _rtkTcpHost; }
+    int     rtkTcpPort() const          { return _rtkTcpPort; }
+    bool    rtkTcpConnected() const     { return _rtkTcpConnected; }
+    QString rtkTcpStatus() const        { return _rtkTcpStatus; }
+    quint64 rtkTcpBytesInjected() const { return _rtkTcpBytesInjected; }
+
+    Q_INVOKABLE void setRtkTcpHost(const QString &host);
+    Q_INVOKABLE void setRtkTcpPort(int port);
+    Q_INVOKABLE void connectRtkTcp(const QString &host = QString(), int port = 0);
+    Q_INVOKABLE void disconnectRtkTcp();
+
 signals:
     void thermalVideoUrlChanged(const QString &url);
     void thermalVideoPortChanged(int port);
@@ -141,17 +161,27 @@ signals:
     void ethernetLogProtocolChanged(const QString &protocol);
     void ethernetLogAutoOffloadChanged(bool autoOffload);
 
+    void rtkTcpChanged();
+    void rtkTcpStateChanged();
+    void rtkTcpStatsChanged();
+
+private slots:
+    void _onRtkTcpConnected();
+    void _onRtkTcpDisconnected();
+    void _onRtkTcpReadyRead();
+    void _onRtkTcpError(QAbstractSocket::SocketError error);
+
 private:
     void _syncWithQGCSettings();
 
-    // Thermal Video
-    QString _thermalVideoUrl     = QStringLiteral("rtsp://192.168.168.119:8554/thermal");
-    int     _thermalVideoPort    = 8554;
+    // Thermal Video (Secondary IR / Thermal Stream)
+    QString _thermalVideoUrl     = QStringLiteral("rtsp://192.168.144.240:554/stream=1");
+    int     _thermalVideoPort    = 555;
     QString _thermalVideoType    = QStringLiteral("RTSP");
 
-    // Multi-Camera Payload Video
-    QString _eoVideoUrl          = QStringLiteral("rtsp://192.168.168.119:554/live/ch0");
-    QString _irVideoUrl          = QStringLiteral("rtsp://192.168.168.119:554/live/ch1");
+    // Multi-Camera Payload Video (Skydroid G30 Dual-Gimbal Endpoints)
+    QString _eoVideoUrl          = QStringLiteral("rtsp://192.168.144.108:554/stream=0");
+    QString _irVideoUrl          = QStringLiteral("rtsp://192.168.144.108:555/stream=2");
     QString _selectedCameraFeed  = QStringLiteral("EO");
 
     // UDP Telemetry Broadcast
@@ -173,4 +203,12 @@ private:
     int     _ethernetLogHttpPort    = 8080;
     QString _ethernetLogProtocol    = QStringLiteral("MAVLink FTP (UDP)");
     bool    _ethernetLogAutoOffload = true;
+
+    // RTK Base Correction Injection over Raw TCP
+    QTcpSocket _rtkTcpSocket;
+    QString    _rtkTcpHost          = QStringLiteral("127.0.0.1");
+    int        _rtkTcpPort          = 2101;
+    bool       _rtkTcpConnected     = false;
+    QString    _rtkTcpStatus        = QStringLiteral("DISCONNECTED");
+    quint64    _rtkTcpBytesInjected = 0;
 };

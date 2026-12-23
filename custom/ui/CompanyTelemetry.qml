@@ -19,6 +19,7 @@ Item {
     // Internal FactGroup and Link helpers (null-guarded)
     readonly property var _battery:      (hasVehicle && activeVehicle.batteries && activeVehicle.batteries.count > 0) ? activeVehicle.batteries.get(0) : null
     readonly property var _gps:          (hasVehicle && activeVehicle.gps) ? activeVehicle.gps : null
+    readonly property var _gps2:         (hasVehicle && activeVehicle.gps2) ? activeVehicle.gps2 : null
     readonly property var _linkMgr:      (hasVehicle && activeVehicle.vehicleLinkManager) ? activeVehicle.vehicleLinkManager : null
     readonly property var _gimbalMgr:    (hasVehicle && activeVehicle.gimbalController) ? activeVehicle.gimbalController : null
     readonly property var _activeGimbal: (_gimbalMgr && _gimbalMgr.activeGimbal) ? _gimbalMgr.activeGimbal : null
@@ -118,8 +119,27 @@ Item {
 
     readonly property real   gpsHdop:            (_gps && _gps.hdop && !isNaN(_gps.hdop.value)) ? _gps.hdop.value : NaN
     readonly property string gpsHdopStr:         !isNaN(gpsHdop) ? gpsHdop.toFixed(2) : "--"
+    readonly property string hdopStr:            gpsHdopStr
     readonly property real   gpsVdop:            (_gps && _gps.vdop && !isNaN(_gps.vdop.value)) ? _gps.vdop.value : NaN
     readonly property string gpsVdopStr:         !isNaN(gpsVdop) ? gpsVdop.toFixed(2) : "--"
+
+    // Secondary GNSS Receiver (GPS 2)
+    readonly property bool   hasGps2:            _gps2 !== null
+    readonly property int    gps2Lock:           (_gps2 && _gps2.lock && !isNaN(_gps2.lock.rawValue)) ? Number(_gps2.lock.rawValue) : 0
+    readonly property int    gps2Satellites:     (_gps2 && _gps2.count && !isNaN(_gps2.count.rawValue) && _gps2.count.rawValue >= 0) ? Number(_gps2.count.rawValue) : 0
+    readonly property bool   gps2IsRtkFixed:     gps2Lock === 6
+    readonly property bool   gps2IsRtkFloat:     gps2Lock === 5
+    readonly property string gps2FixType: {
+        if (!hasVehicle || !hasGps2) return "--"
+        if (gps2IsRtkFixed) return "3D RTK FIX"
+        if (gps2IsRtkFloat) return "3D RTK FLOAT"
+        if (gps2Lock === 4) return "DGPS"
+        if (gps2Lock === 3) return "3D FIX"
+        if (gps2Lock === 2) return "2D FIX"
+        return "NO FIX"
+    }
+    readonly property real   gps2Hdop:           (_gps2 && _gps2.hdop && !isNaN(_gps2.hdop.value)) ? _gps2.hdop.value : NaN
+    readonly property string gps2HdopStr:        !isNaN(gps2Hdop) ? gps2Hdop.toFixed(2) : "--"
 
     // Ground Station RTK Base Receiver Facts (QGroundControl.gpsRtk)
     readonly property var    _gpsRtk:            QGroundControl.gpsRtk
@@ -263,20 +283,55 @@ Item {
         return "STABILIZED"
     }
 
+    readonly property var _payloadIface: (typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface) ? CompanyPayloadInterface : ((typeof companyPayload !== "undefined" && companyPayload) ? companyPayload : null)
+    // Gimbal reachable only through the payload link (e.g. Gremsy VIO on the camera network), not the vehicle
+    readonly property bool payloadGimbalAvailable: _activeGimbal === null && _payloadIface !== null && !_payloadIface.isSimulation && _payloadIface.cameraConnected
+
+    function sendPayloadGimbalAngles(pitchDeg, yawDeg) {
+        if (payloadGimbalAvailable) {
+            _payloadIface.setPitchYaw(pitchDeg, yawDeg)
+        }
+    }
+
+    function sendPayloadGimbalRate(pitchRateDegS, yawRateDegS) {
+        if (payloadGimbalAvailable) {
+            _payloadIface.setGimbalRate(pitchRateDegS, yawRateDegS)
+        }
+    }
+
     function centerGimbal() {
-        if (_gimbalMgr && _gimbalMgr.centerGimbal) {
+        if (payloadGimbalAvailable) {
+            _payloadIface.center()
+        } else if (_gimbalMgr && _gimbalMgr.centerGimbal) {
             _gimbalMgr.centerGimbal()
         }
     }
 
+    function resetGimbal() {
+        if (payloadGimbalAvailable) {
+            _payloadIface.resetGimbal()
+        } else if (_gimbalMgr) {
+            if (_gimbalMgr.sendGimbalRate) {
+                _gimbalMgr.sendGimbalRate(0.0, 0.0)
+            }
+            if (_gimbalMgr.centerGimbal) {
+                _gimbalMgr.centerGimbal()
+            }
+        }
+    }
+
     function pointGimbalNadir() {
-        if (_gimbalMgr && _gimbalMgr.sendPitchBodyYaw) {
+        if (payloadGimbalAvailable) {
+            sendPayloadGimbalAngles(-90.0, 0.0)
+        } else if (_gimbalMgr && _gimbalMgr.sendPitchBodyYaw) {
             _gimbalMgr.sendPitchBodyYaw(-90.0, 0.0)
         }
     }
 
     function pointGimbalHorizon() {
-        if (_gimbalMgr && _gimbalMgr.sendPitchBodyYaw) {
+        if (payloadGimbalAvailable) {
+            sendPayloadGimbalAngles(0.0, 0.0)
+        } else if (_gimbalMgr && _gimbalMgr.sendPitchBodyYaw) {
             _gimbalMgr.sendPitchBodyYaw(0.0, 0.0)
         }
     }
@@ -292,12 +347,49 @@ Item {
     readonly property bool   hasThermalHfov:        !isNaN(thermalHfov) && thermalHfov > 1.0
     readonly property string thermalHfovStr:         hasThermalHfov ? (thermalHfov.toFixed(1) + "°") : "N/A"
 
-    readonly property bool   canZoom:               (_activeCamera !== null && _activeCamera.hasZoom) || (typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface !== null) || (typeof companyPayload !== "undefined" && companyPayload !== null)
+    readonly property bool   canZoom:               (_activeCamera !== null && _activeCamera.hasZoom) || (typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface !== null && CompanyPayloadInterface.cameraConnected) || (typeof companyPayload !== "undefined" && companyPayload !== null && companyPayload.cameraConnected)
     readonly property real   zoomLevel:             (_activeCamera !== null && _activeCamera.hasZoom) ? _activeCamera.zoomLevel : ((typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface) ? CompanyPayloadInterface.zoom : ((typeof companyPayload !== "undefined" && companyPayload) ? companyPayload.zoom : NaN))
     readonly property string zoomLevelStr:          canZoom ? (!isNaN(zoomLevel) ? (zoomLevel.toFixed(1) + "x") : "--") : "--"
 
     readonly property bool   canCapturePhoto:       _activeCamera !== null ? _activeCamera.capturesPhotos : ((typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface) ? CompanyPayloadInterface.capturesPhotos : ((typeof companyPayload !== "undefined" && companyPayload) ? companyPayload.capturesPhotos : QGroundControl.videoManager.decoding))
     readonly property bool   canRecordVideo:        _activeCamera !== null ? _activeCamera.capturesVideo : ((typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface) ? CompanyPayloadInterface.capturesVideo : ((typeof companyPayload !== "undefined" && companyPayload) ? companyPayload.capturesVideo : QGroundControl.videoManager.decoding))
+
+    // Focal Length, f-number & Magnetometer Telemetry for Video HUD
+    readonly property real   focalLengthMm:         (typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface && CompanyPayloadInterface.focalLength > 0.1) ? CompanyPayloadInterface.focalLength : (!isNaN(zoomLevel) ? (4.8 * zoomLevel) : 4.8)
+    readonly property string focalLengthStr:        focalLengthMm.toFixed(1) + " mm"
+    readonly property string fNumberStr:            "f/2.8"
+    readonly property bool   hasMag:                (typeof CompanyCsvLogger !== "undefined" && CompanyCsvLogger) ? CompanyCsvLogger.hasMag : false
+    readonly property real   magX:                  (typeof CompanyCsvLogger !== "undefined" && CompanyCsvLogger) ? CompanyCsvLogger.lastMagX : 0.0
+    readonly property real   magY:                  (typeof CompanyCsvLogger !== "undefined" && CompanyCsvLogger) ? CompanyCsvLogger.lastMagY : 0.0
+    readonly property real   magZ:                  (typeof CompanyCsvLogger !== "undefined" && CompanyCsvLogger) ? CompanyCsvLogger.lastMagZ : 0.0
+    readonly property string magStr:                hasMag ? (magX.toFixed(0) + ", " + magY.toFixed(0) + ", " + magZ.toFixed(0) + " mG") : "N/A"
+
+    // ========================================================================
+    // 10C. High Wind Failsafe & Auto-RTL Monitoring
+    // ========================================================================
+    readonly property real   windSpeedMs:           (hasVehicle && activeVehicle.wind && activeVehicle.wind.speed && !isNaN(activeVehicle.wind.speed.rawValue)) ? activeVehicle.wind.speed.rawValue : NaN
+    readonly property bool   hasWindData:           !isNaN(windSpeedMs) && windSpeedMs >= 0.0
+    readonly property string windSpeedStr:          hasWindData ? (windSpeedMs.toFixed(1) + " m/s") : "0.0 m/s"
+    property real            highWindThresholdMs:   15.0
+    property bool            highWindAutoRtlEnabled: true
+    property bool            _highWindRtlTriggered: false
+    readonly property bool   isHighWind:            hasWindData && windSpeedMs >= highWindThresholdMs
+
+    onIsHighWindChanged: {
+        if (isHighWind) {
+            if (highWindAutoRtlEnabled && hasVehicle && isAirborne && !_highWindRtlTriggered) {
+                _highWindRtlTriggered = true
+                addCustomMessage(qsTr("HIGH WIND FAILSAFE (%1 >= %2 m/s) — Triggering Auto-RTL").arg(windSpeedMs.toFixed(1)).arg(highWindThresholdMs.toFixed(0)), "ERROR")
+                if (activeVehicle) {
+                    activeVehicle.guidedModeRTL(false)
+                }
+            } else {
+                addCustomMessage(qsTr("High wind warning: %1 (threshold %2 m/s)").arg(windSpeedStr).arg(highWindThresholdMs.toFixed(0)), "WARNING")
+            }
+        } else {
+            _highWindRtlTriggered = false
+        }
+    }
 
     // ========================================================================
     // 10B. Laser Rangefinder (LRF) Telemetry
@@ -458,12 +550,61 @@ Item {
     property int errorCount: 0
     property var messageHistory: []
 
+    signal customMessageAdded(string text, string severity)
+
+    function addCustomMessage(text, severity) {
+        var clean = String(text || "").trim()
+        if (clean.length === 0) return
+        var sev = severity ? String(severity).toUpperCase() : "INFO"
+        if (sev !== "ERROR" && sev !== "WARNING" && sev !== "INFO") sev = "INFO"
+
+        latestWarningText = clean
+        latestWarningSeverity = sev
+        if (sev === "ERROR") {
+            errorCount++
+        } else if (sev === "WARNING") {
+            warningCount++
+        }
+
+        var list = messageHistory.slice(0, 49)
+        list.unshift({
+            text: clean,
+            timestamp: Qt.formatDateTime(new Date(), "hh:mm:ss"),
+            severity: sev
+        })
+        messageHistory = list
+        customMessageAdded(clean, sev)
+    }
+
     function resetMessages() {
         if (hasVehicle && activeVehicle.resetAllMessages) {
             activeVehicle.resetAllMessages()
         }
         warningCount = 0
         errorCount = 0
+        messageHistory = []
+        latestWarningText = ""
+        latestWarningSeverity = ""
+    }
+
+    onActiveVehicleChanged: {
+        if (activeVehicle && activeVehicle.formattedMessages && activeVehicle.formattedMessages !== "" && messageHistory.length === 0) {
+            var lines = activeVehicle.formattedMessages.replace(/<[^>]*>/g, "\n").split("\n")
+            var seeded = []
+            for (var i = lines.length - 1; i >= 0 && seeded.length < 50; i--) {
+                var ln = lines[i].trim()
+                if (ln.length > 0) {
+                    seeded.push({
+                        text: ln,
+                        timestamp: Qt.formatDateTime(new Date(), "hh:mm:ss"),
+                        severity: "INFO"
+                    })
+                }
+            }
+            if (seeded.length > 0) {
+                messageHistory = seeded
+            }
+        }
     }
 
     Connections {
@@ -472,26 +613,13 @@ Item {
         function onNewFormattedMessage(formattedMessage) {
             var plain = formattedMessage.replace(/<[^>]*>/g, "").trim()
             if (plain.length > 0) {
-                root.latestWarningText = plain
-                var isErr = root.activeVehicle ? root.activeVehicle.messageTypeError : false
-                var isWarn = root.activeVehicle ? root.activeVehicle.messageTypeWarning : false
-                if (isErr) {
-                    root.latestWarningSeverity = "ERROR"
-                    root.errorCount++
-                } else if (isWarn) {
-                    root.latestWarningSeverity = "WARNING"
-                    root.warningCount++
-                } else {
-                    root.latestWarningSeverity = "INFO"
+                var sev = "INFO"
+                if (root.activeVehicle && root.activeVehicle.messageTypeError) {
+                    sev = "ERROR"
+                } else if (root.activeVehicle && root.activeVehicle.messageTypeWarning) {
+                    sev = "WARNING"
                 }
-
-                var list = root.messageHistory.slice(0, 49)
-                list.unshift({
-                    text: plain,
-                    timestamp: Qt.formatDateTime(new Date(), "hh:mm:ss"),
-                    severity: root.latestWarningSeverity
-                })
-                root.messageHistory = list
+                root.addCustomMessage(plain, sev)
             }
         }
     }

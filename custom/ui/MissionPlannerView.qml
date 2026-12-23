@@ -929,7 +929,7 @@ Item {
                 Layout.fillWidth: true
                 height: 38
                 radius: CompanyTheme.radiusSm
-                color: Qt.rgba(0.04, 0.06, 0.09, 0.85)
+                color: CompanyTheme.bgOverlayDark
                 border.color: CompanyTheme.borderGlass
                 border.width: 1
 
@@ -1084,7 +1084,7 @@ Item {
                 Layout.fillWidth: true
                 height: 52
                 radius: CompanyTheme.radiusSm
-                color: Qt.rgba(0.04, 0.06, 0.09, 0.85)
+                color: CompanyTheme.bgOverlayDark
                 border.color: CompanyTheme.borderGlass
                 border.width: 1
 
@@ -1191,7 +1191,7 @@ Item {
             Rectangle {
                 Layout.fillWidth: true
                 radius: CompanyTheme.radiusSm
-                color: Qt.rgba(0.04, 0.06, 0.09, 0.85)
+                color: CompanyTheme.bgOverlayDark
                 border.color: missionHealth.ready ? Qt.rgba(CompanyTheme.success.r, CompanyTheme.success.g, CompanyTheme.success.b, 0.3) : CompanyTheme.borderCard
                 border.width: 1
                 implicitHeight: healthCol.implicitHeight + 12

@@ -60,6 +60,7 @@ Item {
     }
 
     property bool followVehicle:             true
+    property bool seaLevelFovMode:           true
 
     clip: true
 
@@ -187,6 +188,99 @@ Item {
         }
 
         // --------------------------------------------------------------------
+        // Camera Ground/Sea FOV Footprint Polygon & MTI (Moving Target Indicator)
+        // --------------------------------------------------------------------
+        readonly property real _camAltM: {
+            if (!root._hasVehicle) return 25.0
+            var alt = (root.seaLevelFovMode && !isNaN(CompanyTelemetry.altitudeAMSL) && CompanyTelemetry.altitudeAMSL > 0.5)
+                      ? CompanyTelemetry.altitudeAMSL
+                      : CompanyTelemetry.altitudeRelative
+            return Math.max(5.0, isNaN(alt) ? 25.0 : alt)
+        }
+        readonly property bool _camLookingDown: !isNaN(CompanyTelemetry.gimbalPitch) && (CompanyTelemetry.gimbalPitch <= -2.0)
+        readonly property real _camPitchRad: Math.max(0.035, Math.min(1.57, Math.abs(CompanyTelemetry.gimbalPitch) * Math.PI / 180.0))
+        readonly property real _camYawDeg: ((CompanyTelemetry.heading || 0) + (CompanyTelemetry.gimbalBodyYaw || 0) + 360.0) % 360.0
+        readonly property real _camHfovDeg: CompanyTelemetry.hasRgbHfov ? CompanyTelemetry.rgbHfov : 45.0
+        readonly property real _camGroundDistM: Math.min(5000.0, _camAltM / Math.tan(_camPitchRad))
+        readonly property real _camSlantRangeM: Math.min(5500.0, _camAltM / Math.sin(_camPitchRad))
+        readonly property real _camHalfWidthM: Math.max(5.0, _camSlantRangeM * Math.tan((_camHfovDeg * 0.5) * Math.PI / 180.0))
+        readonly property real _camHalfDepthM: Math.min(2500.0, Math.max(6.0, (_camSlantRangeM * Math.tan((_camHfovDeg * 0.35) * Math.PI / 180.0)) / Math.max(0.25, Math.sin(_camPitchRad))))
+        readonly property var _mtiCoord: {
+            if (!root._hasVehicle || !root._hasValidCoord || !flightMap._camLookingDown) return QtPositioning.coordinate()
+            var rangeM = CompanyTelemetry.hasLrfDistance ? CompanyTelemetry.lrfDistance : flightMap._camGroundDistM
+            return root._vehicleCoord.atDistanceAndAzimuth(Math.min(5000.0, Math.max(2.0, rangeM)), flightMap._camYawDeg)
+        }
+
+        MapPolygon {
+            id: cameraFovPolygon
+            visible: root._hasVehicle && root._hasValidCoord && flightMap._camLookingDown
+            z: QGroundControl.zOrderMapItems
+            color: Qt.rgba(0.0, 0.85, 1.0, 0.16)
+            border.color: CompanyTheme.primary
+            border.width: 1.5
+            path: {
+                if (!root._hasVehicle || !root._hasValidCoord || !flightMap._camLookingDown) return []
+                var c = flightMap._mtiCoord
+                var yaw = flightMap._camYawDeg
+                var hw = flightMap._camHalfWidthM
+                var hd = flightMap._camHalfDepthM
+                var frontLeft  = c.atDistanceAndAzimuth(hd, yaw).atDistanceAndAzimuth(hw, (yaw - 90 + 360) % 360)
+                var frontRight = c.atDistanceAndAzimuth(hd, yaw).atDistanceAndAzimuth(hw, (yaw + 90) % 360)
+                var backRight  = c.atDistanceAndAzimuth(hd, (yaw + 180) % 360).atDistanceAndAzimuth(hw * 0.75, (yaw + 90) % 360)
+                var backLeft   = c.atDistanceAndAzimuth(hd, (yaw + 180) % 360).atDistanceAndAzimuth(hw * 0.75, (yaw - 90 + 360) % 360)
+                return [root._vehicleCoord, backLeft, frontLeft, frontRight, backRight]
+            }
+        }
+
+        MapQuickItem {
+            id: mtiTargetMarker
+            coordinate: flightMap._mtiCoord
+            visible: root._hasVehicle && root._hasValidCoord && flightMap._mtiCoord.isValid
+            z: QGroundControl.zOrderMapItems + 1
+            anchorPoint.x: mtiContainer.width / 2
+            anchorPoint.y: mtiContainer.height / 2
+
+            sourceItem: Item {
+                id: mtiContainer
+                width: 96
+                height: 44
+
+                Rectangle {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.top: parent.top
+                    width: 18
+                    height: 18
+                    radius: 2
+                    rotation: 45
+                    color: Qt.rgba(CompanyTheme.danger.r, CompanyTheme.danger.g, CompanyTheme.danger.b, 0.25)
+                    border.color: CompanyTheme.danger
+                    border.width: 2
+                }
+
+                Rectangle {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.bottom: parent.bottom
+                    height: 16
+                    implicitWidth: mtiLabel.implicitWidth + 10
+                    radius: 3
+                    color: Qt.rgba(0, 0, 0, 0.75)
+                    border.color: CompanyTheme.danger
+                    border.width: 1
+
+                    Text {
+                        id: mtiLabel
+                        anchors.centerIn: parent
+                        text: CompanyTelemetry.hasLrfDistance ? ("MTI " + CompanyTelemetry.lrfDistanceStr) : qsTr("MTI TARGET")
+                        color: "#FFFFFF"
+                        font.pointSize: 7
+                        font.bold: true
+                        font.family: CompanyTheme.fontMono
+                    }
+                }
+            }
+        }
+
+        // --------------------------------------------------------------------
         // Smart Return-to-Home Battery Range Ring
         // Dynamic circular range boundary based on live battery discharge & endurance
         // --------------------------------------------------------------------
@@ -229,6 +323,8 @@ Item {
         anchors.bottomMargin: 52
         mapControl: flightMap
         z: 10
+
+        WheelBlocker { }
     }
 
     // ------------------------------------------------------------------------
@@ -247,6 +343,8 @@ Item {
         border.width: 1
         implicitWidth: telemetryLayout.implicitWidth + CompanyTheme.spacingMd * 2
         implicitHeight: telemetryLayout.implicitHeight + CompanyTheme.spacingSm * 2
+
+        WheelBlocker { }
 
         ColumnLayout {
             id: telemetryLayout
@@ -356,6 +454,36 @@ Item {
                 }
 
                 Text {
+                    text: "•"
+                    color: CompanyTheme.textMuted
+                    font.pointSize: CompanyTheme.fontTiny
+                }
+
+                Text {
+                    text: "HDOP " + CompanyTelemetry.gpsHdopStr
+                    color: isNaN(CompanyTelemetry.gpsHdop) ? CompanyTheme.textMuted
+                         : (CompanyTelemetry.gpsHdop <= 1.5 ? CompanyTheme.success
+                         : (CompanyTelemetry.gpsHdop <= 2.5 ? CompanyTheme.warning : CompanyTheme.danger))
+                    font.pointSize: CompanyTheme.fontTiny
+                    font.family: CompanyTheme.fontMono
+                    font.bold: true
+                }
+
+                Text {
+                    text: "•"
+                    color: CompanyTheme.textMuted
+                    font.pointSize: CompanyTheme.fontTiny
+                }
+
+                Text {
+                    text: "HOME " + CompanyTelemetry.distToHomeStr
+                    color: CompanyTheme.textSecondary
+                    font.pointSize: CompanyTheme.fontTiny
+                    font.family: CompanyTheme.fontMono
+                    font.bold: true
+                }
+
+                Text {
                     visible: root._rthMaxRadiusMeters > 0
                     text: "•"
                     color: CompanyTheme.textMuted
@@ -366,6 +494,50 @@ Item {
                     visible: root._rthMaxRadiusMeters > 0
                     text: "RTH R: " + (root._rthMaxRadiusMeters >= 1000 ? (root._rthMaxRadiusMeters / 1000.0).toFixed(1) + "km" : Math.round(root._rthMaxRadiusMeters) + "m")
                     color: root._isBeyondRthRadius ? CompanyTheme.danger : (CompanyTelemetry.isLowEndurance ? CompanyTheme.warning : CompanyTheme.primary)
+                    font.pointSize: CompanyTheme.fontTiny
+                    font.family: CompanyTheme.fontMono
+                    font.bold: true
+                }
+            }
+
+            // Row 4: Drone Attitude (R/P/Y), Gimbal PAN, Battery V & A
+            RowLayout {
+                spacing: 8
+                visible: root._hasVehicle
+
+                Text {
+                    text: "R " + CompanyTelemetry.roll.toFixed(1) + "°  P " + CompanyTelemetry.pitch.toFixed(1) + "°  Y " + CompanyTelemetry.headingStr
+                    color: CompanyTheme.textSecondary
+                    font.pointSize: CompanyTheme.fontTiny
+                    font.family: CompanyTheme.fontMono
+                    font.bold: true
+                }
+
+                Text {
+                    text: "•"
+                    color: CompanyTheme.textMuted
+                    font.pointSize: CompanyTheme.fontTiny
+                }
+
+                Text {
+                    text: "PAN " + CompanyTelemetry.gimbalBodyYaw.toFixed(1) + "°"
+                    color: CompanyTheme.primary
+                    font.pointSize: CompanyTheme.fontTiny
+                    font.family: CompanyTheme.fontMono
+                    font.bold: true
+                }
+
+                Text {
+                    visible: CompanyTelemetry.hasBattery
+                    text: "•"
+                    color: CompanyTheme.textMuted
+                    font.pointSize: CompanyTheme.fontTiny
+                }
+
+                Text {
+                    visible: CompanyTelemetry.hasBattery
+                    text: CompanyTelemetry.batteryVoltageStr + " / " + CompanyTelemetry.batteryCurrentStr
+                    color: CompanyTheme.textSecondary
                     font.pointSize: CompanyTheme.fontTiny
                     font.family: CompanyTheme.fontMono
                     font.bold: true
@@ -391,6 +563,8 @@ Item {
         border.width: 1.5
         implicitWidth: rthBreachLayout.implicitWidth + 24
         implicitHeight: 32
+
+        WheelBlocker { }
 
         RowLayout {
             id: rthBreachLayout
@@ -429,6 +603,8 @@ Item {
         border.width: 1
         implicitWidth: notifLayout.implicitWidth + CompanyTheme.spacingMd * 2
         implicitHeight: notifLayout.implicitHeight + 10
+
+        WheelBlocker { }
 
         RowLayout {
             id: notifLayout
@@ -475,6 +651,8 @@ Item {
         border.width: 1
         implicitHeight: 28
         implicitWidth: mapTypeLayout.implicitWidth + 8
+
+        WheelBlocker { }
 
         RowLayout {
             id: mapTypeLayout
@@ -555,14 +733,15 @@ Item {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.rightMargin: CompanyTheme.spacingMd
-        anchors.bottomMargin: 52
+        // Clears the bottom telemetry strip plus DashboardView's GIMBAL and MISSION buttons stacked above it
+        anchors.bottomMargin: 170
         z: 10
-        radius: CompanyTheme.radiusSm
-        color: CompanyTheme.bgOverlayDark
-        border.color: CompanyTheme.borderCard
-        border.width: 1
+        radius: 12
+        color: CompanyTheme.bgGlass
         width: 38
         implicitHeight: toolRailColumn.implicitHeight + 12
+
+        WheelBlocker { }
 
         ColumnLayout {
             id: toolRailColumn
@@ -736,37 +915,37 @@ Item {
                 }
             }
 
-            // Button 6: Toggle Follow Vehicle
+            // Button 6: FOV Altitude Reference Toggle (SEA / AMSL vs REL / AGL)
             Rectangle {
-                id: followToggleBtn
-                Layout.preferredWidth: 28
+                id: fovRefBtn
+                Layout.preferredWidth: 34
                 Layout.preferredHeight: 28
                 radius: CompanyTheme.radiusSm
-                color: root.followVehicle ? CompanyTheme.primaryDim : (followMouseArea.containsMouse ? CompanyTheme.bgCardHover : CompanyTheme.bgCardSecondary)
-                border.color: root.followVehicle ? CompanyTheme.primary : CompanyTheme.borderCard
+                color: root.seaLevelFovMode ? Qt.rgba(0.0, 0.85, 1.0, 0.18) : CompanyTheme.bgCardSecondary
+                border.color: root.seaLevelFovMode ? CompanyTheme.primary : CompanyTheme.borderCard
                 border.width: 1
-                opacity: root._hasValidCoord ? 1.0 : 0.4
 
-                IconVector {
+                Text {
                     anchors.centerIn: parent
-                    name: "missions"
-                    size: 13
-                    color: root.followVehicle ? CompanyTheme.primary : (root._hasValidCoord ? CompanyTheme.textSecondary : CompanyTheme.textMuted)
+                    text: root.seaLevelFovMode ? qsTr("SEA") : qsTr("REL")
+                    color: root.seaLevelFovMode ? CompanyTheme.primary : CompanyTheme.textSecondary
+                    font.pointSize: 8
+                    font.bold: true
                 }
 
                 MouseArea {
-                    id: followMouseArea
+                    id: fovRefMouseArea
                     anchors.fill: parent
-                    enabled: root._hasValidCoord
                     hoverEnabled: true
-                    cursorShape: root._hasValidCoord ? Qt.PointingHandCursor : Qt.ArrowCursor
-                    onClicked: {
-                        root.followVehicle = !root.followVehicle
-                        if (root.followVehicle && root._hasValidCoord) {
-                            flightMap.center = root._vehicleCoord
-                        }
-                    }
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.seaLevelFovMode = !root.seaLevelFovMode
                 }
+
+                ToolTip.visible: fovRefMouseArea.containsMouse
+                ToolTip.delay: 250
+                ToolTip.text: root.seaLevelFovMode
+                              ? qsTr("Camera FOV using AMSL (Sea Level = 0 m). Click for Relative (AGL).")
+                              : qsTr("Camera FOV using Home-Relative altitude. Click for Sea Level (AMSL).")
             }
         }
     }

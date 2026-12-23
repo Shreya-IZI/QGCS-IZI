@@ -118,6 +118,9 @@ private:
     void _writeHeader();
     void _writeMetadataHeader();
     void _writeTelemetryRow();
+    void _writeBinFmtHeaders();
+    void _writeBinMsg(uint64_t timeUs, const QString &message);
+    uint64_t _currentBinTimeUs() const;
 
     bool        _loggingActive = false;
     int         _loggingRateHz = 1;
@@ -144,6 +147,7 @@ private:
 
     QFile              _csvFile;
     QTextStream        _csvStream;
+    QFile              _binFile;
     QTimer             _timer;
 
     QPointer<Vehicle>  _currentVehicle;

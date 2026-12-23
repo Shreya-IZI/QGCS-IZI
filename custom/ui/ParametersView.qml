@@ -582,7 +582,7 @@ Rectangle {
                         width: parent.width
                         height: 32
                         radius: 3
-                        color: catCol.isCurrentCat ? "#383838" : (catMouse.containsMouse ? CompanyTheme.bgCardHover : "#282828")
+                        color: catCol.isCurrentCat ? CompanyTheme.bgCardElevated : (catMouse.containsMouse ? CompanyTheme.bgCardHover : CompanyTheme.bgCardSecondary)
                         border.color: catCol.isCurrentCat ? CompanyTheme.borderActive : CompanyTheme.borderCard
 
                         RowLayout {
@@ -721,7 +721,7 @@ Rectangle {
 
             color: isSelected ? Qt.rgba(CompanyTheme.primary.r, CompanyTheme.primary.g, CompanyTheme.primary.b, 0.25)
                  : cellMouse.containsMouse ? CompanyTheme.bgCardHover
-                 : row % 2 === 0 ? "transparent" : Qt.rgba(1, 1, 1, 0.02)
+                 : row % 2 === 0 ? "transparent" : CompanyTheme.tintFaint
 
             // Bottom border line
             Rectangle {

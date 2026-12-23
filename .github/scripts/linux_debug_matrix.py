@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from pathlib import Path
 import sys
 
 from ci_bootstrap import ensure_tools_dir
@@ -18,12 +19,15 @@ ensure_tools_dir(__file__)
 
 from common.gh_actions import write_github_output
 
+_HAS_CUSTOM = (Path(__file__).resolve().parents[2] / "custom").is_dir()
+_STOCK_UI_EXCLUDE = "|StockUI" if _HAS_CUSTOM else ""
+
 COVERAGE_JOB: dict[str, str | int] = {
     "job_name": "Test + Coverage linux_gcc_64 Debug",
     "mode": "coverage",
     "timeout_minutes": 120,
     "configure_extra": "",
-    "exclude_labels": "Flaky|Network",
+    "exclude_labels": f"Flaky|Network{_STOCK_UI_EXCLUDE}",
 }
 
 SANITIZER_JOB: dict[str, str | int] = {
@@ -33,7 +37,7 @@ SANITIZER_JOB: dict[str, str | int] = {
     # QGC_TEST_DETECT_LEAKS=ON opts in to LSan; the default suppresses it per-test
     # so that non-sanitizer runs don't fail on expected Qt object leaks.
     "configure_extra": "-DQGC_ENABLE_ASAN=ON -DQGC_ENABLE_UBSAN=ON -DQGC_TEST_DETECT_LEAKS=ON",
-    "exclude_labels": "Flaky|Network|NoSanitizer",
+    "exclude_labels": f"Flaky|Network|NoSanitizer{_STOCK_UI_EXCLUDE}",
 }
 
 

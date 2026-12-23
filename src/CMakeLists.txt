@@ -181,10 +181,15 @@ target_compile_definitions(${CMAKE_PROJECT_NAME}
 # Target Properties
 # ============================================================================
 
+set(_qgc_output_name "${CMAKE_PROJECT_NAME}")
+if(WIN32 AND DEFINED QGC_WINDOWS_EXE_NAME AND NOT QGC_WINDOWS_EXE_NAME STREQUAL "")
+    set(_qgc_output_name "${QGC_WINDOWS_EXE_NAME}")
+endif()
+
 set_target_properties(${CMAKE_PROJECT_NAME}
     PROPERTIES
         QT_RESOURCE_PREFIX "/qml"
-        OUTPUT_NAME ${CMAKE_PROJECT_NAME}
+        OUTPUT_NAME "${_qgc_output_name}"
 )
 
 # Helper STATIC libs declare their own tailored PCH; REUSE_FROM is impractical
