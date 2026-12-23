@@ -3,6 +3,8 @@
 #include <QtCore/QCryptographicHash>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDir>
+#include <QtCore/QFile>
+#include <QtCore/QFileInfo>
 #include <QtCore/QStandardPaths>
 #include <QtCore/QThread>
 
@@ -65,8 +67,11 @@ bool RunGuard::tryToRun()
     }
 
     if (_lockFile.tryLock(0)) {
+        qInfo() << "RunGuard: Acquired single-instance lock:" << _lockFilePath << "PID:" << QCoreApplication::applicationPid();
         return true;
     }
+
+    qWarning() << "RunGuard: Initial tryLock failed for" << _lockFilePath << "error:" << _lockFile.error();
 
 #if !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
 #if defined(Q_OS_UNIX)
@@ -85,18 +90,39 @@ bool RunGuard::tryToRun()
         return _lockFile.tryLock(0);
     }
 #elif defined(Q_OS_WIN)
-    // If another instance holds the lock on Windows, terminate the stale/hung process and take over cleanly
+    // Inspect lock holder on Windows: recover safely from stale/corrupt/recycled locks
+    // without terminating unrelated processes or killing an active flight instance.
     qint64 existingPid = 0;
     QString existingHost, existingApp;
-    if (_lockFile.getLockInfo(&existingPid, &existingHost, &existingApp) && existingPid > 0 && existingPid != QCoreApplication::applicationPid()) {
-        qWarning() << "Previous IZI GCS instance (PID" << existingPid << ") detected. Performing clean takeover...";
-        HANDLE hProcess = ::OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, static_cast<DWORD>(existingPid));
+    const bool gotInfo = _lockFile.getLockInfo(&existingPid, &existingHost, &existingApp);
+    qInfo() << "RunGuard (Win): gotInfo=" << gotInfo << "existingPid=" << existingPid << "existingApp=" << existingApp;
+
+    bool activeSameApp = false;
+    if (gotInfo && existingPid > 0 && existingPid != QCoreApplication::applicationPid()) {
+        HANDLE hProcess = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, static_cast<DWORD>(existingPid));
         if (hProcess != nullptr) {
-            ::TerminateProcess(hProcess, 0);
-            ::WaitForSingleObject(hProcess, 1000);
+            const DWORD waitRes = ::WaitForSingleObject(hProcess, 0);
+            if (waitRes == WAIT_TIMEOUT) {
+                wchar_t selfPath[MAX_PATH] = {};
+                wchar_t otherPath[MAX_PATH] = {};
+                DWORD otherSize = MAX_PATH;
+                const DWORD selfLen = ::GetModuleFileNameW(nullptr, selfPath, MAX_PATH);
+                if (selfLen > 0 && ::QueryFullProcessImageNameW(hProcess, 0, otherPath, &otherSize)) {
+                    const QString selfExe = QFileInfo(QString::fromWCharArray(selfPath)).fileName();
+                    const QString otherExe = QFileInfo(QString::fromWCharArray(otherPath, static_cast<int>(otherSize))).fileName();
+                    activeSameApp = (selfExe.compare(otherExe, Qt::CaseInsensitive) == 0);
+                    qInfo() << "RunGuard (Win): selfExe=" << selfExe << "otherExe=" << otherExe << "activeSameApp=" << activeSameApp;
+                }
+            }
             ::CloseHandle(hProcess);
         }
-        _lockFile.removeStaleLockFile();
+    }
+
+    if (!activeSameApp) {
+        qWarning() << "RunGuard (Win): Removing stale lock file (no active matching instance):" << _lockFilePath;
+        if (!_lockFile.removeStaleLockFile()) {
+            QFile::remove(_lockFilePath);
+        }
         return _lockFile.tryLock(0);
     }
 #endif
