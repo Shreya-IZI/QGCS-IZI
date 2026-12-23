@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtMultimedia
+import QtPositioning
 import QGroundControl
 import QGroundControl.Controls
 import Company.UI

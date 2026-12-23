@@ -4017,7 +4017,7 @@ Item {
                                     Layout.fillWidth: true
                                     label: qsTr("RTK Base IP / Host")
                                     mono: true
-                                    text: root._netSettings ? root._netSettings.rtkTcpHost : "127.0.0.1"
+                                    value: root._netSettings ? root._netSettings.rtkTcpHost : "127.0.0.1"
                                 }
 
                                 SettingsField {
@@ -4025,7 +4025,7 @@ Item {
                                     Layout.preferredWidth: 120
                                     label: qsTr("TCP Port")
                                     mono: true
-                                    text: root._netSettings ? root._netSettings.rtkTcpPort.toString() : "2101"
+                                    value: root._netSettings ? root._netSettings.rtkTcpPort.toString() : "2101"
                                 }
 
                                 SettingsButton {
