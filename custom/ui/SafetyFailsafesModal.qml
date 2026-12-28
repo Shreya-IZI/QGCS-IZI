@@ -27,26 +27,61 @@ Item {
     anchors.fill: parent
     z: 1000
 
-    FactPanelController {
-        id: controller
+    // FactPanelController binds to the active vehicle once, at construction. This modal is created before any vehicle
+    // connects, so the controller is rebuilt per vehicle once that vehicle's parameters have been loaded.
+    readonly property var _activeVehicle: QGroundControl.multiVehicleManager.activeVehicle
+    readonly property bool _paramsReady: _activeVehicle && _activeVehicle.parameterManager
+                                         && _activeVehicle.parameterManager.parametersReady
+    readonly property bool failsafeParamsReady: controllerInstantiator.object !== null
+
+    Instantiator {
+        id: controllerInstantiator
+        model: root._paramsReady ? [root._activeVehicle.id] : []
+        delegate: FactPanelController { }
+    }
+
+    function _paramFact(name) {
+        var controller = controllerInstantiator.object as FactPanelController
+        return controller ? controller.getParameterFact(-1, name, false) : null
     }
 
     // --- Safety Parameter Fact Resolvers (ArduPilot & PX4) ---
-    readonly property var factFsThrEnable:   controller.getParameterFact(-1, "FS_THR_ENABLE", false)
-    readonly property var factNavRclAct:     controller.getParameterFact(-1, "NAV_RCL_ACT", false)
-    readonly property var factFsGcsEnable:   controller.getParameterFact(-1, "FS_GCS_ENABLE", false)
-    readonly property var factNavDllAct:     controller.getParameterFact(-1, "NAV_DLL_ACT", false)
-    readonly property var factBattFsLow:     controller.getParameterFact(-1, "BATT_FS_LOW_ACT", false)
-    readonly property var factBattFsCrit:    controller.getParameterFact(-1, "BATT_FS_CRT_ACT", false)
-    readonly property var factComLowBatAct:  controller.getParameterFact(-1, "COM_LOW_BAT_ACT", false)
-    readonly property var factBattLowVolt:   controller.getParameterFact(-1, "BATT_LOW_VOLT", false)
-    readonly property var factBattCrtVolt:   controller.getParameterFact(-1, "BATT_CRT_VOLT", false)
-    readonly property var factFenceEnable:   controller.getParameterFact(-1, "FENCE_ENABLE", false)
-    readonly property var factFenceAction:   controller.getParameterFact(-1, "FENCE_ACTION", false)
-    readonly property var factGfAction:      controller.getParameterFact(-1, "GF_ACTION", false)
-    readonly property var factRtlAltM:       controller.getParameterFact(-1, "RTL_ALT_M", false)
-    readonly property var factRtlAlt:        controller.getParameterFact(-1, "RTL_ALT", false)
-    readonly property var factRtlReturnAlt:  controller.getParameterFact(-1, "RTL_RETURN_ALT", false)
+    readonly property var factFsThrEnable:   _paramFact("FS_THR_ENABLE")
+    readonly property var factNavRclAct:     _paramFact("NAV_RCL_ACT")
+    readonly property var factFsGcsEnable:   _paramFact("FS_GCS_ENABLE")
+    readonly property var factNavDllAct:     _paramFact("NAV_DLL_ACT")
+    readonly property var factBattFsLow:     _paramFact("BATT_FS_LOW_ACT")
+    readonly property var factBattFsCrit:    _paramFact("BATT_FS_CRT_ACT")
+    readonly property var factComLowBatAct:  _paramFact("COM_LOW_BAT_ACT")
+    readonly property var factBattLowVolt:   _paramFact("BATT_LOW_VOLT")
+    readonly property var factBattCrtVolt:   _paramFact("BATT_CRT_VOLT")
+    readonly property var factFenceEnable:   _paramFact("FENCE_ENABLE")
+    readonly property var factFenceAction:   _paramFact("FENCE_ACTION")
+    readonly property var factGfAction:      _paramFact("GF_ACTION")
+    readonly property var factRtlAltM:       _paramFact("RTL_ALT_M")
+    readonly property var factRtlAlt:        _paramFact("RTL_ALT")
+    readonly property var factRtlReturnAlt:  _paramFact("RTL_RETURN_ALT")
+
+    readonly property var factBattLowMah:    _paramFact("BATT_LOW_MAH")
+
+    /// Names of the failsafes that are switched off or that the vehicle does not report
+    readonly property var disabledFailsafes: {
+        var disabled = []
+        if (!_isAbove(factFsThrEnable || factNavRclAct, 0)) disabled.push(qsTr("RC loss"))
+        if (!_isAbove(factFsGcsEnable || factNavDllAct, 0)) disabled.push(qsTr("GCS loss"))
+        // ArduPilot's low battery action never triggers unless a voltage or capacity threshold is also set
+        var batteryActive = factBattFsLow
+                ? _isAbove(factBattFsLow, 0) && (_isAbove(factBattLowVolt, 0) || _isAbove(factBattLowMah, 0))
+                : _isAbove(factComLowBatAct, 0)
+        if (!batteryActive) disabled.push(qsTr("Low battery"))
+        // PX4 GF_ACTION 1 only warns
+        if (!(factFenceEnable ? _isAbove(factFenceEnable, 0) : _isAbove(factGfAction, 1))) disabled.push(qsTr("Geofence"))
+        return disabled
+    }
+
+    function _isAbove(fact, limit) {
+        return fact ? fact.value > limit : false
+    }
 
     // Formatted Failsafe Strings
     function getRcFailsafeAction() {
@@ -114,7 +149,7 @@ Item {
             default: lowAct = qsTr("Action %1").arg(factBattFsLow.value); break
             }
             var lowVolt = (factBattLowVolt && factBattLowVolt.value > 0) ? (factBattLowVolt.value.toFixed(1) + "V") : "20%"
-            actions.push(qsTr("Low: %1 (%2)").arg(lowAct, lowVolt))
+            actions.push(qsTr("Low: %1 (%2)").arg(lowAct).arg(lowVolt))
         }
         if (factBattFsCrit && factBattFsCrit.value !== undefined) {
             var critAct = ""
@@ -126,7 +161,7 @@ Item {
             default: critAct = qsTr("Action %1").arg(factBattFsCrit.value); break
             }
             var critVolt = (factBattCrtVolt && factBattCrtVolt.value > 0) ? (factBattCrtVolt.value.toFixed(1) + "V") : "10%"
-            actions.push(qsTr("Critical: %1 (%2)").arg(critAct, critVolt))
+            actions.push(qsTr("Critical: %1 (%2)").arg(critAct).arg(critVolt))
         }
         if (factComLowBatAct && factComLowBatAct.value !== undefined) {
             switch (factComLowBatAct.value) {
@@ -182,18 +217,12 @@ Item {
     }
 
     function getRtlAltitudeSummary() {
-        if (factRtlAltM && factRtlAltM.value !== undefined) {
-            return factRtlAltM.value > 0 ? (factRtlAltM.value + " m AGL") : qsTr("Current Flight Altitude")
+        // Fact values are already converted to the user's units, so show the fact's own unit label
+        var fact = factRtlAltM || factRtlAlt || factRtlReturnAlt
+        if (fact) {
+            return fact.value > 0 ? qsTr("%1 %2 AGL").arg(fact.valueString).arg(fact.units) : qsTr("Current Flight Altitude")
         }
-        if (factRtlAlt && factRtlAlt.value !== undefined) {
-            // cm to meters
-            var altM = factRtlAlt.value / 100.0
-            return altM > 0 ? (altM.toFixed(1) + " m AGL") : qsTr("Current Flight Altitude")
-        }
-        if (factRtlReturnAlt && factRtlReturnAlt.value !== undefined) {
-            return factRtlReturnAlt.value + " m AGL"
-        }
-        return qsTr("30.0 m AGL (Default)")
+        return qsTr("Not reported by vehicle")
     }
 
     // --- Dimmed Backdrop ---
@@ -217,7 +246,7 @@ Item {
     Rectangle {
         id: modalCard
         anchors.centerIn: parent
-        width: Math.min(parent.width - 48, 760)
+        width: Math.min(parent.width - 48, 880)
         height: Math.min(parent.height - 48, 640)
         radius: CompanyTheme.radiusMd
         color: CompanyTheme.bgCardElevated
@@ -281,12 +310,11 @@ Item {
                     Text {
                         text: {
                             if (!CompanyTelemetry.hasVehicle) return qsTr("STANDBY • NO VEHICLE CONNECTED")
-                            return qsTr("UAS #%1 • %2 • %3 • FIX: %4").arg(
-                                CompanyTelemetry.vehicleId,
-                                CompanyTelemetry.armed ? qsTr("ARMED") : qsTr("DISARMED"),
-                                CompanyTelemetry.flightMode.toUpperCase(),
-                                CompanyTelemetry.gpsFixType
-                            )
+                            return qsTr("UAS #%1 • %2 • %3 • FIX: %4")
+                                .arg(CompanyTelemetry.vehicleId)
+                                .arg(CompanyTelemetry.armed ? qsTr("ARMED") : qsTr("DISARMED"))
+                                .arg(CompanyTelemetry.flightMode.toUpperCase())
+                                .arg(CompanyTelemetry.gpsFixType)
                         }
                         color: CompanyTelemetry.hasVehicle ? (CompanyTelemetry.armed ? CompanyTheme.danger : CompanyTheme.success) : CompanyTheme.textMuted
                         font.pointSize: CompanyTheme.fontTiny
@@ -410,6 +438,8 @@ Item {
                             color: CompanyTheme.textSecondary
                             font.pointSize: 9
                             font.family: CompanyTheme.fontMono
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
                         }
                     }
                 }
@@ -488,6 +518,8 @@ Item {
                             color: CompanyTelemetry.isSignalCritical ? CompanyTheme.danger : CompanyTheme.textSecondary
                             font.pointSize: 9
                             font.family: CompanyTheme.fontMono
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
                         }
                     }
                 }
@@ -570,6 +602,8 @@ Item {
                             color: CompanyTheme.textSecondary
                             font.pointSize: 9
                             font.family: CompanyTheme.fontMono
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
                         }
                     }
                 }
@@ -651,6 +685,8 @@ Item {
                             color: CompanyTheme.textSecondary
                             font.pointSize: 9
                             font.family: CompanyTheme.fontMono
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
                         }
                     }
                 }
@@ -683,6 +719,7 @@ Item {
                         font.pointSize: 9.5
                         font.bold: true
                         font.family: CompanyTheme.fontMono
+                        elide: Text.ElideRight
                         Layout.fillWidth: true
                     }
 
@@ -702,11 +739,15 @@ Item {
             }
 
             // 3. Emergency Actions Bottom Row: RTL, Land, E-Stop, Configure
-            RowLayout {
+            // Two rows on narrow windows so the motor kill button is never clipped
+            GridLayout {
                 Layout.fillWidth: true
-                spacing: CompanyTheme.spacingSm
+                columns: modalCard.width >= 840 ? 4 : 2
+                columnSpacing: CompanyTheme.spacingSm
+                rowSpacing: CompanyTheme.spacingSm
 
                 CompanyButton {
+                    Layout.fillWidth: true
                     text: qsTr("Full Vehicle Setup...")
                     isOutline: true
                     onClicked: {
@@ -715,10 +756,9 @@ Item {
                     }
                 }
 
-                Item { Layout.fillWidth: true }
-
                 // Quick RTL
                 CompanyButton {
+                    Layout.fillWidth: true
                     text: qsTr("TRIGGER RTL")
                     enabled: CompanyTelemetry.hasVehicle && CompanyTelemetry.armed
                     customColor: CompanyTheme.warning
@@ -730,6 +770,7 @@ Item {
 
                 // Quick Land
                 CompanyButton {
+                    Layout.fillWidth: true
                     text: qsTr("TRIGGER LAND")
                     enabled: CompanyTelemetry.hasVehicle && CompanyTelemetry.armed
                     customColor: CompanyTheme.warning
@@ -741,6 +782,7 @@ Item {
 
                 // EMERGENCY MOTOR KILL
                 CompanyButton {
+                    Layout.fillWidth: true
                     text: qsTr("KILL MOTORS (E-STOP)")
                     enabled: CompanyTelemetry.hasVehicle && CompanyTelemetry.armed
                     isDanger: true

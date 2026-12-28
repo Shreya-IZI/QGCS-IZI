@@ -4,6 +4,7 @@ import Company.UI
 import QGroundControl
 import QGroundControl.Controls
 import QGroundControl.FlightMap
+import QGroundControl.Geo
 import QGroundControl.PlanView
 import QtLocation
 import QtPositioning
@@ -203,70 +204,73 @@ Item {
         }
     }
 
-    function exportFleetPlanName() {
-        var fname = planMasterController ? planMasterController.currentPlanFileName : "";
-        if (fname && fname.length > 0) {
-            return fname;
-        }
-        return root._activeVehicle ? ("UAS #" + root._activeVehicle.id + " Mission") : "Saved Mission Plan";
-    }
-
-    function exportFleetWaypoints() {
-        var result = [];
-        if (!root._visualItems || root._visualItems.count <= 1) {
-            return result;
-        }
-        var defaultAlt = 30.0;
-        if (QGroundControl.settingsManager && QGroundControl.settingsManager.appSettings && QGroundControl.settingsManager.appSettings.defaultMissionItemAltitude) {
-            var d = Number(QGroundControl.settingsManager.appSettings.defaultMissionItemAltitude.rawValue);
-            if (isFinite(d) && d > 0) defaultAlt = d;
-        }
-        for (var i = 1; i < root._visualItems.count && result.length < 200; ++i) {
-            var itm = root._visualItems.get(i);
-            if (!itm) continue;
-            var itemAlt = defaultAlt;
-            if (itm.altitude && isFinite(Number(itm.altitude.rawValue)) && Number(itm.altitude.rawValue) > 0) {
-                itemAlt = Number(itm.altitude.rawValue);
-            } else if (itm.cameraCalc && itm.cameraCalc.distanceToSurface && isFinite(Number(itm.cameraCalc.distanceToSurface.rawValue)) && Number(itm.cameraCalc.distanceToSurface.rawValue) > 0) {
-                itemAlt = Number(itm.cameraCalc.distanceToSurface.rawValue);
-            }
-            if (itm.isComplexItem && itm.visualTransectPoints && itm.visualTransectPoints.length > 0) {
-                var pts = itm.visualTransectPoints;
-                for (var p = 0; p < pts.length && result.length < 200; ++p) {
-                    var pt = pts[p];
-                    if (pt && isFinite(Number(pt.latitude)) && isFinite(Number(pt.longitude)) && (Math.abs(pt.latitude) > 0.0001 || Math.abs(pt.longitude) > 0.0001)) {
-                        result.push({
-                            "lat": Number(pt.latitude),
-                            "lng": Number(pt.longitude),
-                            "alt": itemAlt,
-                            "command": "SURVEY"
-                        });
-                    }
-                }
-            } else if (itm.coordinate && itm.coordinate.isValid) {
-                var lat = Number(itm.coordinate.latitude);
-                var lng = Number(itm.coordinate.longitude);
-                if (isFinite(lat) && isFinite(lng) && (Math.abs(lat) > 0.0001 || Math.abs(lng) > 0.0001)) {
-                    var cmd = itm.isTakeoffItem ? "TAKEOFF" : (itm.commandName ? String(itm.commandName) : "WAYPOINT");
-                    result.push({
-                        "lat": lat,
-                        "lng": lng,
-                        "alt": itemAlt,
-                        "command": cmd
-                    });
-                }
-            }
-        }
-        return result;
-    }
-
-    function _syncMissionPlanToFleet() {
-        if (!FleetSession.authenticated || !FleetSession.accessToken) {
+    function _applySafetyGeoFence(centerCoord) {
+        if (!planMasterController || !planMasterController.geoFenceController) {
             return;
         }
-        var waypoints = root.exportFleetWaypoints();
-        if (waypoints.length > 0) {
-            FleetSyncManager.publishFlightPlan(FleetSession.accessToken, root.exportFleetPlanName(), waypoints);
+        var gfc = planMasterController.geoFenceController;
+        var netSettings = (typeof CompanyNetworkSettings !== "undefined" && CompanyNetworkSettings) ? CompanyNetworkSettings : null;
+        if (!netSettings || !netSettings.geoFenceEnabled) {
+            if (gfc.circles && gfc.circles.count > 0) {
+                gfc.removeAll();
+            }
+            return;
+        }
+        var radiusM = Number(netSettings.geoFenceRadiusM);
+        if (!isFinite(radiusM) || radiusM < 10.0) {
+            return;
+        }
+        var fenceCenter = (root._hasVehicle && root._activeVehicle && root._activeVehicle.coordinate && root._activeVehicle.coordinate.isValid)
+            ? root._activeVehicle.coordinate
+            : root._homeLaunchCoordinate(centerCoord);
+        if (!fenceCenter || !fenceCenter.isValid) {
+            fenceCenter = centerCoord;
+        }
+        if (!fenceCenter || !fenceCenter.isValid) {
+            return;
+        }
+
+        // Replace existing fence circles with the configured diameter circle
+        if (gfc.circles && gfc.circles.count > 0) {
+            gfc.removeAll();
+        }
+        var topLeft = fenceCenter.atDistanceAndAzimuth(radiusM, 315);
+        var bottomRight = fenceCenter.atDistanceAndAzimuth(radiusM, 135);
+        gfc.addInclusionCircle(topLeft, bottomRight);
+        if (gfc.circles && gfc.circles.count > 0) {
+            var circle = gfc.circles.get(0);
+            if (circle) {
+                circle.center = fenceCenter;
+                if (circle.radius) {
+                    circle.radius.rawValue = radiusM;
+                }
+                circle.interactive = false;
+            }
+        }
+        gfc.clearAllInteractive();
+
+        // Also sync autopilot circular fence parameters if a vehicle is connected
+        if (root._hasVehicle && root._activeVehicle && root._activeVehicle.parameterManager) {
+            var pm = root._activeVehicle.parameterManager;
+            if (pm.parameterExists(-1, "FENCE_ENABLE")) {
+                pm.getParameter(-1, "FENCE_ENABLE").rawValue = 1;
+            }
+            if (pm.parameterExists(-1, "FENCE_RADIUS")) {
+                pm.getParameter(-1, "FENCE_RADIUS").rawValue = radiusM;
+            }
+            if (pm.parameterExists(-1, "GF_MAX_HOR_DIST")) {
+                pm.getParameter(-1, "GF_MAX_HOR_DIST").rawValue = radiusM;
+            }
+        }
+    }
+
+    Connections {
+        target: (typeof CompanyNetworkSettings !== "undefined" && CompanyNetworkSettings) ? CompanyNetworkSettings : null
+        function onGeoFenceEnabledChanged() {
+            root._applySafetyGeoFence(root._activeCenterCoord());
+        }
+        function onGeoFenceDiameterMChanged() {
+            root._applySafetyGeoFence(root._activeCenterCoord());
         }
     }
 
@@ -275,11 +279,13 @@ Item {
     // ====================================================================
     function _executeUpload() {
         root._ensureTakeoffAndReturnHome(_activeCenterCoord());
+        root._applySafetyGeoFence(_activeCenterCoord());
         root._autoSaveMissionOnUpload();
         if (root._missionController && root._missionController.sendToVehiclePreCheck() === MissionController.SendToVehiclePreCheckStateFirwmareVehicleMismatch) {
             QGroundControl.showMessageDialog(root, qsTr("Plan Upload Mismatch"), qsTr("This Plan was created for a different firmware or vehicle type than the vehicle you are uploading to.\n\nClick 'Ok' to upload the Plan anyway."), Dialog.Ok | Dialog.Cancel, function () {
                 root._missionCompleted = false;
                 root._wasExecutingMission = false;
+                root._applySafetyGeoFence(_activeCenterCoord());
                 planMasterController.sendToVehicle();
                 root._syncMissionPlanToFleet();
                 root.missionUploaded();
@@ -331,6 +337,28 @@ Item {
         return false;
     }
 
+    function _syncMissionPlanToFleet() {
+        var waypoints = root.exportFleetWaypoints();
+        if (waypoints.length === 0) {
+            return;
+        }
+        var planName = root.exportFleetPlanName();
+        var ownerId = (FleetSession.user && FleetSession.user.id) ? String(FleetSession.user.id) : "local-operator";
+        var vehicleLabel = root._activeVehicle ? ("UAS #" + root._activeVehicle.id) : "";
+
+        // Always persist mission plan locally in SQLite + queue for VisionLink cloud sync (works offline/guest)
+        if (typeof VisionLinkLocalDb !== "undefined" && VisionLinkLocalDb && VisionLinkLocalDb.ready) {
+            VisionLinkLocalDb.upsertMission("", ownerId, planName, "planned", waypoints, "", vehicleLabel);
+            if (typeof VisionLinkSyncWorker !== "undefined" && VisionLinkSyncWorker) {
+                VisionLinkSyncWorker.syncNow();
+            }
+        }
+
+        if (FleetSession.authenticated && FleetSession.accessToken) {
+            FleetSyncManager.publishFlightPlan(FleetSession.accessToken, planName, waypoints);
+        }
+    }
+
     // ====================================================================
     // 2. FULL-BLEED INTERACTIVE MISSION FLIGHTMAP (QGC PlanView Canvas)
     // ====================================================================
@@ -362,6 +390,100 @@ Item {
         } else {
             planMasterController.removeAll();
         }
+    }
+
+    function exportFleetPlanName() {
+        var fname = planMasterController ? planMasterController.currentPlanFileName : "";
+        if (fname && fname.length > 0) {
+            return fname;
+        }
+        return root._activeVehicle ? ("UAS #" + root._activeVehicle.id + " Mission") : "Saved Mission Plan";
+    }
+
+    function exportFleetWaypoints() {
+        var result = [];
+        if (!root._visualItems || root._visualItems.count <= 1) {
+            return result;
+        }
+        var defaultAlt = 30.0;
+        if (QGroundControl.settingsManager && QGroundControl.settingsManager.appSettings && QGroundControl.settingsManager.appSettings.defaultMissionItemAltitude) {
+            var d = Number(QGroundControl.settingsManager.appSettings.defaultMissionItemAltitude.rawValue);
+            if (isFinite(d) && d > 0)
+                defaultAlt = d;
+        }
+        for (var i = 1; i < root._visualItems.count && result.length < 200; ++i) {
+            var itm = root._visualItems.get(i);
+            if (!itm)
+                continue;
+            var itemAlt = defaultAlt;
+            if (itm.altitude && isFinite(Number(itm.altitude.rawValue)) && Number(itm.altitude.rawValue) > 0) {
+                itemAlt = Number(itm.altitude.rawValue);
+            } else if (itm.cameraCalc && itm.cameraCalc.distanceToSurface && isFinite(Number(itm.cameraCalc.distanceToSurface.rawValue)) && Number(itm.cameraCalc.distanceToSurface.rawValue) > 0) {
+                itemAlt = Number(itm.cameraCalc.distanceToSurface.rawValue);
+            }
+            if (!itm.isSimpleItem && itm.visualTransectPoints && itm.visualTransectPoints.length > 0) {
+                var pts = itm.visualTransectPoints;
+                for (var p = 0; p < pts.length && result.length < 200; ++p) {
+                    var pt = pts[p];
+                    if (pt && isFinite(Number(pt.latitude)) && isFinite(Number(pt.longitude)) && (Math.abs(pt.latitude) > 0.0001 || Math.abs(pt.longitude) > 0.0001)) {
+                        result.push({
+                            "lat": Number(pt.latitude),
+                            "lng": Number(pt.longitude),
+                            "alt": itemAlt,
+                            "command": "SURVEY"
+                        });
+                    }
+                }
+            } else if (!itm.isSimpleItem && itm.flightPathSegments && itm.flightPathSegments.count > 0) {
+                for (var s = 0; s < itm.flightPathSegments.count && result.length < 200; ++s) {
+                    var seg = itm.flightPathSegments.get(s);
+                    if (seg && seg.coordinate1 && seg.coordinate1.isValid) {
+                        var sLat = Number(seg.coordinate1.latitude);
+                        var sLng = Number(seg.coordinate1.longitude);
+                        if (isFinite(sLat) && isFinite(sLng) && (Math.abs(sLat) > 0.0001 || Math.abs(sLng) > 0.0001)) {
+                            result.push({
+                                "lat": sLat,
+                                "lng": sLng,
+                                "alt": itemAlt,
+                                "command": "SURVEY"
+                            });
+                        }
+                    }
+                    if (s === itm.flightPathSegments.count - 1 && seg && seg.coordinate2 && seg.coordinate2.isValid && result.length < 200) {
+                        var eLat = Number(seg.coordinate2.latitude);
+                        var eLng = Number(seg.coordinate2.longitude);
+                        if (isFinite(eLat) && isFinite(eLng) && (Math.abs(eLat) > 0.0001 || Math.abs(eLng) > 0.0001)) {
+                            result.push({
+                                "lat": eLat,
+                                "lng": eLng,
+                                "alt": itemAlt,
+                                "command": "SURVEY"
+                            });
+                        }
+                    }
+                }
+            } else if (itm.coordinate && itm.coordinate.isValid) {
+                var lat = Number(itm.coordinate.latitude);
+                var lng = Number(itm.coordinate.longitude);
+                if (isFinite(lat) && isFinite(lng) && (Math.abs(lat) > 0.0001 || Math.abs(lng) > 0.0001)) {
+                    var cmd = itm.isTakeoffItem ? "TAKEOFF" : (itm.commandName ? String(itm.commandName) : "WAYPOINT");
+                    result.push({
+                        "lat": lat,
+                        "lng": lng,
+                        "alt": itemAlt,
+                        "command": cmd
+                    });
+                }
+            } else if (itm.commandName && String(itm.commandName).toLowerCase().indexOf("return") !== -1 && result.length > 0 && result.length < 200) {
+                result.push({
+                    "lat": result[0].lat,
+                    "lng": result[0].lng,
+                    "alt": itemAlt,
+                    "command": "RTL"
+                });
+            }
+        }
+        return result;
     }
 
     function generateCirclePath() {
@@ -1120,80 +1242,104 @@ Item {
                 Popup {
                     id: planMenu
 
+                    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+                    padding: 6
+                    width: 210
                     x: parent.width - width
                     y: parent.height + 6
-                    width: 210
-                    padding: 6
-                    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
 
                     background: Rectangle {
-                        color: CompanyTheme.bgCard
                         border.color: CompanyTheme.borderCard
                         border.width: 1
+                        color: CompanyTheme.bgCard
                         radius: CompanyTheme.radiusMd
                     }
-
                     contentItem: ColumnLayout {
                         spacing: 2
 
                         Repeater {
                             model: [
-                                { id: "open",     label: qsTr("Open Plan File..."),     enabled: true,                                      danger: false },
-                                { id: "save",     label: qsTr("Save Plan File..."),     enabled: root._itemCount > 0,                       danger: false },
-                                { id: "download", label: qsTr("Download from Vehicle"), enabled: root._hasVehicle && !root._syncInProgress, danger: false },
-                                { id: "takeoff",  label: qsTr("Insert Takeoff Item"),   enabled: true,                                      danger: false },
-                                { id: "land",     label: qsTr("Insert Land / RTL"),     enabled: true,                                      danger: false }
+                                {
+                                    id: "open",
+                                    label: qsTr("Open Plan File..."),
+                                    enabled: true,
+                                    danger: false
+                                },
+                                {
+                                    id: "save",
+                                    label: qsTr("Save Plan File..."),
+                                    enabled: root._itemCount > 0,
+                                    danger: false
+                                },
+                                {
+                                    id: "download",
+                                    label: qsTr("Download from Vehicle"),
+                                    enabled: root._hasVehicle && !root._syncInProgress,
+                                    danger: false
+                                },
+                                {
+                                    id: "takeoff",
+                                    label: qsTr("Insert Takeoff Item"),
+                                    enabled: true,
+                                    danger: false
+                                },
+                                {
+                                    id: "land",
+                                    label: qsTr("Insert Land / RTL"),
+                                    enabled: true,
+                                    danger: false
+                                }
                             ]
 
                             delegate: Rectangle {
                                 id: menuRow
+
                                 required property var modelData
+
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 32
+                                color: (menuRow.modelData.enabled && rowMouse.containsMouse) ? CompanyTheme.bgCardHover : "transparent"
                                 radius: CompanyTheme.radiusSm
-                                color: (menuRow.modelData.enabled && rowMouse.containsMouse)
-                                    ? CompanyTheme.bgCardHover
-                                    : "transparent"
 
                                 Text {
-                                    anchors.verticalCenter: parent.verticalCenter
                                     anchors.left: parent.left
                                     anchors.leftMargin: 10
                                     anchors.right: parent.right
                                     anchors.rightMargin: 10
-                                    text: menuRow.modelData.label
-                                    color: menuRow.modelData.enabled
-                                        ? CompanyTheme.textPrimary
-                                        : CompanyTheme.textMuted
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: menuRow.modelData.enabled ? CompanyTheme.textPrimary : CompanyTheme.textMuted
+                                    elide: Text.ElideRight
                                     font.pointSize: CompanyTheme.fontSmall
                                     font.weight: Font.Medium
-                                    elide: Text.ElideRight
+                                    text: menuRow.modelData.label
                                 }
 
                                 MouseArea {
                                     id: rowMouse
+
                                     anchors.fill: parent
-                                    hoverEnabled: true
-                                    enabled: menuRow.modelData.enabled
                                     cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                    enabled: menuRow.modelData.enabled
+                                    hoverEnabled: true
+
                                     onClicked: {
-                                        planMenu.close()
-                                        var actionId = menuRow.modelData.id
+                                        planMenu.close();
+                                        var actionId = menuRow.modelData.id;
                                         if (actionId === "open") {
-                                            planFileDialog.title = qsTr("Open Plan File")
-                                            planFileDialog.openForLoad()
+                                            planFileDialog.title = qsTr("Open Plan File");
+                                            planFileDialog.openForLoad();
                                         } else if (actionId === "save") {
-                                            planFileDialog.title = qsTr("Save Plan File")
-                                            planFileDialog.openForSave()
+                                            planFileDialog.title = qsTr("Save Plan File");
+                                            planFileDialog.openForSave();
                                         } else if (actionId === "download") {
-                                            root._userRequestedVehicleDownload = true
-                                            planMasterController.loadFromVehicle()
+                                            root._userRequestedVehicleDownload = true;
+                                            planMasterController.loadFromVehicle();
                                         } else if (actionId === "takeoff") {
-                                            var nextIdx = root._selectedVIIndex >= 0 ? (root._selectedVIIndex + 1) : root._itemCount
-                                            root._missionController.insertTakeoffItem(editorMap.center, nextIdx, true)
+                                            var nextIdx = root._selectedVIIndex >= 0 ? (root._selectedVIIndex + 1) : root._itemCount;
+                                            root._missionController.insertTakeoffItem(editorMap.center, nextIdx, true);
                                         } else if (actionId === "land") {
-                                            var landIdx = root._selectedVIIndex >= 0 ? (root._selectedVIIndex + 1) : root._itemCount
-                                            root._missionController.insertLandItem(editorMap.center, landIdx, true)
+                                            var landIdx = root._selectedVIIndex >= 0 ? (root._selectedVIIndex + 1) : root._itemCount;
+                                            root._missionController.insertLandItem(editorMap.center, landIdx, true);
                                         }
                                     }
                                 }
@@ -1201,42 +1347,42 @@ Item {
                         }
 
                         Rectangle {
+                            Layout.bottomMargin: 3
                             Layout.fillWidth: true
                             Layout.preferredHeight: 1
                             Layout.topMargin: 3
-                            Layout.bottomMargin: 3
                             color: CompanyTheme.borderSubtle
                         }
 
                         Rectangle {
                             Layout.fillWidth: true
                             Layout.preferredHeight: 32
+                            color: (root._itemCount > 0 && clearAllMenuMouse.containsMouse) ? Qt.rgba(CompanyTheme.danger.r, CompanyTheme.danger.g, CompanyTheme.danger.b, 0.18) : "transparent"
                             radius: CompanyTheme.radiusSm
-                            color: (root._itemCount > 0 && clearAllMenuMouse.containsMouse)
-                                ? Qt.rgba(CompanyTheme.danger.r, CompanyTheme.danger.g, CompanyTheme.danger.b, 0.18)
-                                : "transparent"
 
                             Text {
-                                anchors.verticalCenter: parent.verticalCenter
                                 anchors.left: parent.left
                                 anchors.leftMargin: 10
                                 anchors.right: parent.right
                                 anchors.rightMargin: 10
-                                text: qsTr("Clear All Waypoints")
+                                anchors.verticalCenter: parent.verticalCenter
                                 color: root._itemCount > 0 ? CompanyTheme.danger : CompanyTheme.textMuted
-                                font.pointSize: CompanyTheme.fontSmall
                                 font.bold: true
+                                font.pointSize: CompanyTheme.fontSmall
+                                text: qsTr("Clear All Waypoints")
                             }
 
                             MouseArea {
                                 id: clearAllMenuMouse
+
                                 anchors.fill: parent
-                                hoverEnabled: true
-                                enabled: root._itemCount > 0
                                 cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                enabled: root._itemCount > 0
+                                hoverEnabled: true
+
                                 onClicked: {
-                                    planMenu.close()
-                                    planMasterController.removeAll()
+                                    planMenu.close();
+                                    planMasterController.removeAll();
                                 }
                             }
                         }
@@ -1274,6 +1420,23 @@ Item {
             if (editorMap.center && editorMap.center.isValid) {
                 OpenSkyData.setMapCenter(editorMap.center.latitude, editorMap.center.longitude);
             }
+        }
+
+        // Automatic Safety GeoFence Boundary Circle (Settings -> Safety)
+        // Calculated from drone center point outward by the configured distance
+        MapCircle {
+            id: safetyGeoFenceCircle
+            readonly property var _net: (typeof CompanyNetworkSettings !== "undefined" && CompanyNetworkSettings) ? CompanyNetworkSettings : null
+            readonly property var _droneCenter: (root._hasVehicle && root._activeVehicle && root._activeVehicle.coordinate && root._activeVehicle.coordinate.isValid)
+                ? root._activeVehicle.coordinate
+                : root._homeLaunchCoordinate(editorMap.center)
+            center: (_droneCenter && _droneCenter.isValid) ? _droneCenter : editorMap.center
+            radius: _net ? _net.geoFenceRadiusM : 500.0
+            visible: _net !== null && _net.geoFenceEnabled && center && center.isValid && radius >= 10.0
+            color: Qt.rgba(0.95, 0.35, 0.15, 0.08)
+            border.color: "#f97316"
+            border.width: 2.5
+            z: QGroundControl.zOrderMapItems + 1
         }
 
         // Interactive Waypoint Placement on Map Click

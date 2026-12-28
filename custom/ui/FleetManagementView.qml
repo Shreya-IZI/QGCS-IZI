@@ -210,7 +210,7 @@ Item {
                     visible: FleetSyncManager.logs.length === 0 && !FleetSyncManager.busy
                     text: FleetSyncManager.errorMessage.length > 0
                         ? qsTr("Could not load your Fleet logs.")
-                        : qsTr("No flight logs uploaded yet. Upload a .tlog, .ulg, or .bin file to store it in your Fleet account.")
+                        : qsTr("No flight logs uploaded yet. Upload a .tlog, .ulg, .bin, or .csv file to store it in your Fleet account.")
                     color: CompanyTheme.textSecondary
                     font.pointSize: CompanyTheme.fontBody
                     horizontalAlignment: Text.AlignHCenter
@@ -224,7 +224,7 @@ Item {
     QGCFileDialog {
         id: uploadDialog
         title: qsTr("Select a flight log to upload")
-        nameFilters: [ qsTr("Flight logs (*.tlog *.ulg *.bin)"), qsTr("All files (*)") ]
+        nameFilters: [ qsTr("Flight logs (*.tlog *.ulg *.bin *.csv)"), qsTr("All files (*)") ]
 
         onAcceptedForLoad: (file) => {
             close()

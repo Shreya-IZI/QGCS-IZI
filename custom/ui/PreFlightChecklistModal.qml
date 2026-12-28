@@ -40,6 +40,103 @@ Item {
     readonly property bool _isAirspaceCaution: _hasValidGps && (_airspaceZone.zoneType === "outerYellow" || _airspaceZone.zoneType === "boundary" || _airspaceZone.zoneType === "approach" || _airspaceZone.zoneType === "others")
     readonly property bool _isAirspaceGreen: _hasValidGps && _airspaceZone.zoneType === "green"
 
+    property bool   failsafeParamsReady: false
+    property var    disabledFailsafes: []
+    property string rtlAltitudeText: ""
+
+    // Bits from MAV_SYS_STATUS_SENSOR
+    readonly property var _coreSensors: [
+        { bit: 0x01, name: qsTr("Gyro") },
+        { bit: 0x02, name: qsTr("Accelerometer") },
+        { bit: 0x04, name: qsTr("Compass") },
+        { bit: 0x08, name: qsTr("Barometer") },
+        { bit: 0x200000, name: qsTr("AHRS") }
+    ]
+    readonly property var _sensorAudit: {
+        if (!_activeVehicle) return { status: "fail", detail: qsTr("Awaiting vehicle connection") }
+        if (CompanyTelemetry.telemetryStale) return { status: "fail", detail: qsTr("No live telemetry") }
+        var unhealthy = _coreSensors.filter(sensor => _activeVehicle.sensorsUnhealthyBits & sensor.bit)
+        if (unhealthy.length > 0) {
+            return { status: "fail", detail: qsTr("Unhealthy: %1").arg(unhealthy.map(sensor => sensor.name).join(", ")) }
+        }
+        var inactive = _coreSensors.filter(sensor => !(_activeVehicle.sensorsEnabledBits & sensor.bit))
+        if (inactive.length > 0) {
+            return { status: "warn", detail: qsTr("Not enabled: %1").arg(inactive.map(sensor => sensor.name).join(", ")) }
+        }
+        return { status: "pass", detail: qsTr("All reported healthy by autopilot") }
+    }
+    readonly property string _failsafeStatus: {
+        if (!CompanyTelemetry.hasVehicle || CompanyTelemetry.telemetryStale) return "fail"
+        return failsafeParamsReady && disabledFailsafes.length === 0 ? "pass" : "warn"
+    }
+    readonly property string _failsafeDetail: {
+        if (!CompanyTelemetry.hasVehicle) return qsTr("Awaiting vehicle connection")
+        if (!failsafeParamsReady) return qsTr("Waiting for vehicle parameters")
+        if (disabledFailsafes.length > 0) return qsTr("Off or not reported: %1").arg(disabledFailsafes.join(", "))
+        return qsTr("All enabled • RTL altitude %1").arg(rtlAltitudeText)
+    }
+
+    /// Overall result, most severe first. Only automated checks are covered, so it never clears the vehicle for flight.
+    function _verdict() {
+        function critical(message) { return { severity: "critical", message: message } }
+        function caution(message) { return { severity: "caution", message: message } }
+
+        if (!_activeVehicle) return caution(qsTr("Pre-flight audit incomplete: Connect vehicle first"))
+        if (CompanyTelemetry.telemetryStale) return critical(qsTr("Critical: No live telemetry — Do not arm"))
+        if (_sensorAudit.status === "fail") return critical(qsTr("Critical: Sensor fault — %1").arg(_sensorAudit.detail))
+        if (_activeVehicle.readyToFlyAvailable && !_activeVehicle.readyToFly) {
+            return critical(_activeVehicle.prearmError !== ""
+                            ? qsTr("Critical: %1").arg(_activeVehicle.prearmError)
+                            : qsTr("Critical: Autopilot pre-arm checks failing"))
+        }
+        if (_airspaceZone.zoneType === "red") return critical(qsTr("Critical: Vehicle in Red No-Fly Zone — Flight prohibited"))
+        if (OpenSkyData.trafficStatus === "critical") return critical(qsTr("Critical: Aircraft within 5 km (%1 at %2) — Hold launch").arg(OpenSkyData.nearestAirborneCallsign).arg(OpenSkyData.formatDistance(OpenSkyData.nearestAirborneDistanceKm)))
+        if (WeatherData.advisorySeverity === "critical") return critical(WeatherData.advisoryMessage)
+        if (!battBadge.isPass) return critical(qsTr("Critical: Battery low or not reported"))
+        if (_airspaceZone.zoneType === "innerYellow") return caution(qsTr("Critical: Inner Yellow Zone — Authorization required"))
+        if (!gnssBadge.isPass) return caution(qsTr("Caution: Awaiting 3D GNSS fix with 10+ satellites"))
+        if (_failsafeStatus !== "pass") return caution(qsTr("Caution: Failsafes — %1").arg(_failsafeDetail))
+        if (_sensorAudit.status === "warn") return caution(qsTr("Caution: Sensors — %1").arg(_sensorAudit.detail))
+        if (!_activeVehicle.readyToFlyAvailable) return caution(qsTr("Caution: Autopilot pre-arm checks are off or not reported"))
+        if (_airspaceZone.zoneType === "outerYellow") return caution(qsTr("Caution: Outer Yellow Zone — Verify flight clearance"))
+        if (_isAirspaceCaution) return caution(qsTr("Caution: Advisory Airspace Zone — Verify local rules"))
+        if (OpenSkyData.trafficStatus === "warn") return caution(qsTr("Caution: Aircraft within 10 km (%1 at %2) — Monitor traffic").arg(OpenSkyData.nearestAirborneCallsign).arg(OpenSkyData.formatDistance(OpenSkyData.nearestAirborneDistanceKm)))
+        if (WeatherData.advisorySeverity === "warn") return caution(WeatherData.advisoryMessage)
+        if (!_isAirspaceGreen || !WeatherData.hasData || (OpenSkyData.enabled && OpenSkyData.trafficStatus !== "pass")) {
+            return caution(qsTr("Caution: Airspace, weather or traffic unavailable — Verify manually"))
+        }
+        return { severity: "nominal", message: qsTr("Automated checks nominal — Complete manual checks before flight") }
+    }
+
+    component StatusBadge: Rectangle {
+        id: badge
+        property string status: "fail" // pass, warn, fail or manual
+
+        readonly property color _accent: status === "pass" ? "#22C55E" : (status === "fail" ? "#EF4444" : "#F59E0B")
+
+        Layout.preferredWidth: 78
+        Layout.preferredHeight: 24
+        radius: 6
+        color: Qt.rgba(_accent.r, _accent.g, _accent.b, 0.16)
+        border.color: _accent
+        border.width: 1
+
+        Text {
+            anchors.centerIn: parent
+            text: {
+                switch (badge.status) {
+                case "pass": return qsTr("✓  PASS")
+                case "warn": return qsTr("⚠  WARN")
+                case "manual": return qsTr("MANUAL")
+                default: return qsTr("✕  FAIL")
+                }
+            }
+            color: badge._accent
+            font.bold: true
+            font.pointSize: 7
+        }
+    }
+
     visible: isOpen || backdrop.opacity > 0
     anchors.fill: parent
     z: 2000
@@ -183,14 +280,9 @@ Item {
                         Column {
                             Layout.fillWidth: true; spacing: 1
                             Text { text: qsTr("IMU, Compass & Barometer"); color: "#F1F5F9"; font.bold: true; font.pointSize: 8.5 }
-                            Text { text: CompanyTelemetry.hasVehicle ? qsTr("Sensors calibrated & online") : qsTr("Awaiting vehicle connection"); color: "#94A3B8"; font.pointSize: 7 }
+                            Text { text: root._sensorAudit.detail; color: "#94A3B8"; font.pointSize: 7 }
                         }
-                        Rectangle {
-                            width: 78; height: 24; radius: 6
-                            color: CompanyTelemetry.hasVehicle ? Qt.rgba(0.133, 0.773, 0.369, 0.16) : Qt.rgba(0.937, 0.267, 0.267, 0.16)
-                            border.color: CompanyTelemetry.hasVehicle ? "#22C55E" : "#EF4444"; border.width: 1
-                            Text { anchors.centerIn: parent; text: CompanyTelemetry.hasVehicle ? "✓  PASS" : "✕  FAIL"; color: CompanyTelemetry.hasVehicle ? "#4ADE80" : "#F87171"; font.bold: true; font.pointSize: 7 }
-                        }
+                        StatusBadge { status: root._sensorAudit.status }
                     }
                 }
 
@@ -208,7 +300,7 @@ Item {
                         }
                         Rectangle {
                             id: gnssBadge
-                            readonly property bool isPass: CompanyTelemetry.hasVehicle && CompanyTelemetry.gpsSatellites >= 10
+                            readonly property bool isPass: CompanyTelemetry.hasVehicle && !CompanyTelemetry.telemetryStale && CompanyTelemetry.is3DFix && CompanyTelemetry.gpsSatellites >= 10
                             width: 78; height: 24; radius: 6
                             color: gnssBadge.isPass ? Qt.rgba(0.133, 0.773, 0.369, 0.16) : Qt.rgba(0.961, 0.620, 0.043, 0.16)
                             border.color: gnssBadge.isPass ? "#22C55E" : "#F59E0B"; border.width: 1
@@ -231,7 +323,7 @@ Item {
                         }
                         Rectangle {
                             id: battBadge
-                            readonly property bool isPass: CompanyTelemetry.hasVehicle && CompanyTelemetry.batteryPercent >= 25
+                            readonly property bool isPass: CompanyTelemetry.hasVehicle && !CompanyTelemetry.telemetryStale && CompanyTelemetry.batteryPercent >= 25
                             width: 78; height: 24; radius: 6
                             color: battBadge.isPass ? Qt.rgba(0.133, 0.773, 0.369, 0.16) : Qt.rgba(0.937, 0.267, 0.267, 0.16)
                             border.color: battBadge.isPass ? "#22C55E" : "#EF4444"; border.width: 1
@@ -250,14 +342,9 @@ Item {
                         Column {
                             Layout.fillWidth: true; spacing: 1
                             Text { text: qsTr("Failsafe Actions & RTL Altitude"); color: "#F1F5F9"; font.bold: true; font.pointSize: 8.5 }
-                            Text { text: qsTr("RTL Altitude nominal • Telemetry failsafe active"); color: "#94A3B8"; font.pointSize: 7 }
+                            Text { text: root._failsafeDetail; color: "#94A3B8"; font.pointSize: 7 }
                         }
-                        Rectangle {
-                            width: 78; height: 24; radius: 6
-                            color: Qt.rgba(0.133, 0.773, 0.369, 0.16)
-                            border.color: "#22C55E"; border.width: 1
-                            Text { anchors.centerIn: parent; text: "✓  PASS"; color: "#4ADE80"; font.bold: true; font.pointSize: 7 }
-                        }
+                        StatusBadge { status: root._failsafeStatus }
                     }
                 }
 
@@ -271,14 +358,9 @@ Item {
                         Column {
                             Layout.fillWidth: true; spacing: 1
                             Text { text: qsTr("Propulsion & Motor Interlock"); color: "#F1F5F9"; font.bold: true; font.pointSize: 8.5 }
-                            Text { text: qsTr("Electronic Speed Controllers (ESCs) ready"); color: "#94A3B8"; font.pointSize: 7 }
+                            Text { text: qsTr("Not measurable from GCS — check motor order & direction, props off"); color: "#94A3B8"; font.pointSize: 7 }
                         }
-                        Rectangle {
-                            width: 78; height: 24; radius: 6
-                            color: Qt.rgba(0.133, 0.773, 0.369, 0.16)
-                            border.color: "#22C55E"; border.width: 1
-                            Text { anchors.centerIn: parent; text: "✓  PASS"; color: "#4ADE80"; font.bold: true; font.pointSize: 7 }
-                        }
+                        StatusBadge { status: "manual" }
                     }
                 }
 
@@ -485,14 +567,13 @@ Item {
             // Summary Banner
             Rectangle {
                 id: summaryBanner
-                readonly property bool telemetryReady: CompanyTelemetry.hasVehicle && gnssBadge.isPass && battBadge.isPass
-                readonly property bool weatherSafe: WeatherData.hasData && WeatherData.advisorySeverity === "none"
-                readonly property bool trafficSafe: !OpenSkyData.enabled || OpenSkyData.trafficStatus === "pass"
+                readonly property var verdict: root._verdict()
                 readonly property color bannerColor: {
-                    if (!CompanyTelemetry.hasVehicle) return "#F59E0B"
-                    if (root._airspaceZone.zoneType === "red" || WeatherData.advisorySeverity === "critical" || OpenSkyData.trafficStatus === "critical") return "#EF4444"
-                    if (root._isAirspaceCritical || root._isAirspaceCaution || !summaryBanner.telemetryReady || WeatherData.advisorySeverity === "warn" || OpenSkyData.trafficStatus === "warn") return "#F59E0B"
-                    return "#22C55E"
+                    switch (summaryBanner.verdict.severity) {
+                    case "critical": return "#EF4444"
+                    case "caution": return "#F59E0B"
+                    default: return "#22C55E"
+                    }
                 }
                 Layout.fillWidth: true; height: 36; radius: 8
                 color: CompanyTelemetry.hasVehicle ? Qt.rgba(summaryBanner.bannerColor.r, summaryBanner.bannerColor.g, summaryBanner.bannerColor.b, 0.14) : "#131D31"
@@ -502,26 +583,12 @@ Item {
                 RowLayout {
                     anchors.centerIn: parent; spacing: 8
                     IconVector {
-                        name: (summaryBanner.telemetryReady && summaryBanner.weatherSafe && summaryBanner.trafficSafe && !root._isAirspaceCritical && !root._isAirspaceCaution && root._hasValidGps) ? "check" : "alert-triangle"
+                        name: summaryBanner.verdict.severity === "nominal" ? "check" : "alert-triangle"
                         size: 15
                         color: summaryBanner.bannerColor
                     }
                     Text {
-                        text: {
-                            if (!CompanyTelemetry.hasVehicle) return qsTr("Pre-flight audit incomplete: Connect vehicle first")
-                            if (root._airspaceZone.zoneType === "red") return qsTr("Critical: Vehicle in Red No-Fly Zone — Flight prohibited")
-                            if (OpenSkyData.trafficStatus === "critical") return qsTr("Critical: Aircraft within 5 km (%1 at %2) — Hold launch").arg(OpenSkyData.nearestAirborneCallsign).arg(OpenSkyData.formatDistance(OpenSkyData.nearestAirborneDistanceKm))
-                            if (WeatherData.advisorySeverity === "critical") return WeatherData.advisoryMessage
-                            if (root._airspaceZone.zoneType === "innerYellow") return qsTr("Critical: Inner Yellow Zone — Authorization required")
-                            if (root._airspaceZone.zoneType === "outerYellow") return qsTr("Caution: Outer Yellow Zone — Verify flight clearance")
-                            if (root._isAirspaceCaution) return qsTr("Caution: Advisory Airspace Zone — Verify local rules")
-                            if (OpenSkyData.trafficStatus === "warn") return qsTr("Caution: Aircraft within 10 km (%1 at %2) — Monitor traffic").arg(OpenSkyData.nearestAirborneCallsign).arg(OpenSkyData.formatDistance(OpenSkyData.nearestAirborneDistanceKm))
-                            if (WeatherData.advisorySeverity === "warn") return WeatherData.advisoryMessage
-                            if (!gnssBadge.isPass) return qsTr("Caution: Awaiting GNSS fix for full clearance")
-                            if (!battBadge.isPass) return qsTr("Critical: Low battery — Charge before flight")
-                            if (root._isAirspaceGreen) return qsTr("All checks nominal (Green Zone) — cleared for flight")
-                            return qsTr("All pre-flight checks nominal — cleared for flight")
-                        }
+                        text: summaryBanner.verdict.message
                         color: "#F1F5F9"
                         font.bold: true; font.pointSize: 8
                     }

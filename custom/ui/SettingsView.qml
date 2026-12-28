@@ -648,6 +648,39 @@ Item {
                     }
                 }
 
+                // SUB-TAB F: SAFETY (GEOFENCE)
+                Rectangle {
+                    id: subTabSafetyBtn
+                    implicitWidth: Math.max(115, subTabSafetyRow.implicitWidth + 24)
+                    implicitHeight: 30
+                    radius: CompanyTheme.radiusSm
+                    color: root.activeSubTab === "SAFETY" ? CompanyTheme.primary : CompanyTheme.bgCardSecondary
+                    border.color: root.activeSubTab === "SAFETY" ? CompanyTheme.primary : CompanyTheme.borderCard
+                    border.width: 1
+
+                    RowLayout {
+                        id: subTabSafetyRow
+                        anchors.centerIn: parent
+                        spacing: 6
+                        IconVector {
+                            name: "shield"
+                            size: 14
+                            color: root.activeSubTab === "SAFETY" ? CompanyTheme.textLight : CompanyTheme.textSecondary
+                        }
+                        Text {
+                            text: qsTr("SAFETY")
+                            color: root.activeSubTab === "SAFETY" ? CompanyTheme.textLight : CompanyTheme.textSecondary
+                            font.pointSize: CompanyTheme.fontSmall
+                            font.bold: root.activeSubTab === "SAFETY"
+                        }
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.activeSubTab = "SAFETY"
+                    }
+                }
+
                 Rectangle {
                     id: subTabTetherBtn
                     readonly property var _tether: (typeof SafeTManager !== "undefined" && SafeTManager) ? SafeTManager : (typeof safeTManager !== "undefined" ? safeTManager : null)
@@ -754,11 +787,11 @@ Item {
                     onResetRequested: {
                         // CompanyCsvLogger default sample rate
                         csvSection.discard()
-                        csvSection.stage("csvRate", 1, function() {
+                        csvSection.stage("csvRate", 10, function() {
                             if (typeof CompanyCsvLogger !== "undefined" && CompanyCsvLogger) {
-                                CompanyCsvLogger.setLoggingRateHz(1)
+                                CompanyCsvLogger.setLoggingRateHz(10)
                             } else if (typeof companyCsvLogger !== "undefined" && companyCsvLogger) {
-                                companyCsvLogger.setLoggingRateHz(1)
+                                companyCsvLogger.setLoggingRateHz(10)
                             }
                         })
                     }
@@ -1050,8 +1083,13 @@ Item {
                     readonly property bool _baseValid: _gpsRtk !== null && _gpsRtk.valid && _gpsRtk.valid.value === true
                     readonly property bool _baseSurveying: _gpsRtk !== null && _gpsRtk.active && _gpsRtk.active.value === true
                     readonly property bool _isFixedMode: _rtkSettings && _rtkSettings.useFixedBasePosition && Number(_rtkSettings.useFixedBasePosition.rawValue) === 1
-                    statusText: _baseValid ? qsTr("BASE: LOCKED") : (_baseSurveying ? qsTr("BASE: SURVEYING") : (_baseConnected ? qsTr("BASE: CONNECTED") : qsTr("BASE: STANDBY")))
-                    statusKind: _baseValid ? "ok" : (_baseConnected ? "warn" : "idle")
+                    readonly property bool _networkConnected: QGroundControl.ntripManager.connectionStatus === NTRIPManager.Connected
+                    statusText: {
+                        if (_baseValid) return qsTr("BASE: LOCKED")
+                        if (_networkConnected) return qsTr("BASE: NETWORK")
+                        return _baseSurveying ? qsTr("BASE: SURVEYING") : (_baseConnected ? qsTr("BASE: CONNECTED") : qsTr("BASE: STANDBY"))
+                    }
+                    statusKind: (_baseValid || _networkConnected) ? "ok" : (_baseConnected ? "warn" : "idle")
                     expanded: true
                     onHeaderClicked: root._toggleSection(rtkBaseSection)
 
@@ -1061,7 +1099,7 @@ Item {
 
                         Text {
                             Layout.fillWidth: true
-                            text: qsTr("Connect a USB RTK/PPK GNSS base station (u-blox ZED-F9P, Trimble, Septentrio, Femtomes) to supply RTCM3 corrections to the drone and record base observations for PPK.")
+                            text: qsTr("Connect a USB (u-blox ZED-F9P, Trimble, Septentrio, Femtomes) or network RTK/PPK GNSS base station to supply RTCM3 corrections to the drone and record base observations for PPK.")
                             color: CompanyTheme.textSecondary
                             font.pointSize: CompanyTheme.fontSmall
                             wrapMode: Text.WordWrap
@@ -1087,8 +1125,8 @@ Item {
                                     spacing: 2
                                     Text { text: qsTr("BASE STATUS"); color: CompanyTheme.textMuted; font.pointSize: 7.5; font.bold: true }
                                     Text {
-                                        text: rtkBaseSection._baseValid ? qsTr("Survey Valid") : (rtkBaseSection._baseSurveying ? qsTr("Surveying...") : (rtkBaseSection._baseConnected ? qsTr("Connected") : qsTr("Not Connected")))
-                                        color: rtkBaseSection._baseValid ? CompanyTheme.success : (rtkBaseSection._baseConnected ? CompanyTheme.warning : CompanyTheme.textPrimary)
+                                        text: rtkBaseSection._baseValid ? qsTr("Survey Valid") : rtkBaseSection._networkConnected ? qsTr("Network Connected") : (rtkBaseSection._baseSurveying ? qsTr("Surveying...") : (rtkBaseSection._baseConnected ? qsTr("Connected") : qsTr("Not Connected")))
+                                        color: (rtkBaseSection._baseValid || rtkBaseSection._networkConnected) ? CompanyTheme.success : (rtkBaseSection._baseConnected ? CompanyTheme.warning : CompanyTheme.textPrimary)
                                         font.pointSize: 10.5
                                         font.bold: true
                                     }
@@ -1349,6 +1387,128 @@ Item {
                                 }
                             }
                             Item { Layout.fillWidth: true }
+                        }
+
+                        // Network base station (NTRIP caster, or raw RTCM over TCP without a mount point)
+                        ColumnLayout {
+                            id: networkBase
+                            Layout.fillWidth: true
+                            Layout.topMargin: 6
+                            spacing: 10
+
+                            readonly property var _ntrip: QGroundControl.settingsManager.ntripSettings
+                            readonly property var _manager: QGroundControl.ntripManager
+                            readonly property bool _enabled: _ntrip.ntripServerConnectEnabled.rawValue === true
+                            readonly property bool _sameIp: root._netSettings.rtkBaseUsesDroneIp
+                            readonly property string _host: hostField.text.trim()
+                            readonly property bool _hostValid: root._netSettings.isValidHost(_host)
+                            readonly property bool _portValid: /^\d+$/.test(portField.text.trim()) && root._netSettings.isValidPort(Number(portField.text))
+
+                            function saveAndConnect() {
+                                _ntrip.ntripServerHostAddress.rawValue = _host
+                                _ntrip.ntripServerPort.rawValue = Number(portField.text)
+                                _ntrip.ntripMountpoint.rawValue = mountField.text.trim()
+                                _ntrip.ntripUsername.rawValue = userField.text.trim()
+                                _ntrip.ntripPassword.rawValue = passwordField.text
+                                _ntrip.ntripServerConnectEnabled.rawValue = true
+                            }
+
+                            SubHeading { text: qsTr("NETWORK BASE (NTRIP / TCP)") }
+
+                            SwitchRow {
+                                label: root._netSettings.droneTcpHost !== "" ? qsTr("Same IP as drone (%1)").arg(root._netSettings.droneTcpHost) : qsTr("Same IP as drone (TCP connection)")
+                                checked: networkBase._sameIp
+                                onToggled: root._netSettings.rtkBaseUsesDroneIp = !networkBase._sameIp
+                            }
+
+                            GridLayout {
+                                Layout.fillWidth: true
+                                columns: root._isNarrow ? 1 : 3
+                                columnSpacing: 10
+                                rowSpacing: 10
+
+                                SettingsField {
+                                    id: hostField
+                                    Layout.fillWidth: true
+                                    label: qsTr("Base IP / host")
+                                    value: String(networkBase._ntrip.ntripServerHostAddress.rawValue)
+                                    placeholder: networkBase._sameIp ? qsTr("Filled in when the drone connects") : "192.168.144.10"
+                                    fieldEnabled: !networkBase._sameIp
+                                    errorText: text !== "" && !networkBase._hostValid ? qsTr("Invalid address") : ""
+                                }
+                                SettingsField {
+                                    id: portField
+                                    Layout.fillWidth: true
+                                    label: qsTr("Base port")
+                                    value: String(networkBase._ntrip.ntripServerPort.rawValue)
+                                    errorText: networkBase._portValid ? "" : qsTr("1–65535")
+                                }
+                                SettingsField {
+                                    id: mountField
+                                    Layout.fillWidth: true
+                                    label: qsTr("Mount point")
+                                    value: String(networkBase._ntrip.ntripMountpoint.rawValue)
+                                    placeholder: qsTr("Blank for a plain TCP base")
+                                }
+                                SettingsField {
+                                    id: userField
+                                    Layout.fillWidth: true
+                                    label: qsTr("Username")
+                                    value: String(networkBase._ntrip.ntripUsername.rawValue)
+                                    placeholder: qsTr("Optional")
+                                }
+                                SettingsField {
+                                    id: passwordField
+                                    Layout.fillWidth: true
+                                    label: qsTr("Password")
+                                    value: String(networkBase._ntrip.ntripPassword.rawValue)
+                                    placeholder: qsTr("Optional")
+                                    input.echoMode: TextInput.Password
+                                }
+                            }
+
+                            SwitchRow {
+                                label: qsTr("Encrypted connection (TLS)")
+                                checked: networkBase._ntrip.ntripUseTls.rawValue === true
+                                onToggled: networkBase._ntrip.ntripUseTls.rawValue = !checked
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 10
+
+                                SettingsButton {
+                                    text: qsTr("Save & Connect")
+                                    primary: true
+                                    enabled: networkBase._hostValid && networkBase._portValid
+                                    onClicked: networkBase.saveAndConnect()
+                                }
+                                SettingsButton {
+                                    text: qsTr("Disconnect")
+                                    enabled: networkBase._enabled
+                                    onClicked: networkBase._ntrip.ntripServerConnectEnabled.rawValue = false
+                                }
+                                FooterText {
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                    text: {
+                                        if (!rtkBaseSection._networkConnected) return networkBase._manager.statusMessage
+                                        var stats = networkBase._manager.connectionStats
+                                        if (stats.messagesReceived === 0) return qsTr("Connected, waiting for base data")
+                                        return qsTr("Connected · %1 messages · %2 KB").arg(stats.messagesReceived).arg((stats.bytesReceived / 1024).toFixed(1))
+                                    }
+                                }
+                            }
+
+                            Notice {
+                                visible: networkBase._sameIp && root._netSettings.droneTcpHost === ""
+                                text: qsTr("The drone is not connected over TCP. The base address updates when it connects.")
+                            }
+                            Notice {
+                                visible: networkBase._manager.securityWarning !== ""
+                                kind: "warn"
+                                text: networkBase._manager.securityWarning
+                            }
                         }
                     }
                 }
@@ -4121,7 +4281,7 @@ Item {
                                         font.family: CompanyTheme.fontMono
                                         verticalAlignment: TextInput.AlignVCenter
                                         onTextEdited: ethSection.stage("ethDroneIp", text, function() {
-                                            if (root._netSettings && root._netSettings.isValidIPv4(text.trim())) {
+                                            if (root._netSettings && (root._netSettings.isValidIPv4(text.trim()) || root._netSettings.isValidHost(text.trim()))) {
                                                 root._netSettings.setEthernetLogDroneIP(text.trim())
                                             }
                                         })
@@ -4264,10 +4424,113 @@ Item {
                                 small: false
                                 onClicked: {
                                     if (root._netSettings) {
+                                        var conflict = root._netSettings.checkIpConflict(ethDroneIpInput.text.trim())
+                                        if (conflict.length > 0) {
+                                            QGroundControl.showMessageDialog(root, qsTr("IP Conflict Detected"), conflict + "\n\n" + qsTr("Choose a different approved static IP or switch to DHCP / Hostname."))
+                                            return
+                                        }
                                         root._netSettings.saveSettings()
-                                        QGroundControl.showMessageDialog(root, qsTr("Ethernet Configuration"), qsTr("High-speed Ethernet configuration updated.\nDrone IP: %1\nMAVLink Port: %2\nHTTP Offload: %3").arg(root._netSettings.ethernetLogDroneIP).arg(root._netSettings.ethernetLogPort).arg(root._netSettings.ethernetLogHttpPort))
+                                        QGroundControl.showMessageDialog(root, qsTr("Ethernet Configuration"), qsTr("High-speed Ethernet configuration updated.\nMode: %1\nDrone Host/IP: %2\nMAVLink Port: %3\nHTTP Offload: %4").arg(root._netSettings.ethernetIpMode).arg(root._netSettings.ethernetLogDroneIP).arg(root._netSettings.ethernetLogPort).arg(root._netSettings.ethernetLogHttpPort))
                                     }
                                 }
+                            }
+                        }
+
+                        // IP Addressing Mode (DHCP vs Approved Static IP) & Conflict Guard
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 10
+
+                            Text {
+                                text: qsTr("IP Addressing Mode:")
+                                color: CompanyTheme.textSecondary
+                                font.pointSize: CompanyTheme.fontSmall
+                                font.bold: true
+                            }
+
+                            Button {
+                                text: qsTr("DHCP / Hostname")
+                                highlighted: !root._netSettings || root._netSettings.ethernetIpMode !== "Approved Static IP"
+                                onClicked: {
+                                    if (root._netSettings) root._netSettings.setEthernetIpMode("DHCP / Hostname")
+                                }
+                            }
+
+                            Button {
+                                text: qsTr("Approved Static IP")
+                                highlighted: root._netSettings && root._netSettings.ethernetIpMode === "Approved Static IP"
+                                onClicked: {
+                                    if (root._netSettings) root._netSettings.setEthernetIpMode("Approved Static IP")
+                                }
+                            }
+
+                            SwitchRow {
+                                visible: root._netSettings && root._netSettings.ethernetIpMode === "Approved Static IP"
+                                label: qsTr("Static IP Approved (No Conflict)")
+                                checked: root._netSettings ? root._netSettings.ethernetStaticIpApproved : false
+                                onToggled: {
+                                    if (root._netSettings) root._netSettings.setEthernetStaticIpApproved(!checked)
+                                }
+                            }
+
+                            Item { Layout.fillWidth: true }
+                        }
+
+                        // Live Local Interface IP Conflict Warning Banner
+                        Rectangle {
+                            Layout.fillWidth: true
+                            readonly property string _conflictMsg: (root._netSettings && root._netSettings.ethernetIpMode === "Approved Static IP")
+                                ? root._netSettings.checkIpConflict(ethDroneIpInput.text.trim())
+                                : ""
+                            visible: _conflictMsg.length > 0
+                            implicitHeight: 32
+                            radius: 6
+                            color: CompanyTheme.dangerDim
+                            border.color: CompanyTheme.danger
+                            border.width: 1
+                            Text {
+                                anchors.fill: parent
+                                anchors.leftMargin: 10
+                                anchors.rightMargin: 10
+                                text: parent._conflictMsg
+                                color: CompanyTheme.danger
+                                font.pointSize: 8.5
+                                font.bold: true
+                                verticalAlignment: Text.AlignVCenter
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        // Fast Direct Ethernet Offload Actions (.bin + Payload Media)
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 10
+
+                            SettingsButton {
+                                text: qsTr("Fast Offload .bin Log (Ethernet)")
+                                onClicked: {
+                                    if (typeof companyFlightLogManager !== "undefined" && companyFlightLogManager) {
+                                        companyFlightLogManager.downloadDirectEthernet(0)
+                                    }
+                                }
+                            }
+
+                            SettingsButton {
+                                text: qsTr("Offload Payload Media (Photos/Video)")
+                                onClicked: {
+                                    if (typeof companyFlightLogManager !== "undefined" && companyFlightLogManager) {
+                                        companyFlightLogManager.downloadPayloadDataEthernet()
+                                    }
+                                }
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                visible: typeof companyFlightLogManager !== "undefined" && companyFlightLogManager && companyFlightLogManager.payloadOffloadStatus.length > 0
+                                text: (typeof companyFlightLogManager !== "undefined" && companyFlightLogManager) ? companyFlightLogManager.payloadOffloadStatus : ""
+                                color: CompanyTheme.textSecondary
+                                font.pointSize: 8.5
+                                elide: Text.ElideMiddle
                             }
                         }
 
@@ -5363,7 +5626,177 @@ Item {
                     }
 
                     // ================================================================
-                    // SUB-TAB F: TETHER STATION CONFIGURATION & PILOT CONTROLS
+                    // SUB-TAB F: SAFETY (AUTOMATIC MISSION GEOFENCE)
+                    // ================================================================
+                    ColumnLayout {
+                        id: safetySettingsCol
+                        Layout.fillWidth: true
+                        spacing: CompanyTheme.spacingMd
+                        visible: root.activeSubTab === "SAFETY"
+
+                        SectionToolbar { title: qsTr("SAFETY & GEOFENCE") }
+
+                        SettingsSection {
+                            id: safetyGeoFenceSection
+                            title: qsTr("AUTOMATIC MISSION GEOFENCE")
+                            iconName: "shield"
+                            statusText: (root._netSettings && root._netSettings.geoFenceEnabled)
+                                        ? qsTr("ACTIVE · %1 m FROM DRONE").arg(Math.round(root._netSettings.geoFenceDiameterM))
+                                        : qsTr("DISABLED")
+                            statusKind: (root._netSettings && root._netSettings.geoFenceEnabled) ? "ok" : "idle"
+                            expanded: true
+                            onHeaderClicked: root._toggleSection(safetyGeoFenceSection)
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 14
+
+                                Text {
+                                    text: qsTr("When enabled, a circular inclusion GeoFence is calculated from the drone's center point outward by the configured distance for every mission, shown on both the Mission Planner and Fly maps, and uploaded with the mission.")
+                                    color: CompanyTheme.textSecondary
+                                    font.pointSize: CompanyTheme.fontBody
+                                    wrapMode: Text.WordWrap
+                                    Layout.fillWidth: true
+                                }
+
+                                SwitchRow {
+                                    label: qsTr("Enable GeoFence for Every Mission")
+                                    checked: root._netSettings ? root._netSettings.geoFenceEnabled : false
+                                    onToggled: {
+                                        if (root._netSettings) {
+                                            root._netSettings.setGeoFenceEnabled(!root._netSettings.geoFenceEnabled)
+                                        }
+                                    }
+                                }
+
+                                GridLayout {
+                                    Layout.fillWidth: true
+                                    columns: 2
+                                    columnSpacing: CompanyTheme.spacingMd
+                                    rowSpacing: CompanyTheme.spacingSm
+
+                                    ColumnLayout {
+                                        spacing: 4
+                                        Layout.fillWidth: true
+                                        Text {
+                                            text: qsTr("GeoFence Distance from Drone Center (m)")
+                                            color: CompanyTheme.textSecondary
+                                            font.pointSize: CompanyTheme.fontSmall
+                                        }
+                                        Rectangle {
+                                            Layout.fillWidth: true
+                                            implicitHeight: 36
+                                            radius: CompanyTheme.radiusSm
+                                            color: CompanyTheme.bgInput
+                                            border.color: geoFenceDiameterInput.acceptableInput ? SettingsStyle.borderStrong : SettingsStyle.statusError
+                                            border.width: 1
+
+                                            TextInput {
+                                                id: geoFenceDiameterInput
+                                                anchors.fill: parent
+                                                anchors.margins: 8
+                                                verticalAlignment: TextInput.AlignVCenter
+                                                color: CompanyTheme.textPrimary
+                                                font.pointSize: CompanyTheme.fontBody
+                                                font.family: CompanyTheme.fontMono
+                                                selectByMouse: true
+                                                validator: DoubleValidator { bottom: 20.0; top: 50000.0; decimals: 1 }
+                                                text: root._netSettings ? root._netSettings.geoFenceDiameterM.toFixed(0) : "500"
+                                                onEditingFinished: {
+                                                    var val = parseFloat(text)
+                                                    if (isFinite(val) && val >= 20.0 && val <= 50000.0 && root._netSettings) {
+                                                        root._netSettings.setGeoFenceDiameterM(val)
+                                                    } else if (root._netSettings) {
+                                                        text = root._netSettings.geoFenceDiameterM.toFixed(0)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    ColumnLayout {
+                                        spacing: 4
+                                        Layout.fillWidth: true
+                                        Text {
+                                            text: qsTr("Fence Boundary Summary")
+                                            color: CompanyTheme.textSecondary
+                                            font.pointSize: CompanyTheme.fontSmall
+                                        }
+                                        Rectangle {
+                                            Layout.fillWidth: true
+                                            implicitHeight: 36
+                                            radius: CompanyTheme.radiusSm
+                                            color: CompanyTheme.bgCardSecondary
+                                            border.color: CompanyTheme.borderCard
+                                            border.width: 1
+
+                                            Text {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                anchors.left: parent.left
+                                                anchors.leftMargin: 10
+                                                text: root._netSettings
+                                                      ? qsTr("%1 m from drone center  (Total span: %2 m)").arg(root._netSettings.geoFenceRadiusM.toFixed(0)).arg((root._netSettings.geoFenceRadiusM * 2.0).toFixed(0))
+                                                      : qsTr("500 m from drone center")
+                                                color: (root._netSettings && root._netSettings.geoFenceEnabled) ? CompanyTheme.primary : CompanyTheme.textMuted
+                                                font.pointSize: CompanyTheme.fontBody
+                                                font.family: CompanyTheme.fontMono
+                                                font.bold: true
+                                            }
+                                        }
+                                    }
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+
+                                    Text {
+                                        text: qsTr("Quick Presets:")
+                                        color: CompanyTheme.textSecondary
+                                        font.pointSize: CompanyTheme.fontSmall
+                                    }
+
+                                    Repeater {
+                                        model: [200, 500, 1000, 2000, 5000]
+                                        delegate: Rectangle {
+                                            required property int modelData
+                                            readonly property bool isCurrent: root._netSettings && Math.abs(root._netSettings.geoFenceDiameterM - modelData) < 0.5
+                                            implicitWidth: 68
+                                            implicitHeight: 30
+                                            radius: SettingsStyle.radiusControl
+                                            color: isCurrent ? SettingsStyle.bgSelected : SettingsStyle.bgInput
+                                            border.color: isCurrent ? CompanyTheme.primary : SettingsStyle.border
+                                            border.width: 1
+
+                                            Text {
+                                                anchors.centerIn: parent
+                                                text: modelData >= 1000 ? ((modelData / 1000) + " km") : (modelData + " m")
+                                                color: isCurrent ? SettingsStyle.textPrimary : SettingsStyle.textSecondary
+                                                font.family: SettingsStyle.fontUi
+                                                font.pixelSize: 11
+                                                font.weight: isCurrent ? Font.DemiBold : Font.Medium
+                                            }
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: {
+                                                    if (root._netSettings) {
+                                                        root._netSettings.setGeoFenceDiameterM(modelData)
+                                                        geoFenceDiameterInput.text = String(modelData)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Item { Layout.fillWidth: true }
+                                }
+                            }
+                        }
+                    }
+
+                    // ================================================================
+                    // SUB-TAB G: TETHER STATION CONFIGURATION & PILOT CONTROLS
                     // ================================================================
                     ColumnLayout {
                         id: tetherSettingsCol

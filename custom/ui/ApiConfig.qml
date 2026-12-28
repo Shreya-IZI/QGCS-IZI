@@ -10,8 +10,12 @@ QtObject {
     // 2. Facility Airspace Zones API
     // ========================================================================
     readonly property string airspaceFacilitiesUrl: "https://airspacemap-6wzh.onrender.com/api/facilities"
+    readonly property string authForgotPasswordPath: "/auth/forgot-password"
     readonly property string authLoginPath: "/auth/login"
     readonly property string authRegisterPath: "/auth/register"
+    readonly property string authResendCodePath: "/auth/resend-code"
+    readonly property string authResetPasswordPath: "/auth/reset-password"
+    readonly property string authVerifyEmailPath: "/auth/verify-email"
 
     // ========================================================================
     // 1. IZI Fleet Backend API

@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QGroundControl
 import Company.UI
 
 Rectangle {
@@ -29,6 +30,36 @@ Rectangle {
     readonly property bool _isGrounded:         CompanyTelemetry.isGrounded
     readonly property bool _vioUi:              typeof iziVioCameraUi !== "undefined" && iziVioCameraUi === true
     readonly property bool _communicationValid: CompanyTelemetry.communicationValid
+
+    readonly property var  _autoConnectRtk:  QGroundControl.settingsManager.autoConnectSettings.autoConnectRTKGPS
+    readonly property var  _ntripEnabled:    QGroundControl.settingsManager.ntripSettings.ntripServerConnectEnabled
+    readonly property bool _ntripConfigured: String(QGroundControl.settingsManager.ntripSettings.ntripServerHostAddress.rawValue) !== ""
+    readonly property bool _ntripConnected:  QGroundControl.ntripManager.connectionStatus === NTRIPManager.Connected
+    readonly property bool _rtkOn:           _autoConnectRtk.rawValue === true || _ntripEnabled.rawValue === true
+    readonly property bool _rtkSupplying:    (CompanyTelemetry.hasRtkBase && CompanyTelemetry.isRtkBaseValid) || _ntripConnected
+    readonly property string _rtkStatus: {
+        if (!_rtkOn) return qsTr("OFF")
+        if (_rtkSupplying) return qsTr("ACTIVE")
+        if (CompanyTelemetry.hasRtkBase) return CompanyTelemetry.isRtkBaseSurveying ? qsTr("SURVEY %1s").arg(CompanyTelemetry.rtkBaseDuration) : qsTr("STARTING")
+        if (_ntripEnabled.rawValue === true) {
+            return QGroundControl.ntripManager.connectionStatus === NTRIPManager.Error ? qsTr("ERROR") : qsTr("CONNECTING")
+        }
+        return qsTr("NO BASE")
+    }
+
+    function _toggleRtk() {
+        var turnOn = !_rtkOn
+        _autoConnectRtk.rawValue = turnOn
+        _ntripEnabled.rawValue = turnOn && _ntripConfigured
+    }
+
+    function _togglePpk() {
+        if (PpkGpsLogger.isLogging) {
+            PpkGpsLogger.stopSession()
+        } else {
+            PpkGpsLogger.startSession(_hasVehicle ? ("UAS" + CompanyTelemetry.vehicleId) : "")
+        }
+    }
 
     width: isExpanded ? CompanyTheme.sidebarWidthExpanded : CompanyTheme.sidebarWidthCompact
     implicitWidth: width
@@ -675,7 +706,111 @@ Rectangle {
                 }
 
                 // ============================================================
-                // 3. VEHICLE (PARAMETERS, VEHICLE SETUP)
+                // 3. PRECISION GNSS (RTK CORRECTIONS, PPK RECORDING)
+                // ============================================================
+                Text {
+                    visible: root.isExpanded
+                    Layout.leftMargin: CompanyTheme.spacingSm
+                    Layout.topMargin: 2
+                    Layout.bottomMargin: 1
+                    text: qsTr("PRECISION GNSS")
+                    color: CompanyTheme.textMuted
+                    font.pointSize: 8
+                    font.bold: true
+                    font.letterSpacing: 0.8
+                }
+
+                Repeater {
+                    model: ["RTK", "PPK"]
+
+                    delegate: Rectangle {
+                        id: gnssCtrl
+                        required property string modelData
+
+                        readonly property bool isRtk: modelData === "RTK"
+                        readonly property bool isOn: isRtk ? root._rtkOn : PpkGpsLogger.isLogging
+                        readonly property string statusText: isRtk ? root._rtkStatus : (isOn ? qsTr("REC %1").arg(PpkGpsLogger.roverEpochs) : qsTr("OFF"))
+                        readonly property color accent: {
+                            if (!isOn) return gnssMouseArea.containsMouse ? CompanyTheme.textPrimary : CompanyTheme.textSecondary
+                            if (!isRtk) return CompanyTheme.danger
+                            return root._rtkSupplying ? CompanyTheme.success : CompanyTheme.warning
+                        }
+
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 32
+                        implicitHeight: 32
+                        radius: CompanyTheme.radiusSm
+                        color: {
+                            if (isOn) return Qt.rgba(accent.r, accent.g, accent.b, gnssMouseArea.containsMouse ? 0.28 : 0.16)
+                            return gnssMouseArea.containsMouse ? CompanyTheme.bgCardHover : "transparent"
+                        }
+                        border.color: isOn ? accent : (gnssMouseArea.containsMouse ? CompanyTheme.borderActive : "transparent")
+                        border.width: 1
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: root.isExpanded ? CompanyTheme.spacingSm : 0
+                            anchors.rightMargin: root.isExpanded ? CompanyTheme.spacingSm : 0
+                            spacing: CompanyTheme.spacingSm
+
+                            Item {
+                                Layout.preferredWidth: root.isExpanded ? 20 : parent.width
+                                Layout.fillHeight: true
+
+                                IconVector {
+                                    anchors.centerIn: parent
+                                    name: gnssCtrl.isRtk ? "satellite" : (gnssCtrl.isOn ? "stop" : "record")
+                                    size: 15
+                                    color: gnssCtrl.accent
+                                }
+                            }
+
+                            Text {
+                                visible: root.isExpanded
+                                text: gnssCtrl.modelData
+                                color: CompanyTheme.textPrimary
+                                font.pointSize: CompanyTheme.fontSmall
+                                font.bold: true
+                                Layout.fillWidth: true
+                            }
+
+                            Text {
+                                visible: root.isExpanded
+                                text: gnssCtrl.statusText
+                                color: gnssCtrl.accent
+                                font.pointSize: 8
+                                font.bold: true
+                            }
+                        }
+
+                        MouseArea {
+                            id: gnssMouseArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: gnssCtrl.isRtk ? root._toggleRtk() : root._togglePpk()
+                        }
+
+                        ToolTip.visible: gnssMouseArea.containsMouse && !root.isExpanded
+                        ToolTip.delay: 300
+                        ToolTip.text: {
+                            if (isRtk) return isOn ? qsTr("Stop RTK corrections") : qsTr("Start RTK corrections from the base station")
+                            return isOn ? qsTr("Stop and save PPK recording") : qsTr("Start PPK recording")
+                        }
+                    }
+                }
+
+                // Section Divider
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 1
+                    Layout.topMargin: 4
+                    Layout.bottomMargin: 2
+                    color: CompanyTheme.borderCard
+                }
+
+                // ============================================================
+                // 4. VEHICLE (PARAMETERS, VEHICLE SETUP)
                 // ============================================================
                 Text {
                     visible: root.isExpanded
@@ -772,7 +907,7 @@ Rectangle {
                 }
 
                 // ============================================================
-                // 4. TOOLS (MISSION/PLAN, ANALYSIS/FLEET, LOGS, SETTINGS)
+                // 5. TOOLS (MISSION/PLAN, ANALYSIS/FLEET, LOGS, SETTINGS)
                 // ============================================================
                 Text {
                     visible: root.isExpanded

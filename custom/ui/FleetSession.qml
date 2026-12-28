@@ -14,7 +14,23 @@ QtObject {
     property string errorMessage: ""
     property bool rememberSession: true
     property bool isGuest: false
+    // Set while an account is waiting for its emailed code
+    property string verificationEmail: ""
+    // Set while a password reset code is waiting to be entered
+    property string resetIdentifier: ""
+    property string noticeMessage: ""
+    property int resendWaitSeconds: 0
     readonly property bool authenticated: accessToken.length > 0 || isGuest
+
+    // Held in memory only, so the code can be submitted without asking for the password again
+    property string _verificationPassword: ""
+
+    property Timer _resendTimer: Timer {
+        interval: 1000
+        repeat: true
+        running: root.resendWaitSeconds > 0
+        onTriggered: root.resendWaitSeconds--
+    }
 
     property Settings _sessionSettings: Settings {
         category: "FleetSession"
@@ -190,10 +206,64 @@ QtObject {
         })
     }
 
+    function verifyEmail(code) {
+        if (!/^\d{6}$/.test(code)) {
+            noticeMessage = ""
+            errorMessage = qsTr("Enter the 6-digit code from the email.")
+            return
+        }
+        _authenticate(ApiConfig.authVerifyEmailPath, {
+            identifier: verificationEmail,
+            password: _verificationPassword,
+            code: code
+        })
+    }
+
+    function resendVerificationCode() {
+        _authenticate(ApiConfig.authResendCodePath, {
+            identifier: verificationEmail,
+            password: _verificationPassword
+        })
+    }
+
+    function cancelVerification() {
+        verificationEmail = ""
+        _verificationPassword = ""
+        resendWaitSeconds = 0
+        noticeMessage = ""
+        errorMessage = ""
+    }
+
+    function requestPasswordReset(identifier) {
+        _authenticate(ApiConfig.authForgotPasswordPath, { identifier: identifier.trim() })
+    }
+
+    function resetPassword(code, password) {
+        if (!/^\d{6}$/.test(code)) {
+            noticeMessage = ""
+            errorMessage = qsTr("Enter the 6-digit code from the email.")
+            return
+        }
+        _authenticate(ApiConfig.authResetPasswordPath, {
+            identifier: resetIdentifier,
+            code: code,
+            password: password
+        })
+    }
+
+    function cancelPasswordReset() {
+        resetIdentifier = ""
+        resendWaitSeconds = 0
+        noticeMessage = ""
+        errorMessage = ""
+    }
+
     function loginAsGuest() {
         if (busy) {
             return
         }
+        cancelVerification()
+        cancelPasswordReset()
         accessToken = ""
         isGuest = true
         user = {
@@ -231,8 +301,14 @@ QtObject {
             return
         }
 
+        if (path === ApiConfig.authForgotPasswordPath && !payload.identifier) {
+            errorMessage = qsTr("Enter your username or email.")
+            return
+        }
+
         busy = true
         errorMessage = ""
+        noticeMessage = ""
         var request = new XMLHttpRequest()
         var completed = false
         function finishError(message) {
@@ -259,6 +335,25 @@ QtObject {
                     : qsTr("The Fleet API returned an invalid response."))
                 return
             }
+            if (response.verificationRequired && response.email) {
+                root.verificationEmail = response.email
+                root._verificationPassword = payload.password
+                root.resendWaitSeconds = response.retryAfterSeconds || 0
+                if (response.emailSent) {
+                    root.noticeMessage = response.message
+                    finishError("")
+                } else {
+                    finishError(response.message || qsTr("Verify your email address before signing in."))
+                }
+                return
+            }
+            if (response.resetRequested) {
+                root.resetIdentifier = payload.identifier
+                root.resendWaitSeconds = 60
+                root.noticeMessage = response.message
+                finishError("")
+                return
+            }
             if (request.status < 200 || request.status >= 300) {
                 finishError(response.message || qsTr("Sign-in failed. Please try again."))
                 return
@@ -269,6 +364,8 @@ QtObject {
             }
 
             completed = true
+            root.cancelVerification()
+            root.cancelPasswordReset()
             root.isGuest = false
             root.accessToken = response.token
             root.user = response.user

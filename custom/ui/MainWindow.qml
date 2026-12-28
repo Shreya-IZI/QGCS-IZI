@@ -522,8 +522,41 @@ ApplicationWindow {
     PreFlightChecklistModal {
         id: preFlightModal
         isOpen: false
+        failsafeParamsReady: safetyModal.failsafeParamsReady
+        disabledFailsafes: safetyModal.disabledFailsafes
+        rtlAltitudeText: safetyModal.getRtlAltitudeSummary()
         onClosed: {
             safetyModal.isOpen = true
+        }
+    }
+
+    // Above every modal so stale values can never be mistaken for live ones
+    Rectangle {
+        id: linkLossBanner
+        anchors.top: parent.top
+        anchors.topMargin: topBar.height + CompanyTheme.spacingSm
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: Math.min(parent.width - CompanyTheme.spacingSm * 2, linkLossText.implicitWidth + 48)
+        height: linkLossText.implicitHeight + 20
+        z: 2500
+        radius: CompanyTheme.radiusMd
+        color: CompanyTelemetry.communicationLost ? CompanyTheme.danger : CompanyTheme.warning
+        border.color: CompanyTheme.textLight
+        border.width: 2
+        visible: CompanyTelemetry.telemetryStale
+
+        Text {
+            id: linkLossText
+            anchors.centerIn: parent
+            width: Math.min(implicitWidth, mainWindow.width - 64)
+            text: CompanyTelemetry.communicationLost
+                  ? qsTr("TELEMETRY LINK LOST — values on screen are NOT live")
+                  : qsTr("NO TELEMETRY — values on screen are NOT live")
+            color: CompanyTelemetry.communicationLost ? CompanyTheme.textLight : "#111827"
+            font.pointSize: CompanyTheme.fontH2
+            font.bold: true
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.WordWrap
         }
     }
 
@@ -535,12 +568,37 @@ ApplicationWindow {
     property bool   _pendingVehicleMissionClear: false
     property string _missionCompleteDetail:      ""
 
+    function _checkMissionStarted() {
+        var mode = (CompanyTelemetry.flightMode || "").toUpperCase()
+        // "Auto RTL" ends a mission and "Autotune" is not one
+        var missionMode = (mode.indexOf("AUTO") !== -1 || mode.indexOf("MISSION") !== -1)
+            && mode.indexOf("RTL") === -1 && mode.indexOf("TUNE") === -1
+        if (!CompanyTelemetry.armed || !missionMode) return
+        if (!mainWindow._missionWasRunning) {
+            var flown = CompanyFlightLogManager.vehicleMissionWaypoints()
+            FleetSyncManager.startMission(missionsView.exportFleetPlanName(),
+                                          flown.length > 0 ? flown : missionsView.exportFleetWaypoints(),
+                                          CompanyCsvLogger.currentDroneTimeMs - Date.now())
+        }
+        mainWindow._missionWasRunning = true
+        dashboardView.enableMissionMapOverlay()
+    }
+
     function _triggerMissionCompleted(detailText) {
         if (!mainWindow._missionWasRunning) return
         mainWindow._missionWasRunning = false
         mainWindow._missionCompleteDetail = detailText || qsTr("UAS #%1 has completed the flight mission and is returning to Home.").arg(CompanyTelemetry.vehicleId)
         mainWindow._missionCompletePopupOpen = true
         CompanyTelemetry.say(qsTr("Mission completed"))
+        FleetSyncManager.completeMission()
+        if (typeof VisionLinkLocalDb !== "undefined" && VisionLinkLocalDb && VisionLinkLocalDb.ready && mainWindow._visionLinkSessionId.length > 0) {
+            var pilotId = (FleetSession.user && FleetSession.user.id) ? String(FleetSession.user.id) : "local-operator"
+            VisionLinkLocalDb.recordFlightSession(mainWindow._visionLinkSessionId, pilotId, "", "", "completed")
+            mainWindow._visionLinkSessionId = ""
+            if (typeof VisionLinkSyncWorker !== "undefined" && VisionLinkSyncWorker) {
+                VisionLinkSyncWorker.syncNow()
+            }
+        }
         missionCompleteLogUploadTimer.restart()
     }
 
@@ -552,14 +610,7 @@ ApplicationWindow {
             if (!FleetSession.authenticated || !FleetSession.accessToken) {
                 return
             }
-            if (typeof companyFlightLogManager !== "undefined" && companyFlightLogManager
-                && companyFlightLogManager.groundTelemetryRecording
-                && companyFlightLogManager.groundTelemetryPath
-                && companyFlightLogManager.groundTelemetryPath.length > 0) {
-                FleetSyncManager.uploadLogFile(FleetSession.accessToken, companyFlightLogManager.groundTelemetryPath)
-            } else {
-                mainWindow._syncLogsToFleetCloud()
-            }
+            mainWindow._syncLogsToFleetCloud()
         }
     }
 
@@ -579,14 +630,12 @@ ApplicationWindow {
     Connections {
         target: CompanyTelemetry
         function onFlightModeChanged() {
-            var mode = (CompanyTelemetry.flightMode || "").toUpperCase()
-            if (CompanyTelemetry.armed && (mode.indexOf("AUTO") !== -1 || mode.indexOf("MISSION") !== -1)) {
-                mainWindow._missionWasRunning = true
-                dashboardView.enableMissionMapOverlay()
-            }
+            mainWindow._checkMissionStarted()
         }
         function onArmedChanged() {
-            if (!CompanyTelemetry.armed) {
+            if (CompanyTelemetry.armed) {
+                mainWindow._checkMissionStarted()
+            } else {
                 if (mainWindow._missionWasRunning) {
                     mainWindow._triggerMissionCompleted(
                         qsTr("UAS #%1 completed its mission and landed safely at Home.").arg(CompanyTelemetry.vehicleId))
@@ -809,6 +858,7 @@ ApplicationWindow {
     property int _lastSentPlanCount: -1
     property bool _pendingLiveTrailReset: false
     property bool _lastLiveArmedState: false
+    property string _visionLinkSessionId: ""
 
     function _publishLiveFleetTelemetry() {
         if (!FleetSession.authenticated || !FleetSession.accessToken) {
@@ -873,16 +923,92 @@ ApplicationWindow {
             }
         }
 
+        // Attach Safety GeoFence breach telemetry so the backend saves a critical alert
+        // and the Admin Panel flags the active pilot immediately.
+        var netSettings = (typeof CompanyNetworkSettings !== "undefined" && CompanyNetworkSettings) ? CompanyNetworkSettings : null
+        if (netSettings && netSettings.geoFenceEnabled) {
+            var homePos = vehicle.homePosition
+            var distM = (homePos && homePos.isValid) ? homePos.distanceTo(coord) : 0.0
+            var limitM = Number(netSettings.geoFenceRadiusM)
+            var breached = homePos && homePos.isValid && isFinite(limitM) && limitM > 0 && distM > limitM
+            payload.geofence = {
+                "enabled": true,
+                "breached": breached,
+                "distanceM": distM,
+                "limitM": limitM
+            }
+        } else {
+            payload.geofence = {
+                "enabled": false,
+                "breached": false,
+                "distanceM": 0,
+                "limitM": 0
+            }
+        }
+
+        // Attach Restricted Airspace Zone entry telemetry (anything except green zone)
+        if (FacilityAirspaceData && FacilityAirspaceData.features && FacilityAirspaceData.features.length > 0) {
+            var airZone = FacilityAirspaceData.zoneAtCoordinate(lat, lng)
+            var isRestricted = airZone && airZone.zoneType !== "green" && airZone.zoneType !== "unknown"
+            payload.airspace = {
+                "breached": Boolean(isRestricted),
+                "zoneType": airZone ? String(airZone.zoneType) : "green",
+                "facilityName": (airZone && airZone.facilityName) ? String(airZone.facilityName) : ""
+            }
+        } else {
+            payload.airspace = {
+                "breached": false,
+                "zoneType": "green",
+                "facilityName": ""
+            }
+        }
+
         // Attach active mission plan waypoints from MissionPlannerView whenever the plan changes
         if (typeof missionsView !== "undefined" && missionsView && missionsView.exportFleetWaypoints) {
             var planList = missionsView.exportFleetWaypoints()
             if (planList.length > 0 && planList.length !== _lastSentPlanCount) {
                 payload.plan = planList
+                if (missionsView.exportFleetPlanName) {
+                    payload.planName = missionsView.exportFleetPlanName()
+                }
                 _lastSentPlanCount = planList.length
             }
         }
 
         _hadLiveFleetVehicle = true
+        if (typeof VisionLinkLocalDb !== "undefined" && VisionLinkLocalDb && VisionLinkLocalDb.ready) {
+            if (mainWindow._visionLinkSessionId.length === 0) {
+                var vlPilotId = (FleetSession.user && FleetSession.user.id) ? String(FleetSession.user.id) : "local-operator"
+                mainWindow._visionLinkSessionId = VisionLinkLocalDb.recordFlightSession("", vlPilotId, "", "", "active")
+            }
+            if (mainWindow._visionLinkSessionId.length > 0) {
+                var sample = {
+                    "lat": lat,
+                    "lon": lng,
+                    "alt_rel_m": alt,
+                    "ground_speed_mps": groundSpeed,
+                    "yaw_deg": heading
+                }
+                if (vehicle.pitch && isFinite(Number(vehicle.pitch.rawValue))) sample.pitch_deg = Number(vehicle.pitch.rawValue)
+                if (vehicle.roll && isFinite(Number(vehicle.roll.rawValue))) sample.roll_deg = Number(vehicle.roll.rawValue)
+                if (payload.battery !== undefined) sample.battery_pct = payload.battery
+                if (typeof CompanyCsvLogger !== "undefined" && CompanyCsvLogger) {
+                    if (CompanyCsvLogger.hasGimbalAttitude) {
+                        sample.gimbal_pitch_deg = CompanyCsvLogger.lastGimbalPitch
+                        sample.gimbal_roll_deg = CompanyCsvLogger.lastGimbalRoll
+                        sample.gimbal_yaw_deg = CompanyCsvLogger.lastGimbalYaw
+                    }
+                    if (CompanyCsvLogger.hasLrfDistance) sample.lrf_dist_m = CompanyCsvLogger.lastLrfDistance
+                    if (CompanyCsvLogger.hasBaroPressure) sample.baro_pressure_hpa = CompanyCsvLogger.lastBaroPressure
+                    if (CompanyCsvLogger.hasMag) {
+                        sample.mag_x_mg = CompanyCsvLogger.lastMagX
+                        sample.mag_y_mg = CompanyCsvLogger.lastMagY
+                        sample.mag_z_mg = CompanyCsvLogger.lastMagZ
+                    }
+                }
+                VisionLinkLocalDb.appendTelemetrySample(mainWindow._visionLinkSessionId, sample)
+            }
+        }
         FleetSyncManager.publishLiveTelemetry(FleetSession.accessToken, payload)
     }
 
@@ -906,8 +1032,23 @@ ApplicationWindow {
         if (companyFlightLogManager.onboardLogSavePath && companyFlightLogManager.onboardLogSavePath.length > 0) {
             dirs.push(companyFlightLogManager.onboardLogSavePath)
         }
-        var activeFile = companyFlightLogManager.groundTelemetryRecording ? companyFlightLogManager.groundTelemetryPath : ""
+        // A .tlog only appears in the folder once it is complete, but the .csv is written in place
+        var activeFile = CompanyCsvLogger.loggingActive
+            ? CompanyCsvLogger.logSavePath + "/" + CompanyCsvLogger.currentLogFileName : ""
         FleetSyncManager.syncLocalDirectories(FleetSession.accessToken, dirs, activeFile)
+    }
+
+    readonly property string _signedInPilotId: FleetSession.accessToken.length > 0 && FleetSession.user && FleetSession.user.id
+        ? String(FleetSession.user.id) : ""
+    on_SignedInPilotIdChanged: FleetSyncManager.setCurrentPilot(_signedInPilotId, FleetSession.accessToken)
+
+    Connections {
+        target: CompanyCsvLogger
+        function onLoggingActiveChanged() {
+            if (FleetSession.authenticated && !CompanyCsvLogger.loggingActive) {
+                cloudAutoSyncDelayTimer.restart()
+            }
+        }
     }
 
     Timer {
@@ -960,7 +1101,10 @@ ApplicationWindow {
         }
     }
 
-    Component.onCompleted: _initializeAfterLogin()
+    Component.onCompleted: {
+        FleetSyncManager.setCurrentPilot(_signedInPilotId, FleetSession.accessToken)
+        _initializeAfterLogin()
+    }
 
     function initDefaultLinks() {
         if (!QGroundControl.linkManager || !QGroundControl.linkManager.linkConfigurations) return

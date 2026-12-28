@@ -238,14 +238,31 @@ Item {
         }
 
         // --------------------------------------------------------------------
-        // Camera Ground FOV Footprint Polygon & MTI (Moving Target Indicator)
+        // Camera Ground FOV Footprint Polygon (True 4-Corner 3D Ray Projection)
         // --------------------------------------------------------------------
-        readonly property real _camAltM: Math.max(10.0, (root._hasVehicle && !isNaN(CompanyTelemetry.altitudeRelative)) ? CompanyTelemetry.altitudeRelative : 25.0)
-        readonly property real _camPitchRad: Math.max(0.15, Math.min(1.52, Math.abs(CompanyTelemetry.gimbalPitch) * Math.PI / 180.0))
+        readonly property real _camAltM: Math.max(5.0, (root._hasVehicle && !isNaN(CompanyTelemetry.altitudeRelative) && CompanyTelemetry.altitudeRelative > 1.0) ? CompanyTelemetry.altitudeRelative : 25.0)
+        readonly property real _camPitchDeg: {
+            var p = Number(CompanyTelemetry.gimbalPitch)
+            if (!isFinite(p)) return -35.0
+            // Clamp to [-90, -5] so near-horizontal pitch still projects a bounded ground frustum
+            return Math.max(-90.0, Math.min(-5.0, p < -1.0 ? p : -25.0))
+        }
+        readonly property real _camRollDeg: isFinite(Number(CompanyTelemetry.gimbalRoll)) ? Number(CompanyTelemetry.gimbalRoll) : 0.0
+        readonly property real _camPitchRad: Math.abs(_camPitchDeg) * Math.PI / 180.0
         readonly property real _camYawDeg: ((CompanyTelemetry.heading || 0) + (CompanyTelemetry.gimbalBodyYaw || 0) + 360.0) % 360.0
-        readonly property real _camHfovDeg: CompanyTelemetry.hasRgbHfov ? CompanyTelemetry.rgbHfov : 45.0
+        readonly property real _camHfovDeg: {
+            if (CompanyTelemetry.hasRgbHfov && CompanyTelemetry.rgbHfov > 1.0) return CompanyTelemetry.rgbHfov
+            var z = (typeof companyPayload !== "undefined" && companyPayload && companyPayload.zoom > 0.1) ? companyPayload.zoom : 1.0
+            var isIr = (typeof companyPayload !== "undefined" && companyPayload && companyPayload.activeSensor && companyPayload.activeSensor.toUpperCase().indexOf("IR") !== -1)
+            return Math.max(2.0, Math.min(140.0, (isIr ? 24.0 : 67.4) / z))
+        }
+        readonly property real _camVfovDeg: {
+            var isIr = (typeof companyPayload !== "undefined" && companyPayload && companyPayload.activeSensor && companyPayload.activeSensor.toUpperCase().indexOf("IR") !== -1)
+            var aspect = isIr ? (4.0 / 3.0) : (16.0 / 9.0)
+            var tanH = Math.tan((_camHfovDeg * 0.5) * Math.PI / 180.0)
+            return 2.0 * Math.atan(tanH / aspect) * (180.0 / Math.PI)
+        }
         readonly property real _camGroundDistM: Math.min(1500.0, _camAltM / Math.tan(_camPitchRad))
-        readonly property real _camHalfWidthM: Math.max(5.0, _camGroundDistM * Math.tan((_camHfovDeg * 0.5) * Math.PI / 180.0))
         readonly property var _mtiCoord: {
             if (CompanyTelemetry.targetGeoValid) return CompanyTelemetry.targetGeoCoord
             if (!root._hasVehicle || !root._hasValidCoord) return QtPositioning.coordinate()
@@ -255,25 +272,101 @@ Item {
             return root._vehicleCoord.atDistanceAndAzimuth(Math.min(2000.0, Math.max(5.0, rangeM)), flightMap._camYawDeg)
         }
 
+        // Project 4 frustum corner rays (TL, TR, BR, BL) through Rz(yaw)*Ry(pitch)*Rx(roll) onto ground plane z = H
+        readonly property var _camFootprintCorners: {
+            if (!root._hasVehicle || !root._hasValidCoord) return []
+            var d2r = Math.PI / 180.0
+            var H = flightMap._camAltM
+            var roll = flightMap._camRollDeg * d2r
+            var pitch = flightMap._camPitchDeg * d2r   // negative = camera pitched down
+            var yaw = flightMap._camYawDeg * d2r
+
+            var cr = Math.cos(roll),  sr = Math.sin(roll)
+            var cp = Math.cos(pitch), sp = Math.sin(pitch)
+            var cy = Math.cos(yaw),   sy = Math.sin(yaw)
+
+            var tanH = Math.tan(flightMap._camHfovDeg * 0.5 * d2r)
+            var tanV = Math.tan(flightMap._camVfovDeg * 0.5 * d2r)
+            var maxRangeM = 1800.0
+
+            // Camera-frame corners: x=forward(1), y=right(±tanH), z=down(±tanV)
+            var cornerRays = [
+                [1.0, -tanH, -tanV], // Top-Left (far left)
+                [1.0,  tanH, -tanV], // Top-Right (far right)
+                [1.0,  tanH,  tanV], // Bottom-Right (near right)
+                [1.0, -tanH,  tanV]  // Bottom-Left (near left)
+            ]
+
+            var coords = []
+            for (var i = 0; i < cornerRays.length; ++i) {
+                var cx = cornerRays[i][0]
+                var cy0 = cornerRays[i][1]
+                var cz0 = cornerRays[i][2]
+
+                // Rx(roll)
+                var x1 = cx
+                var y1 = cr * cy0 - sr * cz0
+                var z1 = sr * cy0 + cr * cz0
+
+                // Ry(pitch)
+                var x2 = cp * x1 + sp * z1
+                var y2 = y1
+                var z2 = -sp * x1 + cp * z1
+
+                // Rz(yaw) -> World NED (N, E, D)
+                var rN = cy * x2 - sy * y2
+                var rE = sy * x2 + cy * y2
+                var rD = z2
+
+                var dN = 0.0
+                var dE = 0.0
+                if (rD > 0.02) {
+                    var t = H / rD
+                    dN = t * rN
+                    dE = t * rE
+                    var dist = Math.hypot(dN, dE)
+                    if (dist > maxRangeM) {
+                        var s = maxRangeM / dist
+                        dN *= s
+                        dE *= s
+                    }
+                } else {
+                    // Ray above horizon: project to horizon clamp along ray azimuth
+                    var horiz = Math.hypot(rN, rE)
+                    if (horiz > 1e-6) {
+                        dN = (rN / horiz) * maxRangeM
+                        dE = (rE / horiz) * maxRangeM
+                    }
+                }
+
+                var groundDist = Math.hypot(dN, dE)
+                var bearingDeg = ((Math.atan2(dE, dN) * 180.0 / Math.PI) + 360.0) % 360.0
+                coords.push(root._vehicleCoord.atDistanceAndAzimuth(groundDist, bearingDeg))
+            }
+            return coords
+        }
+
+        // Ground FOV Footprint Quadrilateral
         MapPolygon {
             id: cameraFovPolygon
-            visible: root._hasVehicle && root._hasValidCoord
+            visible: root._hasVehicle && root._hasValidCoord && flightMap._camFootprintCorners.length === 4
             z: QGroundControl.zOrderMapItems
-            color: Qt.rgba(0.0, 0.85, 1.0, 0.14)
+            color: Qt.rgba(0.0, 0.85, 1.0, 0.16)
             border.color: CompanyTheme.primary
-            border.width: 1.5
-            path: {
-                if (!root._hasVehicle || !root._hasValidCoord) return []
-                var c = flightMap._mtiCoord
-                var yaw = flightMap._camYawDeg
-                var hw = flightMap._camHalfWidthM
-                var hd = Math.max(6.0, hw * 0.65)
-                var frontLeft  = c.atDistanceAndAzimuth(hd, yaw).atDistanceAndAzimuth(hw, (yaw - 90 + 360) % 360)
-                var frontRight = c.atDistanceAndAzimuth(hd, yaw).atDistanceAndAzimuth(hw, (yaw + 90) % 360)
-                var backRight  = c.atDistanceAndAzimuth(hd, (yaw + 180) % 360).atDistanceAndAzimuth(hw * 0.75, (yaw + 90) % 360)
-                var backLeft   = c.atDistanceAndAzimuth(hd, (yaw + 180) % 360).atDistanceAndAzimuth(hw * 0.75, (yaw - 90 + 360) % 360)
-                return [root._vehicleCoord, backLeft, frontLeft, frontRight, backRight]
-            }
+            border.width: 2.0
+            path: flightMap._camFootprintCorners
+        }
+
+        // Frustum sightlines from drone to far-left and far-right ground corners
+        MapPolyline {
+            id: cameraFovSightlines
+            visible: cameraFovPolygon.visible
+            z: QGroundControl.zOrderMapItems
+            line.color: Qt.rgba(0.0, 0.85, 1.0, 0.45)
+            line.width: 1.2
+            path: flightMap._camFootprintCorners.length === 4
+                  ? [flightMap._camFootprintCorners[0], root._vehicleCoord, flightMap._camFootprintCorners[1]]
+                  : []
         }
 
         // Auto-detected Sea Splash Geo-Location Pins
@@ -304,9 +397,9 @@ Item {
                         Text {
                             id: splashPinTxt
                             anchors.centerIn: parent
-                            text: qsTr("SPLASH #%1 • %2, %3")
+                            text: (splashMapPin.modelData.simulated ? qsTr("TEST ") : "") + qsTr("SPLASH #%1 • %2, %3")
                                 .arg(splashMapPin.modelData.id || 1)
-                                .arg(Number(splashMapPin.modelData.latitude || 0).toFixed(5))
+                                .arg((splashMapPin.modelData.approximate ? "~" : "") + Number(splashMapPin.modelData.latitude || 0).toFixed(5))
                                 .arg(Number(splashMapPin.modelData.longitude || 0).toFixed(5))
                             color: "#FFFFFF"
                             font.pointSize: 7
@@ -450,6 +543,144 @@ Item {
             }
             border.width: 1.5
             opacity: 0.85
+        }
+
+        // --------------------------------------------------------------------
+        // Automatic Safety GeoFence Ring (Settings -> Safety)
+        // Centered on the drone's position (or home/map center when disconnected)
+        // --------------------------------------------------------------------
+        MapCircle {
+            id: safetyGeoFenceRing
+            readonly property var _net: (typeof CompanyNetworkSettings !== "undefined" && CompanyNetworkSettings) ? CompanyNetworkSettings : null
+            readonly property var _fenceCenter: root._hasValidCoord ? root._vehicleCoord : (root._hasHomeCoord ? root._homeCoord : flightMap.center)
+            readonly property double _distFromHome: (root._hasHomeCoord && root._hasValidCoord) ? root._homeCoord.distanceTo(root._vehicleCoord) : 0.0
+            readonly property bool _breached: _net !== null && _net.geoFenceEnabled && root._hasHomeCoord && root._hasValidCoord && _distFromHome > _net.geoFenceRadiusM
+            center: _fenceCenter
+            radius: _net ? _net.geoFenceRadiusM : 500.0
+            visible: _net !== null && _net.geoFenceEnabled && _fenceCenter && _fenceCenter.isValid && radius >= 10.0
+            color: _breached ? Qt.rgba(0.94, 0.27, 0.27, 0.14) : Qt.rgba(0.98, 0.45, 0.09, 0.07)
+            border.color: _breached ? "#ef4444" : "#f97316"
+            border.width: _breached ? 3.0 : 2.2
+            opacity: 0.92
+
+            on_BreachedChanged: {
+                if (_breached) {
+                    CompanyTelemetry.say(qsTr("Warning, GeoFence breached"))
+                    if (typeof CompanyCsvLogger !== "undefined" && CompanyCsvLogger && CompanyCsvLogger.logEvent) {
+                        CompanyCsvLogger.logEvent(
+                            "GEOFENCE_BREACH",
+                            qsTr("Distance %1 m exceeded GeoFence limit %2 m")
+                                .arg(Math.round(_distFromHome))
+                                .arg(Math.round(_net ? _net.geoFenceRadiusM : 0))
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // GeoFence & Restricted Airspace Breach Warning Banners (Top-Center)
+    // ------------------------------------------------------------------------
+    Column {
+        id: safetyAlertStack
+        anchors.top: parent.top
+        anchors.topMargin: 60
+        anchors.horizontalCenter: parent.horizontalCenter
+        z: 30
+        spacing: 6
+
+        readonly property var _airspaceZone: (root._hasValidCoord && FacilityAirspaceData.features.length > 0)
+            ? FacilityAirspaceData.zoneAtCoordinate(root._vehicleCoord.latitude, root._vehicleCoord.longitude)
+            : ({ zoneType: "green", facilityName: "" })
+        readonly property bool _inRestrictedAirspace: _airspaceZone && _airspaceZone.zoneType !== "green" && _airspaceZone.zoneType !== "unknown"
+        readonly property string _airspaceKey: _inRestrictedAirspace ? (_airspaceZone.zoneType + "|" + (_airspaceZone.facilityName || "")) : ""
+
+        function _formatAirspaceZone(zt) {
+            if (zt === "red") return qsTr("RED ZONE")
+            if (zt === "innerYellow") return qsTr("INNER YELLOW ZONE")
+            if (zt === "outerYellow") return qsTr("OUTER YELLOW ZONE")
+            if (zt === "approach") return qsTr("APPROACH ZONE")
+            if (zt === "boundary") return qsTr("BOUNDARY ZONE")
+            return qsTr("RESTRICTED ZONE")
+        }
+
+        on_AirspaceKeyChanged: {
+            if (_inRestrictedAirspace) {
+                var label = _formatAirspaceZone(_airspaceZone.zoneType)
+                var fac = (_airspaceZone.facilityName && _airspaceZone.facilityName.length > 0) ? (" (" + _airspaceZone.facilityName + ")") : ""
+                CompanyTelemetry.say(qsTr("Warning, you have entered a restricted airspace zone"))
+                if (typeof CompanyCsvLogger !== "undefined" && CompanyCsvLogger && CompanyCsvLogger.logEvent) {
+                    CompanyCsvLogger.logEvent("AIRSPACE_ZONE_ENTRY", qsTr("Entered %1%2").arg(label).arg(fac))
+                }
+            }
+        }
+
+        Rectangle {
+            id: geoFenceBreachBanner
+            anchors.horizontalCenter: parent.horizontalCenter
+            visible: safetyGeoFenceRing._breached
+            radius: CompanyTheme.radiusSm
+            color: "#dc2626"
+            border.color: "#fecaca"
+            border.width: 1.5
+            implicitWidth: geoFenceBreachRow.implicitWidth + 28
+            implicitHeight: 36
+
+            RowLayout {
+                id: geoFenceBreachRow
+                anchors.centerIn: parent
+                spacing: 8
+
+                IconVector {
+                    name: "shield"
+                    size: 16
+                    color: "#ffffff"
+                }
+                Text {
+                    text: qsTr("GEOFENCE BREACHED  ·  %1 m / %2 m")
+                          .arg(Math.round(safetyGeoFenceRing._distFromHome))
+                          .arg(Math.round(safetyGeoFenceRing._net ? safetyGeoFenceRing._net.geoFenceRadiusM : 0))
+                    color: "#ffffff"
+                    font.pointSize: CompanyTheme.fontBody
+                    font.bold: true
+                }
+            }
+        }
+
+        Rectangle {
+            id: airspaceBreachBanner
+            anchors.horizontalCenter: parent.horizontalCenter
+            visible: safetyAlertStack._inRestrictedAirspace
+            radius: CompanyTheme.radiusSm
+            color: (safetyAlertStack._airspaceZone && safetyAlertStack._airspaceZone.zoneType === "red") ? "#dc2626" : "#d97706"
+            border.color: (safetyAlertStack._airspaceZone && safetyAlertStack._airspaceZone.zoneType === "red") ? "#fecaca" : "#fde68a"
+            border.width: 1.5
+            implicitWidth: airspaceBreachRow.implicitWidth + 28
+            implicitHeight: 36
+
+            RowLayout {
+                id: airspaceBreachRow
+                anchors.centerIn: parent
+                spacing: 8
+
+                IconVector {
+                    name: "alert-triangle"
+                    size: 16
+                    color: "#ffffff"
+                }
+                Text {
+                    text: {
+                        var z = safetyAlertStack._airspaceZone
+                        var label = safetyAlertStack._formatAirspaceZone(z ? z.zoneType : "")
+                        var fac = (z && z.facilityName && z.facilityName.length > 0) ? (" · " + z.facilityName) : ""
+                        return qsTr("ALERT: YOU ARE ENTERING AIRSPACE ZONE · %1%2").arg(label).arg(fac)
+                    }
+                    color: "#ffffff"
+                    font.pointSize: CompanyTheme.fontBody
+                    font.bold: true
+                }
+            }
         }
     }
 
@@ -717,7 +948,8 @@ Item {
     // ------------------------------------------------------------------------
     Rectangle {
         id: mapPinsActionBar
-        readonly property bool _hasSplash: typeof SeaSplashDetector !== "undefined" && SeaSplashDetector && SeaSplashDetector.splashEvents.length > 0 && SeaSplashDetector.latestSplash && SeaSplashDetector.latestSplash.hasGeo
+        readonly property var  _splashPins: (typeof SeaSplashDetector !== "undefined" && SeaSplashDetector) ? SeaSplashDetector.splashEvents.filter(function(s) { return s.hasGeo }) : []
+        readonly property bool _hasSplash: _splashPins.length > 0
         readonly property bool _hasTgtPin: CompanyTelemetry.pinnedTargetCoord && CompanyTelemetry.pinnedTargetCoord.isValid
         visible: _hasSplash || _hasTgtPin
         anchors.top: rthBreachWarning.visible ? rthBreachWarning.bottom : telemetryCard.bottom
@@ -739,7 +971,7 @@ Item {
 
             Text {
                 text: mapPinsActionBar._hasSplash
-                    ? qsTr("SPLASH PIN (%1)").arg(SeaSplashDetector.splashEvents.length)
+                    ? qsTr("SPLASH PIN (%1)").arg(mapPinsActionBar._splashPins.length)
                     : qsTr("TARGET PIN ACTIVE")
                 color: mapPinsActionBar._hasSplash ? "#38BDF8" : "#FCA5A5"
                 font.pointSize: CompanyTheme.fontTiny
@@ -758,7 +990,7 @@ Item {
                     cursorShape: Qt.PointingHandCursor
                     onClicked: {
                         if (mapPinsActionBar._hasSplash) {
-                            var s = SeaSplashDetector.latestSplash
+                            var s = mapPinsActionBar._splashPins[0]
                             flightMap.center = QtPositioning.coordinate(s.latitude, s.longitude)
                             flightMap.zoomLevel = Math.max(flightMap.zoomLevel, 17)
                         } else if (mapPinsActionBar._hasTgtPin) {

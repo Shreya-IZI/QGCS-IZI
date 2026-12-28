@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtMultimedia
+import QtPositioning
 import QGroundControl
 import QGroundControl.Controls
 import Company.UI
@@ -268,6 +269,16 @@ Item {
     // Action Handlers
     // ------------------------------------------------------------------------
     function triggerSnapshot() {
+        // Taken first so the photo names and log entries of this press share one timestamp
+        var captureMs = CompanyCsvLogger.snapshotTimeMs();
+        var fileName = "IZI_SNAP_" + CompanyCsvLogger.snapshotFileStamp() + ".jpg";
+        var captureCoord = QtPositioning.coordinate();
+        if (CompanyTelemetry.hasVehicle && CompanyTelemetry.activeVehicle.coordinate.isValid) {
+            var droneCoord = CompanyTelemetry.activeVehicle.coordinate;
+            captureCoord = QtPositioning.coordinate(droneCoord.latitude, droneCoord.longitude, CompanyTelemetry.altitudeAMSL);
+        }
+        // A connected camera logs the photo itself; otherwise the PC copy is the only one
+        var logPcCopy = root._vioUi && !root._vioCameraConnected;
         shutterFlashAnim.restart();
         toastText.text = qsTr("CAPTURING SNAPSHOT...");
         toastAnim.restart();
@@ -295,15 +306,17 @@ Item {
         }
 
         if (targetDir && targetDir !== "") {
-            var now = new Date();
-            function pad(n) { return (n < 10 ? "0" : "") + n; }
-            var dateStamp = now.getFullYear() + pad(now.getMonth() + 1) + pad(now.getDate()) + "_" + pad(now.getHours()) + pad(now.getMinutes()) + pad(now.getSeconds());
-            var fileName = "IZI_SNAP_" + dateStamp + ".jpg";
             var fullPath = targetDir + "/" + fileName;
 
             videoCanvas.grabToImage(function(result) {
                 var success = result.saveToFile(fullPath);
                 if (success) {
+                    if (captureCoord.isValid && (captureCoord.latitude !== 0 || captureCoord.longitude !== 0)) {
+                        ImageAcquisitionManager.geotagImage(fullPath, captureCoord, captureMs);
+                    }
+                    if (logPcCopy) {
+                        CompanyCsvLogger.logVehicleSnapshot(fileName, captureMs);
+                    }
                     toastText.text = qsTr("SAVED TO STORAGE: ") + fileName;
                     toastAnim.restart();
                     if (typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface && CompanyPayloadInterface.notifyMediaScan) {
@@ -616,9 +629,10 @@ Item {
                         text: {
                             if (typeof SeaSplashDetector === "undefined" || !SeaSplashDetector || !SeaSplashDetector.latestSplash) return "SPLASH"
                             var s = SeaSplashDetector.latestSplash
-                            return s.hasGeo
-                                ? qsTr("SPLASH • %1, %2 (%3m)").arg(Number(s.latitude).toFixed(5)).arg(Number(s.longitude).toFixed(5)).arg(Math.round(s.distanceM || 0))
-                                : qsTr("SPLASH DETECTED")
+                            var name = s.simulated ? qsTr("TEST SPLASH") : qsTr("SPLASH (%1)").arg(s.size || "")
+                            return name + " • " + (s.hasGeo
+                                ? qsTr("%1, %2 (%3m)").arg((s.approximate ? "~" : "") + Number(s.latitude).toFixed(5)).arg(Number(s.longitude).toFixed(5)).arg(Math.round(s.distanceM || 0))
+                                : qsTr("LOCATION UNKNOWN"))
                         }
                         color: "#FFFFFF"
                         font.pointSize: 7.5
@@ -2048,9 +2062,10 @@ Item {
                         text: {
                             var s = SeaSplashDetector.latestSplash
                             if (!s) return ""
+                            var name = s.simulated ? qsTr("LAST TEST SPLASH") : qsTr("LAST SPLASH")
                             return s.hasGeo
-                                ? qsTr("LAST SPLASH: %1, %2 (%3m)").arg(Number(s.latitude).toFixed(5)).arg(Number(s.longitude).toFixed(5)).arg(Math.round(s.distanceM || 0))
-                                : qsTr("LAST SPLASH: %1").arg(s.timestampUtc || "")
+                                ? qsTr("%1: %2, %3 (%4m)").arg(name).arg((s.approximate ? "~" : "") + Number(s.latitude).toFixed(5)).arg(Number(s.longitude).toFixed(5)).arg(Math.round(s.distanceM || 0))
+                                : qsTr("%1: %2 • location unknown").arg(name).arg(s.timestampUtc || "")
                         }
                         color: "#F87171"
                         font.pointSize: 6.5
@@ -2072,6 +2087,13 @@ Item {
                             onClicked: SeaSplashDetector.clearSplashEvents()
                         }
                     }
+                }
+
+                Text {
+                    visible: SeaSplashDetector.enabled
+                    text: SeaSplashDetector.statusText
+                    color: CompanyTheme.textSecondary
+                    font.pointSize: 6.5
                 }
             }
         }

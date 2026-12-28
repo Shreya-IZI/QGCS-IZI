@@ -212,6 +212,8 @@ Item {
         }
     }
 
+    /// No heartbeats are arriving, so displayed values are old. Unlike communicationLost this skips the grace window.
+    readonly property bool   telemetryStale:        _rawCommLost
     readonly property bool   communicationLost:     hasVehicle ? (_rawCommLost && !_commGraceActive) : false
     readonly property bool   communicationValid:    hasVehicle ? (!_rawCommLost || _commGraceActive) : false
 
@@ -243,13 +245,13 @@ Item {
     readonly property bool   hasGimbal:             _activeGimbal !== null || (typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface !== null)
     readonly property real   gimbalPitch:           (_activeGimbal && _activeGimbal.absolutePitch && !isNaN(_activeGimbal.absolutePitch.rawValue)) ? _activeGimbal.absolutePitch.rawValue : ((typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface) ? CompanyPayloadInterface.pitch : NaN)
     readonly property string gimbalPitchStr:        !isNaN(gimbalPitch) ? (gimbalPitch.toFixed(1) + "°") : "--"
-    readonly property real   gimbalYaw:             (_activeGimbal && _activeGimbal.absoluteYaw && !isNaN(_activeGimbal.absoluteYaw.rawValue)) ? _activeGimbal.absoluteYaw.rawValue : ((typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface) ? CompanyPayloadInterface.yaw : NaN)
+    readonly property real   gimbalYaw:             (_activeGimbal && _activeGimbal.absoluteYaw && !isNaN(_activeGimbal.absoluteYaw.rawValue)) ? _activeGimbal.absoluteYaw.rawValue : ((typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface) ? (((heading || 0) + CompanyPayloadInterface.yaw + 540.0) % 360.0 - 180.0) : NaN)
     readonly property string gimbalYawStr:          !isNaN(gimbalYaw) ? (gimbalYaw.toFixed(1) + "°") : "--"
     readonly property real   gimbalRoll:            (_activeGimbal && _activeGimbal.absoluteRoll && !isNaN(_activeGimbal.absoluteRoll.rawValue)) ? _activeGimbal.absoluteRoll.rawValue : ((typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface) ? CompanyPayloadInterface.roll : NaN)
     readonly property string gimbalRollStr:         !isNaN(gimbalRoll) ? (gimbalRoll.toFixed(1) + "°") : "--"
 
     // Detailed Gimbal Movement & State
-    readonly property real   gimbalBodyYaw:         (_activeGimbal && _activeGimbal.bodyYaw && !isNaN(_activeGimbal.bodyYaw.rawValue)) ? _activeGimbal.bodyYaw.rawValue : 0.0
+    readonly property real   gimbalBodyYaw:         (_activeGimbal && _activeGimbal.bodyYaw && !isNaN(_activeGimbal.bodyYaw.rawValue)) ? _activeGimbal.bodyYaw.rawValue : ((typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface) ? CompanyPayloadInterface.yaw : 0.0)
     readonly property string gimbalBodyYawStr:      gimbalBodyYaw.toFixed(1) + "°"
     readonly property real   gimbalPitchRate:       _activeGimbal ? _activeGimbal.pitchRate : 0.0
     readonly property real   gimbalYawRate:         _activeGimbal ? _activeGimbal.yawRate : 0.0
