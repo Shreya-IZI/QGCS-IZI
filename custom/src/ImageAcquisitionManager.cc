@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include <cstring>
+
 #include <QtCore/QApplicationStatic>
 #include <QtCore/QDateTime>
 #include <QtCore/QDir>
@@ -348,6 +350,15 @@ int ImageAcquisitionManager::geotagActiveMission()
     return tagged;
 }
 
+bool ImageAcquisitionManager::geotagImage(const QString &filePath, const QGeoCoordinate &coord, qint64 captureUtcMs)
+{
+    if (!_writeExifGps(filePath, coord, captureUtcMs, 1) || !_writeExifCaptureTime(filePath, captureUtcMs)) {
+        qCWarning(ImageAcquisitionLog) << "Failed to geotag image:" << filePath;
+        return false;
+    }
+    return true;
+}
+
 void ImageAcquisitionManager::validateActiveMission()
 {
     if (_activeMissionPath.isEmpty()) {
@@ -508,7 +519,14 @@ void ImageAcquisitionManager::_executeCapture()
 {
     bool triggered = false;
     if (VideoManager *vm = VideoManager::instance(); vm && vm->decoding()) {
-        vm->grabImage();
+        CompanyCsvLogger *csv = CompanyCsvLogger::instance();
+        SettingsManager *settings = SettingsManager::instance();
+        if (csv && settings && settings->appSettings()) {
+            vm->grabImage(QStringLiteral("%1/IZI_SNAP_%2.jpg")
+                              .arg(settings->appSettings()->photoSavePath(), csv->snapshotFileStamp()));
+        } else {
+            vm->grabImage();
+        }
         triggered = true;
     }
     if (CompanyPayloadInterface *payload = CompanyPayloadInterface::instance()) {
@@ -546,7 +564,7 @@ void ImageAcquisitionManager::_onVideoImageFileChanged(const QString &imageFile)
     }
 
     const qint64 utcMs = CompanyCsvLogger::instance()
-        ? CompanyCsvLogger::instance()->currentDroneTimeMs()
+        ? CompanyCsvLogger::instance()->snapshotTimeMs()
         : QDateTime::currentDateTimeUtc().toMSecsSinceEpoch();
 
     QGeoCoordinate coord;
@@ -634,6 +652,57 @@ bool ImageAcquisitionManager::_hasExifGps(const QString &filePath, double *latOu
 
     exif_data_unref(data);
     return hasGps;
+}
+
+bool ImageAcquisitionManager::_writeExifCaptureTime(const QString &filePath, qint64 captureUtcMs) const
+{
+    QFile file(filePath);
+    if (!file.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    QByteArray buf = file.readAll();
+    file.close();
+
+    ExifData *data = ExifUtility::loadFromBuffer(buf);
+    if (!data) {
+        return false;
+    }
+
+    const QDateTime utc = QDateTime::fromMSecsSinceEpoch(captureUtcMs, QTimeZone::UTC);
+    const auto writeAscii = [data](ExifIfd ifd, ExifTag tag, const QByteArray &text) {
+        const size_t size = static_cast<size_t>(text.size()) + 1;
+        ExifEntry *entry = ExifUtility::createTag(data, ifd, tag, EXIF_FORMAT_ASCII, size);
+        if (entry && entry->data) {
+            std::memcpy(entry->data, text.constData(), size);
+        }
+    };
+
+    bool ok = ExifUtility::writeDateTimeOriginal(data, utc);
+    writeAscii(EXIF_IFD_EXIF, EXIF_TAG_SUB_SEC_TIME_ORIGINAL, utc.toString(QStringLiteral("zzz")).toLatin1());
+    // GPS date and time are defined as UTC, unlike DateTimeOriginal which carries no time zone
+    writeAscii(EXIF_IFD_GPS, static_cast<ExifTag>(EXIF_TAG_GPS_DATE_STAMP),
+               utc.toString(QStringLiteral("yyyy:MM:dd")).toLatin1());
+    ExifEntry *timeEntry = ExifUtility::createTag(data, EXIF_IFD_GPS, static_cast<ExifTag>(EXIF_TAG_GPS_TIME_STAMP),
+                                                  EXIF_FORMAT_RATIONAL, 3);
+    if (timeEntry && timeEntry->data) {
+        const ExifByteOrder order = exif_data_get_byte_order(data);
+        const QTime time = utc.time();
+        const ExifRational hours{static_cast<ExifLong>(time.hour()), 1};
+        const ExifRational minutes{static_cast<ExifLong>(time.minute()), 1};
+        const ExifRational seconds{static_cast<ExifLong>((time.second() * 1000) + time.msec()), 1000};
+        exif_set_rational(timeEntry->data, order, hours);
+        exif_set_rational(timeEntry->data + 8, order, minutes);
+        exif_set_rational(timeEntry->data + 16, order, seconds);
+    }
+
+    ok = ok && ExifUtility::saveToBuffer(data, buf);
+    exif_data_unref(data);
+    if (!ok || !file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        return false;
+    }
+    const bool written = (file.write(buf) == buf.size());
+    file.close();
+    return written;
 }
 
 bool ImageAcquisitionManager::_writeExifGps(const QString &filePath, const QGeoCoordinate &coord, qint64 utcMs, uint32_t seqNum) const

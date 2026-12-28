@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QtCore/QElapsedTimer>
 #include <QtCore/QDateTime>
 #include <QtCore/QDir>
 #include <QtCore/QFile>
@@ -68,12 +69,23 @@ public:
 
     double  lastGimbalPitch() const;
     double  lastGimbalRoll() const;
+    /// Compass direction the camera points at, degrees in [-180, 180]
     double  lastGimbalYaw() const;
+    /// Gimbal yaw relative to the drone's nose, degrees in [-180, 180]
+    double  lastGimbalBodyYaw() const;
     bool    hasGimbalAttitude() const;
+    /// True only while a real gimbal or camera is reporting its angles, never for the simulated payload
+    bool    hasLiveGimbalAttitude() const;
 
     bool    hasDroneGpsTime() const;
     qint64  currentDroneTimeMs() const;
     Q_INVOKABLE qint64 liveDroneTimeMs() const { return currentDroneTimeMs(); }
+    /// Capture time shared by everything one shutter press produces (file names, CSV, .bin, PPK mark)
+    Q_INVOKABLE qint64 snapshotTimeMs();
+    /// snapshotTimeMs() formatted for photo file names, UTC
+    Q_INVOKABLE QString snapshotFileStamp();
+    /// Logs a photo using the active vehicle's current position and attitude
+    Q_INVOKABLE void logVehicleSnapshot(const QString &fileName, qint64 captureUtcMs = 0);
     QString droneUtcTimestamp() const;
     QString formattedHmsMs() const;
 
@@ -90,7 +102,8 @@ public:
                                       double altAmsl, double altRel,
                                       double pitch, double roll, double yaw,
                                       double gimbalPitch, double gimbalRoll, double gimbalYaw,
-                                      double fov);
+                                      double fov,
+                                      qint64 captureUtcMs = 0);
 
     Q_INVOKABLE void logRecordStartEvent(const QString &fileName);
     Q_INVOKABLE void logRecordStopEvent(const QString &fileName, int durationSec);
@@ -119,16 +132,16 @@ private:
     void _writeHeader();
     void _writeMetadataHeader();
     void _writeTelemetryRow();
-    void _mirrorPayloadToAutopilotBin(double gPitch, double gRoll, double gYaw, double gRelYaw,
+    void _mirrorPayloadToAutopilotBin(qint64 droneUtcMs, double gPitch, double gRoll, double gYaw, double gRelYaw,
                                       double gPitchRate, double gRollRate, double gYawRate,
                                       double zoom, double focalMm,
-                                      double hfov, double vfov, double dfov,
+                                      double hfov, double vfov, double dfov, bool fovReported,
                                       double swathW, double swathH, double liveGsd,
                                       double lrfM, double targetLat, double targetLon);
     void _sendStatusTextToVehicle(const QString &text);
 
     bool        _loggingActive = false;
-    int         _loggingRateHz = 1;
+    int         _loggingRateHz = 10;
     QString     _currentLogFileName;
     int         _samplesLogged = 0;
     int         _eventsLogged = 0;
@@ -178,6 +191,7 @@ private:
     double      _lastGimbalRollRate = 0.0;
     double      _lastGimbalYawRate = 0.0;
     bool        _hasGimbalAttitude = false;
+    qint64      _lastGimbalAttitudeMs = 0;
     bool        _hasGimbalRates = false;
 
     QFile              _csvFile;
@@ -193,4 +207,7 @@ private:
     qint64             _lastDroneTimeSignalEmittedMs = 0;
     qint64             _lastSensorsSignalEmittedMs = 0;
     bool               _hasDroneGpsTime = false;
+    bool               _lastGimbalYawInBodyFrame = true;
+    QElapsedTimer      _snapshotTimeAge;
+    qint64             _snapshotTimeMs = 0;
 };

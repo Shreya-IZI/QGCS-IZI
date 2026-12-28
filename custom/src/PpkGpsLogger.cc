@@ -68,13 +68,6 @@ void PpkGpsLogger::init()
         _onActiveVehicleChanged(mvm->activeVehicle());
     }
 
-    if (auto *ntrip = NTRIPManager::instance()) {
-        if (auto *rtcm = ntrip->rtcmMavlink()) {
-            (void) connect(rtcm, &RTCMMavlink::rawRtcmReceived,
-                           this, &PpkGpsLogger::_onRawRtcmReceived);
-        }
-    }
-
     _setStatus(tr("PPK GNSS logger ready"));
 }
 
@@ -148,6 +141,15 @@ bool PpkGpsLogger::startSession(const QString &label)
     }
     _mrkStream.setDevice(&_mrkFile);
 
+    // NTRIPManager creates the shared RTCM stream after this logger is initialized, so connect here
+    RTCMMavlink *const rtcm = NTRIPManager::instance()->rtcmMavlink();
+    if (rtcm) {
+        (void) connect(rtcm, &RTCMMavlink::rawRtcmReceived,
+                       this, &PpkGpsLogger::_onRawRtcmReceived, Qt::UniqueConnection);
+    } else {
+        qCWarning(PpkGpsLoggerLog) << "RTCM stream unavailable; base data will not be recorded";
+    }
+
     _sessionDir = dirPath;
     _sessionStartIso = nowUtc.toString(Qt::ISODateWithMs);
     _roverEpochs = 0;
@@ -198,7 +200,7 @@ void PpkGpsLogger::stopSession()
                             << "marks:" << _eventMarkCount;
 }
 
-void PpkGpsLogger::markEvent(const QString &note)
+void PpkGpsLogger::markEvent(const QString &note, qint64 captureUtcMs)
 {
     if (!_isLogging) {
         if (!startSession(QStringLiteral("manual"))) {
@@ -212,6 +214,9 @@ void PpkGpsLogger::markEvent(const QString &note)
         if (elapsed >= 0 && elapsed < 10000) {
             utcMs = _lastSystemTimeUtcMs + elapsed;
         }
+    }
+    if (captureUtcMs > 0) {
+        utcMs = captureUtcMs;
     }
 
     const double ellh = (_lastAltEllipsoidM != 0.0) ? _lastAltEllipsoidM : _lastAltMslM;

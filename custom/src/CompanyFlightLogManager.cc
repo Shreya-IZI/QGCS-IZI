@@ -11,6 +11,8 @@
 #include "MAVLinkProtocol.h"
 #include "QGCFileHelper.h"
 #include "QGCFormat.h"
+#include "MissionItem.h"
+#include "MissionManager.h"
 #include "QGCLoggingCategory.h"
 #include "QmlObjectListModel.h"
 #include "SettingsManager.h"
@@ -31,6 +33,24 @@
 #include <QtNetwork/QNetworkRequest>
 
 QGC_LOGGING_CATEGORY(CompanyFlightLogManagerLog, "Company.FlightLogManager")
+
+namespace {
+
+QString missionCommandName(MAV_CMD command)
+{
+    switch (command) {
+    case MAV_CMD_NAV_TAKEOFF:
+        return QStringLiteral("TAKEOFF");
+    case MAV_CMD_NAV_LAND:
+        return QStringLiteral("LAND");
+    case MAV_CMD_NAV_RETURN_TO_LAUNCH:
+        return QStringLiteral("RTL");
+    default:
+        return QStringLiteral("WAYPOINT");
+    }
+}
+
+}
 
 Q_APPLICATION_STATIC(CompanyFlightLogManager, _companyFlightLogManagerInstance);
 
@@ -449,6 +469,35 @@ void CompanyFlightLogManager::_checkTelemetryFileGrowth()
     }
 
     _monitorDownloadProgress();
+}
+
+QVariantList CompanyFlightLogManager::vehicleMissionWaypoints() const
+{
+    QVariantList waypoints;
+    if (!_vehicle || !_vehicle->missionManager()) {
+        return waypoints;
+    }
+    const QList<MissionItem*> &items = _vehicle->missionManager()->missionItems();
+    for (const MissionItem *item : items) {
+        // ArduPilot keeps the home position as item 0
+        if (!item || (item->sequenceNumber() == 0 && _vehicle->apmFirmware())) {
+            continue;
+        }
+        const QGeoCoordinate coordinate = item->coordinate();
+        if (!coordinate.isValid() || (qFuzzyIsNull(coordinate.latitude()) && qFuzzyIsNull(coordinate.longitude()))) {
+            continue;
+        }
+        waypoints.append(QVariantMap{
+            {QStringLiteral("lat"), coordinate.latitude()},
+            {QStringLiteral("lng"), coordinate.longitude()},
+            {QStringLiteral("alt"), item->param7()},
+            {QStringLiteral("command"), missionCommandName(item->command())},
+        });
+        if (waypoints.size() >= kMaxMissionWaypoints) {
+            break;
+        }
+    }
+    return waypoints;
 }
 
 void CompanyFlightLogManager::refresh()
@@ -989,9 +1038,24 @@ void CompanyFlightLogManager::downloadDirectEthernet(int logId)
 
     const QString droneIp = netSettings->ethernetLogDroneIP();
     const int httpPort = netSettings->ethernetLogHttpPort();
-    if (!netSettings->isValidIPv4(droneIp)) {
-        qCWarning(CompanyFlightLogManagerLog) << "downloadDirectEthernet: Invalid drone IP configuration:" << droneIp;
+    if (!netSettings->isValidIPv4(droneIp) && !netSettings->isValidHost(droneIp)) {
+        qCWarning(CompanyFlightLogManagerLog) << "downloadDirectEthernet: Invalid drone IP/host configuration:" << droneIp;
         return;
+    }
+    if (netSettings->ethernetIpMode() == QStringLiteral("Approved Static IP")) {
+        if (!netSettings->ethernetStaticIpApproved()) {
+            _onboardSyncStatus = QStringLiteral("STATIC IP NOT APPROVED");
+            emit onboardSyncStatusChanged();
+            qCWarning(CompanyFlightLogManagerLog) << "downloadDirectEthernet: Static IP requires explicit approval before use";
+            return;
+        }
+        const QString conflict = netSettings->checkIpConflict(droneIp);
+        if (!conflict.isEmpty()) {
+            _onboardSyncStatus = QStringLiteral("IP CONFLICT DETECTED");
+            emit onboardSyncStatusChanged();
+            qCWarning(CompanyFlightLogManagerLog) << "downloadDirectEthernet:" << conflict;
+            return;
+        }
     }
 
     uint targetId = static_cast<uint>(logId > 0 ? logId : 1);
@@ -1095,6 +1159,132 @@ void CompanyFlightLogManager::downloadDirectEthernet(int logId)
             _onboardSyncStatus = QStringLiteral("FALLBACK TO MAVLINK FTP");
             emit onboardSyncStatusChanged();
             downloadSelected();
+        }
+    });
+}
+
+void CompanyFlightLogManager::downloadPayloadDataEthernet()
+{
+    CompanyNetworkSettings *const netSettings = CompanyNetworkSettings::instance();
+    if (!netSettings || !netSettings->ethernetLogEnabled()) {
+        _payloadOffloadStatus = tr("High-speed Ethernet offload is disabled.");
+        emit payloadOffloadStatusChanged();
+        return;
+    }
+    if (_vehicle && _vehicle->armed()) {
+        _payloadOffloadStatus = tr("Blocked while vehicle is armed.");
+        emit payloadOffloadStatusChanged();
+        return;
+    }
+
+    const QString droneHost = netSettings->ethernetLogDroneIP().trimmed();
+    const int httpPort = netSettings->ethernetLogHttpPort();
+    if (!netSettings->isValidIPv4(droneHost) && !netSettings->isValidHost(droneHost)) {
+        _payloadOffloadStatus = tr("Invalid drone host/IP: %1").arg(droneHost);
+        emit payloadOffloadStatusChanged();
+        return;
+    }
+    if (netSettings->ethernetIpMode() == QStringLiteral("Approved Static IP")) {
+        if (!netSettings->ethernetStaticIpApproved()) {
+            _payloadOffloadStatus = tr("Static IP must be approved in settings before offload.");
+            emit payloadOffloadStatusChanged();
+            return;
+        }
+        const QString conflict = netSettings->checkIpConflict(droneHost);
+        if (!conflict.isEmpty()) {
+            _payloadOffloadStatus = conflict;
+            emit payloadOffloadStatusChanged();
+            return;
+        }
+    }
+
+    SettingsManager *sm = SettingsManager::instance();
+    const QString basePhotoDir = (sm && sm->appSettings()) ? sm->appSettings()->photoSavePath() : onboardLogSavePath();
+    const QString stamp = QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd_HHmmss"));
+    const QString destDir = QDir(basePhotoDir).filePath(QStringLiteral("EthernetOffload/%1").arg(stamp));
+    QDir().mkpath(destDir);
+
+    const QUrl indexUrl(QStringLiteral("http://%1:%2/payload/").arg(droneHost).arg(httpPort));
+    _payloadOffloadStatus = tr("Querying payload media at %1...").arg(indexUrl.toString());
+    emit payloadOffloadStatusChanged();
+
+    auto *nam = new QNetworkAccessManager(this);
+    QNetworkRequest req(indexUrl);
+    req.setTransferTimeout(8000);
+    QNetworkReply *indexReply = nam->get(req);
+    (void) connect(indexReply, &QNetworkReply::finished, this, [this, indexReply, nam, destDir, droneHost, httpPort]() {
+        const QByteArray body = indexReply->readAll();
+        const auto err = indexReply->error();
+        const QString errStr = indexReply->errorString();
+        indexReply->deleteLater();
+
+        if (err != QNetworkReply::NoError) {
+            nam->deleteLater();
+            _payloadOffloadStatus = tr("Payload endpoint unreachable (%1)").arg(errStr);
+            emit payloadOffloadStatusChanged();
+            return;
+        }
+
+        // Parse either JSON array of filenames/URLs or HTML href directory listing
+        QStringList files;
+        const QJsonDocument doc = QJsonDocument::fromJson(body);
+        if (doc.isArray()) {
+            for (const QJsonValue &v : doc.array()) {
+                if (v.isString()) {
+                    files.append(v.toString());
+                } else if (v.isObject() && v.toObject().contains(QStringLiteral("name"))) {
+                    files.append(v.toObject().value(QStringLiteral("name")).toString());
+                }
+            }
+        } else {
+            static const QRegularExpression kHrefRe(QStringLiteral(R"re(href="([^"]+\.(?:jpg|jpeg|png|tif|tiff|mp4|mkv|mov|ts|bin))")re"),
+                                                    QRegularExpression::CaseInsensitiveOption);
+            auto it = kHrefRe.globalMatch(QString::fromUtf8(body));
+            while (it.hasNext()) {
+                files.append(it.next().captured(1));
+            }
+        }
+
+        if (files.isEmpty()) {
+            nam->deleteLater();
+            _payloadOffloadStatus = tr("No payload media files listed at http://%1:%2/payload/").arg(droneHost).arg(httpPort);
+            emit payloadOffloadStatusChanged();
+            return;
+        }
+
+        auto remaining = std::make_shared<int>(files.size());
+        auto savedCount = std::make_shared<int>(0);
+        _payloadOffloadStatus = tr("Downloading %1 payload files over Ethernet...").arg(files.size());
+        emit payloadOffloadStatusChanged();
+
+        for (const QString &entry : files) {
+            const QString fileName = QFileInfo(entry).fileName();
+            if (fileName.isEmpty()) {
+                if (--(*remaining) <= 0) nam->deleteLater();
+                continue;
+            }
+            const QUrl fileUrl = entry.startsWith(QStringLiteral("http"))
+                ? QUrl(entry)
+                : QUrl(QStringLiteral("http://%1:%2/payload/%3").arg(droneHost).arg(httpPort).arg(fileName));
+            QNetworkRequest fReq(fileUrl);
+            fReq.setTransferTimeout(60000);
+            QNetworkReply *fReply = nam->get(fReq);
+            (void) connect(fReply, &QNetworkReply::finished, this, [this, fReply, nam, destDir, fileName, remaining, savedCount]() {
+                if (fReply->error() == QNetworkReply::NoError) {
+                    QFile out(QDir(destDir).filePath(fileName));
+                    if (out.open(QIODevice::WriteOnly)) {
+                        out.write(fReply->readAll());
+                        out.close();
+                        ++(*savedCount);
+                    }
+                }
+                fReply->deleteLater();
+                if (--(*remaining) <= 0) {
+                    nam->deleteLater();
+                    _payloadOffloadStatus = tr("Offloaded %1 payload file(s) to %2").arg(*savedCount).arg(destDir);
+                    emit payloadOffloadStatusChanged();
+                }
+            });
         }
     });
 }

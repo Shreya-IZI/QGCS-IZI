@@ -90,7 +90,7 @@ void SimulatedPayloadAdapter::triggerSnapshot()
     _isCapturingPhoto = true;
     emit photoCaptureChanged();
 
-    const QString timeStr = QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd_hhmmss_zzz"));
+    const QString timeStr = CompanyCsvLogger::instance()->snapshotFileStamp();
     const QString photoName = QStringLiteral("IZI_SNAP_%1.jpg").arg(timeStr);
     const QString fullPath = photoSaveDirectory() + QStringLiteral("/") + photoName;
 

@@ -12,6 +12,7 @@
 #include <QtCore/QSettings>
 #include <QtCore/QString>
 #include <QtCore/QTimer>
+#include <QtCore/QVariantList>
 #include <QtQmlIntegration/QtQmlIntegration>
 
 #include "Vehicle.h"
@@ -138,6 +139,7 @@ class CompanyFlightLogManager : public QObject
     Q_PROPERTY(QString             downloadSpeedStr         READ downloadSpeedStr         NOTIFY downloadMetricsChanged)
     Q_PROPERTY(QString             downloadEtaStr           READ downloadEtaStr           NOTIFY downloadMetricsChanged)
     Q_PROPERTY(qreal               downloadPercent          READ downloadPercent          NOTIFY downloadMetricsChanged)
+    Q_PROPERTY(QString             payloadOffloadStatus     READ payloadOffloadStatus     NOTIFY payloadOffloadStatusChanged)
 
     Q_PROPERTY(QmlObjectListModel* logEntries               READ logEntries               CONSTANT)
     Q_PROPERTY(QString             telemetrySavePath        READ telemetrySavePath        CONSTANT)
@@ -169,11 +171,14 @@ public:
     [[nodiscard]] QString downloadSpeedStr() const { return _downloadSpeedStr; }
     [[nodiscard]] QString downloadEtaStr() const { return _downloadEtaStr; }
     [[nodiscard]] qreal   downloadPercent() const { return _downloadPercent; }
+    [[nodiscard]] QString payloadOffloadStatus() const { return _payloadOffloadStatus; }
 
     [[nodiscard]] QmlObjectListModel* logEntries() const { return _logEntriesModel; }
     [[nodiscard]] QString telemetrySavePath() const;
     [[nodiscard]] QString onboardLogSavePath() const;
 
+    /// Positions of the mission stored on the active vehicle, which is the one actually being flown.
+    Q_INVOKABLE QVariantList vehicleMissionWaypoints() const;
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void downloadSelected();
     Q_INVOKABLE void selectAll(bool select);
@@ -182,6 +187,7 @@ public:
     Q_INVOKABLE void openTelemetryDirectory();
     Q_INVOKABLE void setFastEthernetMode(bool enabled);
     Q_INVOKABLE void downloadDirectEthernet(int logId);
+    Q_INVOKABLE void downloadPayloadDataEthernet();
 
 signals:
     void groundTelemetryChanged();
@@ -196,6 +202,7 @@ signals:
     void activeTransportNameChanged();
     void fastEthernetModeChanged();
     void downloadMetricsChanged();
+    void payloadOffloadStatusChanged();
 
 private slots:
     void _handleActiveVehicleChanged(Vehicle *vehicle);
@@ -238,6 +245,7 @@ private:
     QString _downloadSpeedStr;
     QString _downloadEtaStr;
     qreal   _downloadPercent = 0.0;
+    QString _payloadOffloadStatus;
     qint64  _lastBytesDownloaded = 0;
     QElapsedTimer _downloadSpeedTimer;
 
@@ -247,5 +255,6 @@ private:
     int       _retryCount = 0;
 
     static constexpr int kMaxDownloadRetries = 3;
+    static constexpr int kMaxMissionWaypoints = 200;
     static constexpr int kPostFlightSyncDelayMs = 2500;
 };

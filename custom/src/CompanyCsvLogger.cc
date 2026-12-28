@@ -11,6 +11,7 @@
 #include <QtCore/QStandardPaths>
 #include <QtCore/QStorageInfo>
 #include <QtCore/QUrl>
+#include <QtCore/QtMath>
 #include <QtGui/QDesktopServices>
 
 #include "AppSettings.h"
@@ -140,11 +141,23 @@ double CompanyCsvLogger::lastGimbalRoll() const
 
 double CompanyCsvLogger::lastGimbalYaw() const
 {
+    const double heading = (_currentVehicle && _currentVehicle->heading())
+        ? _currentVehicle->heading()->rawValue().toDouble() : 0.0;
+    return std::remainder(lastGimbalBodyYaw() + heading, 360.0);
+}
+
+double CompanyCsvLogger::lastGimbalBodyYaw() const
+{
     if (_hasGimbalAttitude) {
-        return _lastGimbalYaw;
+        if (_lastGimbalYawInBodyFrame) {
+            return std::remainder(_lastGimbalYaw, 360.0);
+        }
+        const double heading = (_currentVehicle && _currentVehicle->heading())
+            ? _currentVehicle->heading()->rawValue().toDouble() : 0.0;
+        return std::remainder(_lastGimbalYaw - heading, 360.0);
     }
     if (CompanyPayloadInterface::instance()) {
-        return CompanyPayloadInterface::instance()->yaw();
+        return std::remainder(static_cast<double>(CompanyPayloadInterface::instance()->yaw()), 360.0);
     }
     return 0.0;
 }
@@ -155,6 +168,16 @@ bool CompanyCsvLogger::hasGimbalAttitude() const
         return true;
     }
     return (CompanyPayloadInterface::instance() != nullptr);
+}
+
+bool CompanyCsvLogger::hasLiveGimbalAttitude() const
+{
+    if (_hasGimbalAttitude) {
+        constexpr qint64 kGimbalTimeoutMs = 3000;
+        return (QDateTime::currentMSecsSinceEpoch() - _lastGimbalAttitudeMs) < kGimbalTimeoutMs;
+    }
+    const CompanyPayloadInterface *const payload = CompanyPayloadInterface::instance();
+    return payload && !payload->isSimulation() && payload->isStabilized();
 }
 
 bool CompanyCsvLogger::hasDroneGpsTime() const
@@ -170,6 +193,23 @@ qint64 CompanyCsvLogger::currentDroneTimeMs() const
         return static_cast<qint64>(_droneTimeUsec / 1000ULL) + elapsedSinceLastMsg;
     }
     return QDateTime::currentDateTimeUtc().toMSecsSinceEpoch();
+}
+
+qint64 CompanyCsvLogger::snapshotTimeMs()
+{
+    // One shutter press reaches the camera, the PC screen grab and the loggers within a few milliseconds
+    constexpr qint64 kSamePressMs = 200;
+    if (!_snapshotTimeAge.isValid() || (_snapshotTimeAge.elapsed() > kSamePressMs)) {
+        _snapshotTimeMs = currentDroneTimeMs();
+        _snapshotTimeAge.start();
+    }
+    return _snapshotTimeMs;
+}
+
+QString CompanyCsvLogger::snapshotFileStamp()
+{
+    return QDateTime::fromMSecsSinceEpoch(snapshotTimeMs(), QTimeZone::UTC)
+        .toString(QStringLiteral("yyyyMMdd_HHmmss_zzz"));
 }
 
 QString CompanyCsvLogger::formattedHmsMs() const
@@ -474,7 +514,9 @@ void CompanyCsvLogger::_onMavlinkMessageReceived(const mavlink_message_t &messag
         _lastGimbalPitch = ms.pointing_a * 0.01;
         _lastGimbalRoll  = ms.pointing_b * 0.01;
         _lastGimbalYaw   = ms.pointing_c * 0.01;
+        _lastGimbalYawInBodyFrame = true;
         _hasGimbalAttitude = true;
+        _lastGimbalAttitudeMs = QDateTime::currentMSecsSinceEpoch();
         sensorUpdated = true;
         break;
     }
@@ -489,6 +531,14 @@ void CompanyCsvLogger::_onMavlinkMessageReceived(const mavlink_message_t &messag
         _lastGimbalRoll  = static_cast<double>(rollRad) * kRadToDeg;
         _lastGimbalPitch = static_cast<double>(pitchRad) * kRadToDeg;
         _lastGimbalYaw   = static_cast<double>(yawRad) * kRadToDeg;
+        if (gas.flags & GIMBAL_DEVICE_FLAGS_YAW_IN_VEHICLE_FRAME) {
+            _lastGimbalYawInBodyFrame = true;
+        } else if (gas.flags & GIMBAL_DEVICE_FLAGS_YAW_IN_EARTH_FRAME) {
+            _lastGimbalYawInBodyFrame = false;
+        } else {
+            // Older gimbals set neither frame flag; yaw lock then implies the earth frame
+            _lastGimbalYawInBodyFrame = !(gas.flags & GIMBAL_DEVICE_FLAGS_YAW_LOCK);
+        }
         if (std::isfinite(gas.angular_velocity_x) && std::isfinite(gas.angular_velocity_y) && std::isfinite(gas.angular_velocity_z)) {
             _lastGimbalRollRate  = static_cast<double>(gas.angular_velocity_x) * kRadToDeg;
             _lastGimbalPitchRate = static_cast<double>(gas.angular_velocity_y) * kRadToDeg;
@@ -496,6 +546,7 @@ void CompanyCsvLogger::_onMavlinkMessageReceived(const mavlink_message_t &messag
             _hasGimbalRates = true;
         }
         _hasGimbalAttitude = true;
+        _lastGimbalAttitudeMs = QDateTime::currentMSecsSinceEpoch();
         sensorUpdated = true;
         break;
     }
@@ -752,7 +803,7 @@ void CompanyCsvLogger::_writeTelemetryRow()
     if (_hasGimbalAttitude) {
         gPitchStr = QString::number(_lastGimbalPitch, 'f', 1);
         gRollStr  = QString::number(_lastGimbalRoll, 'f', 1);
-        gYawStr   = QString::number(_lastGimbalYaw, 'f', 1);
+        gYawStr   = QString::number(lastGimbalYaw(), 'f', 1);
     } else if (_currentVehicle->gimbalController() && _currentVehicle->gimbalController()->activeGimbal()) {
         Gimbal *gimbal = _currentVehicle->gimbalController()->activeGimbal();
         if (gimbal->absolutePitch() && !std::isnan(gimbal->absolutePitch()->rawValue().toDouble())) {
@@ -768,7 +819,7 @@ void CompanyCsvLogger::_writeTelemetryRow()
         CompanyPayloadInterface *payload = CompanyPayloadInterface::instance();
         gPitchStr = QString::number(payload->pitch(), 'f', 1);
         gRollStr  = QString::number(payload->roll(), 'f', 1);
-        gYawStr   = QString::number(payload->yaw(), 'f', 1);
+        gYawStr   = QString::number(lastGimbalYaw(), 'f', 1);
     }
 
     // 6. LRF Distance
@@ -806,9 +857,12 @@ void CompanyCsvLogger::_writeTelemetryRow()
     QString thermalPalStr = QStringLiteral("N/A");
     QString payloadRecStr = QStringLiteral("0");
 
+    bool fovReported = false;
     if (CompanyPayloadInterface *payload = CompanyPayloadInterface::instance()) {
         if (payload->fov() > 0.1f) {
             hfovDeg = static_cast<double>(payload->fov());
+            // The adapter keeps its last FOV after the camera link drops
+            fovReported = payload->cameraConnected();
         }
         gimbalModeStr = payload->gimbalStatus().isEmpty() ? QStringLiteral("N/A") : payload->gimbalStatus();
         gimbalStabStr = payload->isStabilized() ? QStringLiteral("1") : QStringLiteral("0");
@@ -824,6 +878,7 @@ void CompanyCsvLogger::_writeTelemetryRow()
         VideoManager *vm = VideoManager::instance();
         if (vm && vm->hfov() > 1.0) {
             hfovDeg = vm->hfov();
+            fovReported = true;
         }
     }
     if (hfovDeg <= 0.1) {
@@ -868,9 +923,8 @@ void CompanyCsvLogger::_writeTelemetryRow()
         if (gimbal->bodyYaw() && !std::isnan(gimbal->bodyYaw()->rawValue().toDouble())) {
             gRelYawStr = QString::number(gimbal->bodyYaw()->rawValue().toDouble(), 'f', 1);
         }
-    } else if (_hasGimbalAttitude) {
-        double relYaw = std::fmod(_lastGimbalYaw - yaw + 540.0, 360.0) - 180.0;
-        gRelYawStr = QString::number(relYaw, 'f', 1);
+    } else if (hasGimbalAttitude()) {
+        gRelYawStr = QString::number(lastGimbalBodyYaw(), 'f', 1);
     }
     const QString gPitchRateStr = _hasGimbalRates ? QString::number(_lastGimbalPitchRate, 'f', 2) : QStringLiteral("N/A");
     const QString gRollRateStr  = _hasGimbalRates ? QString::number(_lastGimbalRollRate, 'f', 2) : QStringLiteral("N/A");
@@ -1058,25 +1112,29 @@ void CompanyCsvLogger::_writeTelemetryRow()
     emit samplesLoggedChanged(_samplesLogged);
 
     // Mirror GCS-only gimbal/FOV/LRF/target parameters back to autopilot .bin DataFlash log
+    // NaN marks a value as unavailable so it is left out of the .bin instead of being recorded as a real zero
+    const double unavailable = std::nan("");
     _mirrorPayloadToAutopilotBin(
-        gPitchStr != QStringLiteral("N/A") ? gPitchStr.toDouble() : 0.0,
-        gRollStr  != QStringLiteral("N/A") ? gRollStr.toDouble()  : 0.0,
-        gYawStr   != QStringLiteral("N/A") ? gYawStr.toDouble()   : 0.0,
-        gRelYawStr != QStringLiteral("N/A") ? gRelYawStr.toDouble() : 0.0,
-        _hasGimbalRates ? _lastGimbalPitchRate : 0.0,
-        _hasGimbalRates ? _lastGimbalRollRate  : 0.0,
-        _hasGimbalRates ? _lastGimbalYawRate   : 0.0,
+        droneUtcMs,
+        gPitchStr != QStringLiteral("N/A") ? gPitchStr.toDouble() : unavailable,
+        gRollStr  != QStringLiteral("N/A") ? gRollStr.toDouble()  : unavailable,
+        gYawStr   != QStringLiteral("N/A") ? gYawStr.toDouble()   : unavailable,
+        gRelYawStr != QStringLiteral("N/A") ? gRelYawStr.toDouble() : unavailable,
+        _hasGimbalRates ? _lastGimbalPitchRate : unavailable,
+        _hasGimbalRates ? _lastGimbalRollRate  : unavailable,
+        _hasGimbalRates ? _lastGimbalYawRate   : unavailable,
         zoomStr   != QStringLiteral("N/A") ? zoomStr.toDouble()   : 1.0,
-        focalStr  != QStringLiteral("N/A") ? focalStr.toDouble()  : 0.0,
-        hfovStr   != QStringLiteral("N/A") ? hfovStr.toDouble()   : 0.0,
-        vfovStr   != QStringLiteral("N/A") ? vfovStr.toDouble()   : 0.0,
-        dfovStr   != QStringLiteral("N/A") ? dfovStr.toDouble()   : 0.0,
-        swathWStr != QStringLiteral("N/A") ? swathWStr.toDouble() : 0.0,
-        swathHStr != QStringLiteral("N/A") ? swathHStr.toDouble() : 0.0,
-        liveGsdStr != QStringLiteral("N/A") ? liveGsdStr.toDouble() : 0.0,
-        lrfStr    != QStringLiteral("N/A") ? lrfStr.toDouble()    : 0.0,
-        targetLatStr != QStringLiteral("N/A") ? targetLatStr.toDouble() : 0.0,
-        targetLonStr != QStringLiteral("N/A") ? targetLonStr.toDouble() : 0.0);
+        focalStr  != QStringLiteral("N/A") ? focalStr.toDouble()  : unavailable,
+        hfovStr   != QStringLiteral("N/A") ? hfovStr.toDouble()   : unavailable,
+        vfovStr   != QStringLiteral("N/A") ? vfovStr.toDouble()   : unavailable,
+        dfovStr   != QStringLiteral("N/A") ? dfovStr.toDouble()   : unavailable,
+        fovReported,
+        swathWStr != QStringLiteral("N/A") ? swathWStr.toDouble() : unavailable,
+        swathHStr != QStringLiteral("N/A") ? swathHStr.toDouble() : unavailable,
+        liveGsdStr != QStringLiteral("N/A") ? liveGsdStr.toDouble() : unavailable,
+        lrfStr    != QStringLiteral("N/A") ? lrfStr.toDouble()    : unavailable,
+        targetLatStr != QStringLiteral("N/A") ? targetLatStr.toDouble() : unavailable,
+        targetLonStr != QStringLiteral("N/A") ? targetLonStr.toDouble() : unavailable);
 }
 
 void CompanyCsvLogger::_sendStatusTextToVehicle(const QString &text)
@@ -1105,10 +1163,10 @@ void CompanyCsvLogger::_sendStatusTextToVehicle(const QString &text)
     _currentVehicle->sendMessageOnLinkThreadSafe(link.get(), msg);
 }
 
-void CompanyCsvLogger::_mirrorPayloadToAutopilotBin(double gPitch, double gRoll, double gYaw, double gRelYaw,
+void CompanyCsvLogger::_mirrorPayloadToAutopilotBin(qint64 droneUtcMs, double gPitch, double gRoll, double gYaw, double gRelYaw,
                                                     double gPitchRate, double gRollRate, double gYawRate,
                                                     double zoom, double focalMm,
-                                                    double hfov, double vfov, double dfov,
+                                                    double hfov, double vfov, double dfov, bool fovReported,
                                                     double swathW, double swathH, double liveGsd,
                                                     double lrfM, double targetLat, double targetLon)
 {
@@ -1136,28 +1194,34 @@ void CompanyCsvLogger::_mirrorPayloadToAutopilotBin(double gPitch, double gRoll,
     const uint32_t bootMs = static_cast<uint32_t>(nowMs & 0xFFFFFFFFULL);
 
     // 1. Send GIMBAL_DEVICE_ATTITUDE_STATUS so ArduPilot logs GMB1/MNT in .bin even for IP-only gimbals
-    constexpr double kDegToRad = 3.14159265358979323846 / 180.0;
-    const double cr = std::cos(gRoll * 0.5 * kDegToRad);
-    const double sr = std::sin(gRoll * 0.5 * kDegToRad);
-    const double cp = std::cos(gPitch * 0.5 * kDegToRad);
-    const double sp = std::sin(gPitch * 0.5 * kDegToRad);
-    const double cy = std::cos(gYaw * 0.5 * kDegToRad);
-    const double sy = std::sin(gYaw * 0.5 * kDegToRad);
-    mavlink_gimbal_device_attitude_status_t gas{};
-    gas.target_system = static_cast<uint8_t>(_currentVehicle->id());
-    gas.target_component = MAV_COMP_ID_AUTOPILOT1;
-    gas.time_boot_ms = bootMs;
-    gas.flags = GIMBAL_DEVICE_FLAGS_ROLL_LOCK | GIMBAL_DEVICE_FLAGS_PITCH_LOCK;
-    gas.q[0] = static_cast<float>(cr * cp * cy + sr * sp * sy);
-    gas.q[1] = static_cast<float>(sr * cp * cy - cr * sp * sy);
-    gas.q[2] = static_cast<float>(cr * sp * cy + sr * cp * sy);
-    gas.q[3] = static_cast<float>(cr * cp * sy - sr * sp * cy);
-    gas.angular_velocity_x = static_cast<float>(gRollRate * kDegToRad);
-    gas.angular_velocity_y = static_cast<float>(gPitchRate * kDegToRad);
-    gas.angular_velocity_z = static_cast<float>(gYawRate * kDegToRad);
-    mavlink_message_t gasMsg{};
-    mavlink_msg_gimbal_device_attitude_status_encode_chan(sysId, compId, chan, &gasMsg, &gas);
-    _currentVehicle->sendMessageOnLinkThreadSafe(link.get(), gasMsg);
+    if (std::isfinite(gPitch) && std::isfinite(gRoll) && std::isfinite(gRelYaw)) {
+        constexpr double kDegToRad = 3.14159265358979323846 / 180.0;
+        const double cr = std::cos(gRoll * 0.5 * kDegToRad);
+        const double sr = std::sin(gRoll * 0.5 * kDegToRad);
+        const double cp = std::cos(gPitch * 0.5 * kDegToRad);
+        const double sp = std::sin(gPitch * 0.5 * kDegToRad);
+        const double cy = std::cos(gRelYaw * 0.5 * kDegToRad);
+        const double sy = std::sin(gRelYaw * 0.5 * kDegToRad);
+        mavlink_gimbal_device_attitude_status_t gas{};
+        gas.target_system = static_cast<uint8_t>(_currentVehicle->id());
+        gas.target_component = MAV_COMP_ID_AUTOPILOT1;
+        gas.time_boot_ms = bootMs;
+        gas.flags = GIMBAL_DEVICE_FLAGS_ROLL_LOCK | GIMBAL_DEVICE_FLAGS_PITCH_LOCK |
+                    GIMBAL_DEVICE_FLAGS_YAW_IN_VEHICLE_FRAME;
+        gas.q[0] = static_cast<float>(cr * cp * cy + sr * sp * sy);
+        gas.q[1] = static_cast<float>(sr * cp * cy - cr * sp * sy);
+        gas.q[2] = static_cast<float>(cr * sp * cy + sr * cp * sy);
+        gas.q[3] = static_cast<float>(cr * cp * sy - sr * sp * cy);
+        gas.angular_velocity_x = static_cast<float>(gRollRate * kDegToRad);
+        gas.angular_velocity_y = static_cast<float>(gPitchRate * kDegToRad);
+        gas.angular_velocity_z = static_cast<float>(gYawRate * kDegToRad);
+        mavlink_message_t gasMsg{};
+        mavlink_msg_gimbal_device_attitude_status_encode_chan(sysId, compId, chan, &gasMsg, &gas);
+        _currentVehicle->sendMessageOnLinkThreadSafe(link.get(), gasMsg);
+    }
+
+    const bool hasTarget = std::isfinite(targetLat) && std::isfinite(targetLon) &&
+                           ((std::abs(targetLat) > 0.0001) || (std::abs(targetLon) > 0.0001));
 
     // 2. Send NAMED_VALUE_FLOAT for gimbal, FOV, Swath, GSD, LRF & Target coordinates
     auto sendNamedFloat = [&](const char *name, double val) {
@@ -1176,16 +1240,35 @@ void CompanyCsvLogger::_mirrorPayloadToAutopilotBin(double gPitch, double gRoll,
     sendNamedFloat("GMB_ROL", gRoll);
     sendNamedFloat("GMB_YAW", gYaw);
     sendNamedFloat("GMB_RYAW", gRelYaw);
+    sendNamedFloat("GMB_PRT", gPitchRate);
+    sendNamedFloat("GMB_RRT", gRollRate);
+    sendNamedFloat("GMB_YRT", gYawRate);
+    const CompanyPayloadInterface *payload = CompanyPayloadInterface::instance();
+    if (payload) {
+        sendNamedFloat("GMB_STAB", payload->isStabilized() ? 1.0 : 0.0);
+        sendNamedFloat("CAM_REC", payload->isRecording() ? 1.0 : 0.0);
+    }
     sendNamedFloat("CAM_ZOOM", zoom);
     sendNamedFloat("CAM_FOCL", focalMm);
     sendNamedFloat("CAM_HFOV", hfov);
     sendNamedFloat("CAM_VFOV", vfov);
     sendNamedFloat("CAM_DFOV", dfov);
+    // 1 = reported live by the camera, 0 = estimated or last known value
+    sendNamedFloat("CAM_FOVOK", fovReported ? 1.0 : 0.0);
+    double irHfov = std::nan("");
+    double irVfov = std::nan("");
+    if (const VideoManager *vm = VideoManager::instance(); vm && (vm->thermalHfov() > 1.0)) {
+        constexpr double kThermalAspect = 4.0 / 3.0;
+        irHfov = vm->thermalHfov();
+        irVfov = qRadiansToDegrees(2.0 * std::atan(std::tan(qDegreesToRadians(irHfov) * 0.5) / kThermalAspect));
+    }
+    sendNamedFloat("CAM_IRHF", irHfov);
+    sendNamedFloat("CAM_IRVF", irVfov);
     sendNamedFloat("CAM_SWW", swathW);
     sendNamedFloat("CAM_SWH", swathH);
     sendNamedFloat("CAM_GSD", liveGsd);
     sendNamedFloat("LRF_DIST", lrfM);
-    if (std::abs(targetLat) > 0.0001 || std::abs(targetLon) > 0.0001) {
+    if (hasTarget) {
         sendNamedFloat("TGT_LAT", targetLat);
         sendNamedFloat("TGT_LON", targetLon);
     }
@@ -1194,30 +1277,51 @@ void CompanyCsvLogger::_mirrorPayloadToAutopilotBin(double gPitch, double gRoll,
     //    gimbal, FOV, GSD, LRF, swath, and target geolocation into onboard .bin MSG table.
     if ((nowMs - _lastBinStatusTextMs) >= 2000) {
         _lastBinStatusTextMs = nowMs;
+        // FlightLogAnalyzer only parses numeric fields, so unavailable values are written as 0 in these lines
+        const auto textValue = [](double value, int decimals) {
+            return QString::number(std::isfinite(value) ? value : 0.0, 'f', decimals);
+        };
+        _sendStatusTextToVehicle(QStringLiteral("IZI TIME %1")
+                                     .arg(QDateTime::fromMSecsSinceEpoch(droneUtcMs, QTimeZone::UTC)
+                                              .toString(QStringLiteral("yyyy-MM-ddTHH:mm:ss.zzzZ"))));
+
         const QString gmbFovLine = QStringLiteral("IZI GMB P%1 R%2 Y%3 F%4x%5 D%6 G%7")
-            .arg(gPitch, 0, 'f', 1)
-            .arg(gRoll, 0, 'f', 1)
-            .arg(gYaw, 0, 'f', 0)
-            .arg(hfov, 0, 'f', 1)
-            .arg(vfov, 0, 'f', 1)
-            .arg(dfov, 0, 'f', 1)
-            .arg(liveGsd, 0, 'f', 2);
+            .arg(textValue(gPitch, 1))
+            .arg(textValue(gRoll, 1))
+            .arg(textValue(gYaw, 0))
+            .arg(textValue(hfov, 1))
+            .arg(textValue(vfov, 1))
+            .arg(textValue(dfov, 1))
+            .arg(textValue(liveGsd, 2));
         _sendStatusTextToVehicle(gmbFovLine);
 
-        const QString tgtLine = (std::abs(targetLat) > 0.0001 || std::abs(targetLon) > 0.0001)
+        QString fovLine = QStringLiteral("IZI FOV H%1 V%2 D%3 %4")
+            .arg(textValue(hfov, 1), textValue(vfov, 1), textValue(dfov, 1),
+                 fovReported ? QStringLiteral("CAM") : QStringLiteral("EST"));
+        if (std::isfinite(irHfov)) {
+            fovLine += QStringLiteral(" IR%1x%2").arg(textValue(irHfov, 1), textValue(irVfov, 1));
+        }
+        _sendStatusTextToVehicle(fovLine);
+
+        const QString tgtLine = hasTarget
             ? QStringLiteral("IZI TGT %1,%2 L%3 S%4x%5 Z%6")
-                  .arg(targetLat, 0, 'f', 5)
-                  .arg(targetLon, 0, 'f', 5)
-                  .arg(lrfM, 0, 'f', 0)
-                  .arg(swathW, 0, 'f', 0)
-                  .arg(swathH, 0, 'f', 0)
-                  .arg(zoom, 0, 'f', 1)
+                  .arg(textValue(targetLat, 5))
+                  .arg(textValue(targetLon, 5))
+                  .arg(textValue(lrfM, 0))
+                  .arg(textValue(swathW, 0))
+                  .arg(textValue(swathH, 0))
+                  .arg(textValue(zoom, 1))
             : QStringLiteral("IZI TGT N/A L%1 S%2x%3 Z%4")
-                  .arg(lrfM, 0, 'f', 0)
-                  .arg(swathW, 0, 'f', 0)
-                  .arg(swathH, 0, 'f', 0)
-                  .arg(zoom, 0, 'f', 1);
+                  .arg(textValue(lrfM, 0))
+                  .arg(textValue(swathW, 0))
+                  .arg(textValue(swathH, 0))
+                  .arg(textValue(zoom, 1));
         _sendStatusTextToVehicle(tgtLine);
+
+        if (payload) {
+            _sendStatusTextToVehicle(QStringLiteral("IZI PLD %1|%2|%3")
+                                         .arg(payload->gimbalStatus(), payload->activeSensor(), payload->thermalPalette()));
+        }
     }
 }
 
@@ -1226,9 +1330,10 @@ void CompanyCsvLogger::logSnapshotEvent(const QString &fileName,
                                       double altAmsl, double altRel,
                                       double pitch, double roll, double yaw,
                                       double gimbalPitch, double gimbalRoll, double gimbalYaw,
-                                      double fov)
+                                      double fov,
+                                      qint64 captureUtcMs)
 {
-    const qint64 droneUtcMs = currentDroneTimeMs();
+    const qint64 droneUtcMs = (captureUtcMs > 0) ? captureUtcMs : snapshotTimeMs();
     const QString nowIso = QDateTime::fromMSecsSinceEpoch(droneUtcMs, QTimeZone::UTC)
                                .toString(QStringLiteral("yyyy-MM-ddTHH:mm:ss.zzzZ"));
     const double gpsTotalSec = (static_cast<double>(droneUtcMs) / 1000.0) - 315964800.0 + 18.0;
@@ -1302,6 +1407,8 @@ void CompanyCsvLogger::logSnapshotEvent(const QString &fileName,
                    << (_hasMag ? QString::number(_lastMagX, 'f', 1) : "N/A") << ","
                    << (_hasMag ? QString::number(_lastMagY, 'f', 1) : "N/A") << ","
                    << (_hasMag ? QString::number(_lastMagZ, 'f', 1) : "N/A") << ","
+                   << gpsWeekStr << ","
+                   << gpsTowStr << ","
                    << QString(23, QLatin1Char(','))
 #ifdef IZI_PRODUCT_TETHERED
                    << ",,,,,," // empty tether fields
@@ -1309,7 +1416,10 @@ void CompanyCsvLogger::logSnapshotEvent(const QString &fileName,
                    << fileName << "\n";
         _csvStream.flush();
     }
-    _sendStatusTextToVehicle(QStringLiteral("IZI SNAP %1 %2,%3 F%4").arg(fileName, latStr, lonStr, fovStr));
+    // Split across lines because ArduPilot stores at most 50 characters per STATUSTEXT
+    _sendStatusTextToVehicle(QStringLiteral("IZI SNAP TIME %1 F%2").arg(nowIso, fovStr));
+    _sendStatusTextToVehicle(QStringLiteral("IZI SNAP FILE %1").arg(fileName));
+    _sendStatusTextToVehicle(QStringLiteral("IZI SNAP POS %1,%2").arg(latStr, lonStr));
 
     // Trigger MAV_CMD_DO_DIGICAM_CONTROL so ArduPilot logs a native CAM/TRIG record in onboard .bin
     if (_currentVehicle && !fileName.contains(QStringLiteral("SPLASH"), Qt::CaseInsensitive)) {
@@ -1322,7 +1432,7 @@ void CompanyCsvLogger::logSnapshotEvent(const QString &fileName,
 
     // Record camera shutter event mark in PPK events.mrk when PPK logging is active
     if (PpkGpsLogger *ppk = PpkGpsLogger::instance(); ppk && ppk->isLogging()) {
-        ppk->markEvent(fileName.isEmpty() ? QStringLiteral("SNAPSHOT") : fileName);
+        ppk->markEvent(fileName.isEmpty() ? QStringLiteral("SNAPSHOT") : fileName, droneUtcMs);
     }
 
     // Also append to dedicated snapshots_metadata.csv in photo save path
@@ -1378,10 +1488,12 @@ void CompanyCsvLogger::logRecordStartEvent(const QString &fileName)
     if (_csvFile.isOpen()) {
         _csvStream << nowIso << ","
                    << "RECORD_START,"
+                   << QString(48, QLatin1Char(','))
+                   << gpsWeekStr << ","
+                   << gpsTowStr << ","
+                   << QString(23, QLatin1Char(','))
 #ifdef IZI_PRODUCT_TETHERED
-                   << QString(77, QLatin1Char(','))
-#else
-                   << QString(71, QLatin1Char(','))
+                   << ",,,,,," // empty tether fields
 #endif
                    << "START: " << fileName << "\n";
         _csvStream.flush();
@@ -1407,10 +1519,12 @@ void CompanyCsvLogger::logRecordStopEvent(const QString &fileName, int durationS
     if (_csvFile.isOpen()) {
         _csvStream << nowIso << ","
                    << "RECORD_STOP,"
+                   << QString(48, QLatin1Char(','))
+                   << gpsWeekStr << ","
+                   << gpsTowStr << ","
+                   << QString(23, QLatin1Char(','))
 #ifdef IZI_PRODUCT_TETHERED
-                   << QString(77, QLatin1Char(','))
-#else
-                   << QString(71, QLatin1Char(','))
+                   << ",,,,,," // empty tether fields
 #endif
                    << "STOP: " << fileName << " (duration: " << durationSec << "s)\n";
         _csvStream.flush();
@@ -1428,8 +1542,11 @@ void CompanyCsvLogger::_onVideoImageFileChanged(const QString &imageFile)
         return;
     }
 
-    const QString fileName = QFileInfo(imageFile).fileName();
+    logVehicleSnapshot(QFileInfo(imageFile).fileName());
+}
 
+void CompanyCsvLogger::logVehicleSnapshot(const QString &fileName, qint64 captureUtcMs)
+{
     double lat = 0.0;
     double lon = 0.0;
     double amsl = 0.0;
@@ -1457,7 +1574,7 @@ void CompanyCsvLogger::_onVideoImageFileChanged(const QString &imageFile)
         if (_hasGimbalAttitude) {
             gPitch = _lastGimbalPitch;
             gRoll = _lastGimbalRoll;
-            gYaw = _lastGimbalYaw;
+            gYaw = lastGimbalYaw();
         } else if (_currentVehicle->gimbalController() && _currentVehicle->gimbalController()->activeGimbal()) {
             Gimbal *g = _currentVehicle->gimbalController()->activeGimbal();
             if (g->absolutePitch()) gPitch = g->absolutePitch()->rawValue().toDouble();
@@ -1471,7 +1588,7 @@ void CompanyCsvLogger::_onVideoImageFileChanged(const QString &imageFile)
         fov = vm->hfov();
     }
 
-    logSnapshotEvent(fileName, lat, lon, amsl, rel, pitch, roll, yaw, gPitch, gRoll, gYaw, fov);
+    logSnapshotEvent(fileName, lat, lon, amsl, rel, pitch, roll, yaw, gPitch, gRoll, gYaw, fov, captureUtcMs);
 }
 
 void CompanyCsvLogger::_onVideoRecordingChanged()

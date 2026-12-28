@@ -85,6 +85,8 @@ public:
     Q_INVOKABLE QString createMission(const QString &missionName);
     Q_INVOKABLE void    selectMission(const QString &missionFolderPath);
     Q_INVOKABLE void    refreshMissions();
+    /// Embeds the capture position and time into one JPEG
+    Q_INVOKABLE bool geotagImage(const QString &filePath, const QGeoCoordinate &coord, qint64 captureUtcMs);
     Q_INVOKABLE int     importImagesToActiveMission(const QStringList &fileUrls);
     Q_INVOKABLE void    openMissionFolder(const QString &folderPath = QString());
 
@@ -118,6 +120,7 @@ private:
 
     QVariantMap _analyzeImageQuality(const QString &filePath) const;
     bool _hasExifGps(const QString &filePath, double *latOut = nullptr, double *lonOut = nullptr, double *altOut = nullptr) const;
+    bool _writeExifCaptureTime(const QString &filePath, qint64 captureUtcMs) const;
     bool _writeExifGps(const QString &filePath, const QGeoCoordinate &coord, qint64 utcMs, uint32_t seqNum) const;
     void _appendGeotagCsvRow(const QString &missionDir, const QString &fileName, const QGeoCoordinate &coord,
                              qint64 utcMs, const QVariantMap &quality) const;

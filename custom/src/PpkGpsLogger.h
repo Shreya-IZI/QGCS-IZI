@@ -64,7 +64,7 @@ public:
 
     Q_INVOKABLE bool startSession(const QString &label = QString());
     Q_INVOKABLE void stopSession();
-    Q_INVOKABLE void markEvent(const QString &note = QString());
+    Q_INVOKABLE void markEvent(const QString &note = QString(), qint64 captureUtcMs = 0);
     Q_INVOKABLE bool enableOnboardPpkParams();
     Q_INVOKABLE void openPpkFolder() const;
 

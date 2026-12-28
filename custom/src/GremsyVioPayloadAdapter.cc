@@ -475,10 +475,11 @@ void GremsyVioPayloadAdapter::triggerSnapshot()
         if (vehicle->heading()) vYaw = vehicle->heading()->rawValue().toDouble();
     }
 
-    const QString name = QStringLiteral("VIO_SD_IMG_%1").arg(QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd_hhmmss_zzz")));
+    const QString name = QStringLiteral("VIO_SD_IMG_%1").arg(csv->snapshotFileStamp());
     const double gPitch = _hasAttitude ? _pitch : std::nan("");
     const double gRoll = _hasAttitude ? _roll : std::nan("");
-    const double gYaw = _hasAttitude ? _yaw : std::nan("");
+    // The adapter reports yaw relative to the nose; snapshots log the compass direction
+    const double gYaw = _hasAttitude ? std::remainder(vYaw + _yaw, 360.0) : std::nan("");
     const double hfov = (_hfov > 0.1f) ? _hfov : std::nan("");
     csv->logSnapshotEvent(name, lat, lon, amsl, rel, vPitch, vRoll, vYaw, gPitch, gRoll, gYaw, hfov);
 }
