@@ -1,23 +1,95 @@
 #include "FleetSyncManager.h"
 
+#include <QtCore/QDateTime>
 #include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
+#include <QtCore/QLoggingCategory>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QSaveFile>
+#include <QtCore/QSettings>
 #include <QtCore/QStandardPaths>
 #include <QtCore/QUrl>
+#include <QtCore/QUuid>
+#include <QtCore/QtEndian>
 #include <QtNetwork/QHttpMultiPart>
 #include <QtNetwork/QNetworkReply>
 #include <QtNetwork/QNetworkRequest>
 
+Q_LOGGING_CATEGORY(FleetSyncManagerLog, "custom.fleetsync")
+
 namespace {
 
-constexpr qint64 MAX_LOG_FILE_SIZE = 500LL * 1024 * 1024;
+// The server applies the limit set by the administrator, which can be up to this size
+constexpr qint64 MAX_LOG_FILE_SIZE = 2048LL * 1024 * 1024;
 constexpr int NETWORK_TRANSFER_TIMEOUT_MS = 300000;
+constexpr int MAX_PILOT_HISTORY = 1000;
+constexpr int MAX_PENDING_MISSIONS = 500;
+constexpr int MISSION_RETRY_INTERVAL_MS = 30000;
+constexpr quint64 MIN_TLOG_TIMESTAMP_US = 1500000000000000ULL;
+constexpr quint64 MAX_TLOG_TIMESTAMP_US = 2200000000000000ULL;
+
+const QString PILOT_HISTORY_KEY = QStringLiteral("FleetSync/pilotHistory");
+
+bool isTelemetryLog(const QFileInfo &fileInfo)
+{
+    const QString suffix = fileInfo.suffix().toLower();
+    return suffix == QStringLiteral("tlog") || suffix == QStringLiteral("csv");
+}
+
+/// Time of the first record in a .tlog or IZI telemetry .csv. Invalid if the file has no records.
+QDateTime telemetryStartTime(const QFileInfo &fileInfo)
+{
+    QFile file(fileInfo.absoluteFilePath());
+    if (!file.open(QIODevice::ReadOnly)) {
+        return QDateTime();
+    }
+
+    if (fileInfo.suffix().compare(QStringLiteral("csv"), Qt::CaseInsensitive) == 0) {
+        if (!file.readLine().startsWith("Timestamp,Event,")) {
+            return QDateTime();
+        }
+        const QByteArray firstRow = file.readLine();
+        return QDateTime::fromString(QString::fromLatin1(firstRow.left(firstRow.indexOf(','))), Qt::ISODateWithMs);
+    }
+
+    // Each record is an 8-byte big-endian microsecond timestamp followed by a MAVLink frame
+    const QByteArray head = file.read(4096);
+    for (qsizetype i = 0; i + 9 <= head.size(); ++i) {
+        const quint8 magic = static_cast<quint8>(head.at(i + 8));
+        if (magic != 0xFD && magic != 0xFE) {
+            continue;
+        }
+        const quint64 timestampUs = qFromBigEndian<quint64>(head.constData() + i);
+        if (timestampUs > MIN_TLOG_TIMESTAMP_US && timestampUs < MAX_TLOG_TIMESTAMP_US) {
+            return QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(timestampUs / 1000));
+        }
+    }
+    return QDateTime();
+}
+
+/// Onboard log downloads carry the flight time in the file name, e.g. log_1_2026-12-9-10-11-12.bin
+QDateTime onboardLogTime(const QFileInfo &fileInfo)
+{
+    static const QRegularExpression kDatePattern(
+        QStringLiteral("(\\d{4}-\\d{1,2}-\\d{1,2}-\\d{2}-\\d{2}-\\d{2})"));
+    const QRegularExpressionMatch match = kDatePattern.match(fileInfo.fileName());
+    const QDateTime named = QDateTime::fromString(match.captured(1), QStringLiteral("yyyy-M-d-hh-mm-ss"));
+    return named.isValid() ? named : fileInfo.lastModified();
+}
+
+QString pendingMissionsPath()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/fleet_pending_missions.json");
+}
+
+QString remoteLogKey(const QString &fileName, qint64 size)
+{
+    return QStringLiteral("%1/%2").arg(size).arg(fileName);
+}
 
 }
 
@@ -41,6 +113,13 @@ FleetSyncManager::FleetSyncManager(QObject *parent)
     }
 
     _apiBaseUrl = baseUrl;
+
+    QFile pendingFile(pendingMissionsPath());
+    if (pendingFile.open(QIODevice::ReadOnly)) {
+        _pendingMissions = QJsonDocument::fromJson(pendingFile.readAll()).array();
+    }
+    _missionRetryTimer.setInterval(MISSION_RETRY_INTERVAL_MS);
+    (void) connect(&_missionRetryTimer, &QTimer::timeout, this, &FleetSyncManager::_sendPendingMissions);
 }
 
 void FleetSyncManager::_setBusy(bool busy)
@@ -144,11 +223,12 @@ void FleetSyncManager::uploadLogFile(const QString &accessToken, const QString &
         return;
     }
     if (fileInfo.size() <= 0 || fileInfo.size() > MAX_LOG_FILE_SIZE) {
-        emit uploadCompleted(false, QStringLiteral("Flight log files must be between 1 byte and 500 MB."));
+        emit uploadCompleted(false, QStringLiteral("Flight log files must be between 1 byte and 2 GB."));
         return;
     }
-    if (suffix != QStringLiteral("tlog") && suffix != QStringLiteral("ulg") && suffix != QStringLiteral("bin")) {
-        emit uploadCompleted(false, QStringLiteral("Choose a .tlog, .ulg, or .bin flight log."));
+    if (suffix != QStringLiteral("tlog") && suffix != QStringLiteral("ulg") && suffix != QStringLiteral("bin")
+        && suffix != QStringLiteral("csv")) {
+        emit uploadCompleted(false, QStringLiteral("Choose a .tlog, .ulg, .bin, or .csv flight log."));
         return;
     }
 
@@ -160,53 +240,12 @@ void FleetSyncManager::uploadLogFile(const QString &accessToken, const QString &
         return;
     }
 
-    // Estimate duration for .tlog files from first/last 8-byte big-endian microsecond timestamps
-    double estimatedDurationSec = -1.0;
-    if (suffix == QStringLiteral("tlog") && fileInfo.size() >= 18) {
-        auto readTsAt = [](const QByteArray &buf, qsizetype offset) -> quint64 {
-            const auto *u = reinterpret_cast<const quint8 *>(buf.constData() + offset);
-            return (static_cast<quint64>(u[0]) << 56) | (static_cast<quint64>(u[1]) << 48)
-                 | (static_cast<quint64>(u[2]) << 40) | (static_cast<quint64>(u[3]) << 32)
-                 | (static_cast<quint64>(u[4]) << 24) | (static_cast<quint64>(u[5]) << 16)
-                 | (static_cast<quint64>(u[6]) << 8)  | static_cast<quint64>(u[7]);
-        };
-        const QByteArray head = file->read(4096);
-        quint64 firstTs = 0;
-        for (qsizetype i = 0; i + 9 <= head.size(); ++i) {
-            const uint8_t magic = static_cast<uint8_t>(head.at(i + 8));
-            if (magic == 0xFD || magic == 0xFE) {
-                const quint64 ts = readTsAt(head, i);
-                if (ts > 1500000000000000ULL && ts < 2200000000000000ULL) {
-                    firstTs = ts;
-                    break;
-                }
-            }
-        }
-        if (firstTs > 0) {
-            const qint64 tailStart = std::max<qint64>(0, fileInfo.size() - 65536);
-            file->seek(tailStart);
-            const QByteArray tail = file->readAll();
-            quint64 lastTs = firstTs;
-            for (qsizetype i = tail.size() - 9; i >= 0; --i) {
-                const uint8_t magic = static_cast<uint8_t>(tail.at(i + 8));
-                if (magic == 0xFD || magic == 0xFE) {
-                    const quint64 ts = readTsAt(tail, i);
-                    if (ts >= firstTs && (ts - firstTs) <= 43200000000ULL) {
-                        lastTs = ts;
-                        break;
-                    }
-                }
-            }
-            estimatedDurationSec = static_cast<double>(lastTs - firstTs) * 1e-6;
-        }
-        file->seek(0);
-    }
-
-    if (estimatedDurationSec >= 0.0) {
-        QHttpPart durPart;
-        durPart.setHeader(QNetworkRequest::ContentDispositionHeader, QStringLiteral("form-data; name=\"durationSeconds\""));
-        durPart.setBody(QByteArray::number(estimatedDurationSec, 'f', 1));
-        multiPart->append(durPart);
+    const QDateTime recordedAt = isTelemetryLog(fileInfo) ? telemetryStartTime(fileInfo) : onboardLogTime(fileInfo);
+    if (recordedAt.isValid()) {
+        QHttpPart recordedPart;
+        recordedPart.setHeader(QNetworkRequest::ContentDispositionHeader, QStringLiteral("form-data; name=\"recordedAt\""));
+        recordedPart.setBody(recordedAt.toUTC().toString(Qt::ISODateWithMs).toLatin1());
+        multiPart->append(recordedPart);
     }
 
     QString safeFileName = fileInfo.fileName();
@@ -283,24 +322,176 @@ void FleetSyncManager::_setAutoSyncStatus(const QString &status)
     }
 }
 
+void FleetSyncManager::setCurrentPilot(const QString &userId, const QString &accessToken)
+{
+    _currentPilotId = userId;
+    _currentPilotToken = accessToken;
+    _sendPendingMissions();
+
+    // Entries are "<ms since epoch> <user id>", with an empty id while nobody is signed in
+    QSettings settings;
+    QStringList history = settings.value(PILOT_HISTORY_KEY).toStringList();
+    if (!history.isEmpty() && history.constLast().section(u' ', 1) == userId) {
+        return;
+    }
+    history.append(QStringLiteral("%1 %2").arg(QDateTime::currentMSecsSinceEpoch()).arg(userId));
+    if (history.size() > MAX_PILOT_HISTORY) {
+        history = history.sliced(history.size() - MAX_PILOT_HISTORY);
+    }
+    settings.setValue(PILOT_HISTORY_KEY, history);
+}
+
+void FleetSyncManager::startMission(const QString &planName, const QVariantList &waypoints, qint64 droneClockOffsetMs)
+{
+    _activeMission = QJsonObject();
+    if (_currentPilotId.isEmpty()) {
+        return;
+    }
+    if (waypoints.isEmpty()) {
+        qCWarning(FleetSyncManagerLog) << "Mission started without any known waypoints; not reported";
+        return;
+    }
+
+    _activeMission = QJsonObject{
+        {QStringLiteral("missionId"), QUuid::createUuid().toString(QUuid::WithoutBraces)},
+        {QStringLiteral("name"), planName},
+        {QStringLiteral("status"), QStringLiteral("in_progress")},
+        {QStringLiteral("startedAt"), QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},
+        {QStringLiteral("waypoints"), QJsonArray::fromVariantList(waypoints)},
+        {QStringLiteral("droneClockOffsetMs"), droneClockOffsetMs},
+    };
+    _activeMissionOwner = _currentPilotId;
+    _queueActiveMission();
+}
+
+void FleetSyncManager::completeMission()
+{
+    if (_activeMission.isEmpty()) {
+        return;
+    }
+    _activeMission[QStringLiteral("status")] = QStringLiteral("completed");
+    _activeMission[QStringLiteral("completedAt")] = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+    _queueActiveMission();
+    _activeMission = QJsonObject();
+}
+
+void FleetSyncManager::_queueActiveMission()
+{
+    const QString missionId = _activeMission.value(QStringLiteral("missionId")).toString();
+    for (qsizetype i = _pendingMissions.size() - 1; i >= 0; --i) {
+        const QJsonObject report = _pendingMissions.at(i).toObject().value(QStringLiteral("report")).toObject();
+        if (report.value(QStringLiteral("missionId")).toString() == missionId) {
+            _pendingMissions.removeAt(i);
+        }
+    }
+    _pendingMissions.append(QJsonObject{
+        {QStringLiteral("owner"), _activeMissionOwner},
+        {QStringLiteral("report"), _activeMission},
+    });
+    while (_pendingMissions.size() > MAX_PENDING_MISSIONS) {
+        _pendingMissions.removeFirst();
+    }
+    _savePendingMissions();
+    _sendPendingMissions();
+}
+
+void FleetSyncManager::_savePendingMissions() const
+{
+    const QString path = pendingMissionsPath();
+    (void) QDir().mkpath(QFileInfo(path).absolutePath());
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)
+        || file.write(QJsonDocument(_pendingMissions).toJson(QJsonDocument::Compact)) < 0 || !file.commit()) {
+        qCWarning(FleetSyncManagerLog) << "Could not store pending mission reports:" << file.errorString();
+    }
+}
+
+void FleetSyncManager::_sendPendingMissions()
+{
+    if (_missionInFlight || _apiBaseUrl.isEmpty() || _currentPilotId.isEmpty() || _currentPilotToken.isEmpty()) {
+        return;
+    }
+    QJsonValue entry;
+    for (const QJsonValue &pending : std::as_const(_pendingMissions)) {
+        if (pending.toObject().value(QStringLiteral("owner")).toString() == _currentPilotId) {
+            entry = pending;
+            break;
+        }
+    }
+    if (!entry.isObject()) {
+        _missionRetryTimer.stop();
+        return;
+    }
+
+    _missionInFlight = true;
+    _missionRetryTimer.start();
+    QNetworkRequest request(QUrl(_apiBaseUrl + QStringLiteral("/fleet/plan")));
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    request.setRawHeader("Authorization", QByteArrayLiteral("Bearer ") + _currentPilotToken.toUtf8());
+    request.setTransferTimeout(10000);
+    const QByteArray body = QJsonDocument(entry.toObject().value(QStringLiteral("report")).toObject()).toJson(QJsonDocument::Compact);
+    QNetworkReply *reply = _networkAccessManager.post(request, body);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, entry]() {
+        reply->deleteLater();
+        _missionInFlight = false;
+        const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const bool stored = reply->error() == QNetworkReply::NoError && statusCode >= 200 && statusCode < 300;
+        // Retrying cannot help a report the server calls invalid
+        const bool invalid = statusCode == 400;
+        if (!stored && !invalid) {
+            return;
+        }
+        if (invalid) {
+            qCWarning(FleetSyncManagerLog) << "Mission report rejected:" << reply->readAll();
+        }
+        // A newer report for the same mission may have replaced this one while it was being sent
+        for (qsizetype i = 0; i < _pendingMissions.size(); ++i) {
+            if (_pendingMissions.at(i) == entry) {
+                _pendingMissions.removeAt(i);
+                _savePendingMissions();
+                break;
+            }
+        }
+        _sendPendingMissions();
+    });
+}
+
+bool FleetSyncManager::_belongsToCurrentPilot(const QFileInfo &fileInfo) const
+{
+    // The pilot of an onboard log is not known, so it belongs to whoever downloaded it
+    const QDateTime time = isTelemetryLog(fileInfo) ? telemetryStartTime(fileInfo) : fileInfo.lastModified();
+    if (!time.isValid() || _currentPilotId.isEmpty()) {
+        return false;
+    }
+
+    const qint64 timeMs = time.toMSecsSinceEpoch();
+    const QStringList history = QSettings().value(PILOT_HISTORY_KEY).toStringList();
+    for (auto entry = history.crbegin(); entry != history.crend(); ++entry) {
+        if (entry->section(u' ', 0, 0).toLongLong() <= timeMs) {
+            return entry->section(u' ', 1) == _currentPilotId;
+        }
+    }
+    return false;
+}
+
 void FleetSyncManager::_enqueueMissingLocalLogs()
 {
     if (_syncAccessToken.isEmpty()) {
         return;
     }
 
-    QSet<QString> remoteNames;
+    QSet<QString> remoteLogs;
     for (const QVariant &v : _logs) {
-        const QString name = v.toMap().value(QStringLiteral("originalName")).toString();
-        if (!name.isEmpty()) {
-            remoteNames.insert(name);
-        }
+        const QVariantMap log = v.toMap();
+        remoteLogs.insert(remoteLogKey(log.value(QStringLiteral("originalName")).toString(),
+                                       log.value(QStringLiteral("size")).toLongLong()));
     }
 
     static const QStringList kFilters = {
         QStringLiteral("*.tlog"), QStringLiteral("*.TLOG"),
         QStringLiteral("*.ulg"),  QStringLiteral("*.ULG"),
-        QStringLiteral("*.bin"),  QStringLiteral("*.BIN")
+        QStringLiteral("*.bin"),  QStringLiteral("*.BIN"),
+        QStringLiteral("*.csv"),  QStringLiteral("*.CSV")
     };
 
     for (const QString &dirPath : _syncDirectories) {
@@ -320,7 +511,11 @@ void FleetSyncManager::_enqueueMissingLocalLogs()
             if (fi.size() <= 0 || fi.size() > MAX_LOG_FILE_SIZE) {
                 continue;
             }
-            if (remoteNames.contains(fi.fileName()) || _attemptedFiles.contains(absPath) || _uploadQueue.contains(absPath)) {
+            if (remoteLogs.contains(remoteLogKey(fi.fileName(), fi.size())) || _attemptedFiles.contains(absPath)
+                || _uploadQueue.contains(absPath)) {
+                continue;
+            }
+            if (!_belongsToCurrentPilot(fi)) {
                 continue;
             }
             _uploadQueue.append(absPath);

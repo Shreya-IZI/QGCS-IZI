@@ -1,10 +1,14 @@
 #pragma once
 
 #include <QtCore/QByteArray>
+#include <QtCore/QFileInfo>
+#include <QtCore/QJsonArray>
+#include <QtCore/QJsonObject>
 #include <QtCore/QObject>
 #include <QtCore/QSet>
 #include <QtCore/QString>
 #include <QtCore/QStringList>
+#include <QtCore/QTimer>
 #include <QtCore/QVariantList>
 #include <QtNetwork/QNetworkAccessManager>
 #include <QtQmlIntegration/QtQmlIntegration>
@@ -34,6 +38,8 @@ public:
     Q_INVOKABLE void fetchLogs(const QString &accessToken);
     Q_INVOKABLE void uploadLogFile(const QString &accessToken, const QString &localFilePath);
     Q_INVOKABLE void downloadLogFile(const QString &accessToken, const QString &logId, const QString &fileName);
+    /// Remembers who is signed in from now on, so that each log is only auto-uploaded to the pilot who recorded it.
+    Q_INVOKABLE void setCurrentPilot(const QString &userId, const QString &accessToken);
     Q_INVOKABLE void syncLocalDirectories(const QString &accessToken,
                                           const QStringList &directories,
                                           const QString &excludeFilePath = QString());
@@ -41,6 +47,11 @@ public:
     Q_INVOKABLE void publishFlightPlan(const QString &accessToken,
                                        const QString &planName,
                                        const QVariantList &waypoints);
+
+    /// Reports a flown mission as started. Reports are kept on disk until the server confirms them.
+    /// @param droneClockOffsetMs Drone GPS time minus this computer's time, used to match the drone's logs to the mission
+    Q_INVOKABLE void startMission(const QString &planName, const QVariantList &waypoints, qint64 droneClockOffsetMs);
+    Q_INVOKABLE void completeMission();
 
 signals:
     void busyChanged();
@@ -57,12 +68,23 @@ private:
     void _setAutoSyncStatus(const QString &status);
     void _enqueueMissingLocalLogs();
     void _processNextQueuedUpload();
+    void _queueActiveMission();
+    void _savePendingMissions() const;
+    void _sendPendingMissions();
+    [[nodiscard]] bool _belongsToCurrentPilot(const QFileInfo &fileInfo) const;
     [[nodiscard]] QString _messageFromReply(const QByteArray &body, const QString &fallback) const;
 
     QNetworkAccessManager _networkAccessManager;
     QString _apiBaseUrl;
     QString _errorMessage;
     QString _autoSyncStatus;
+    QString _currentPilotId;
+    QString _currentPilotToken;
+    QString _activeMissionOwner;
+    QJsonObject _activeMission;
+    QJsonArray _pendingMissions;
+    QTimer _missionRetryTimer;
+    bool _missionInFlight = false;
     QString _syncAccessToken;
     QStringList _syncDirectories;
     QString _syncExcludePath;
