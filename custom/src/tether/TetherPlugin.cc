@@ -110,6 +110,7 @@ void TetherPlugin::createRootWindow(QQmlApplicationEngine *qmlEngine)
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "CompanyCsvLogger", CompanyCsvLogger::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "CompanyFlightLogManager", CompanyFlightLogManager::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "CompanyNetworkSettings", CompanyNetworkSettings::instance());
+    CompanyNetworkSettings::instance()->initDroneHostTracking();
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "FleetSyncManager", new FleetSyncManager(qGuiApp));
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "FlightLogAnalyzer", FlightLogAnalyzer::instance());
     qmlRegisterType<SurveyFlightParameters>("Company.UI", 1, 0, "SurveyFlightParameters");

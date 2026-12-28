@@ -4,11 +4,17 @@
 #include <QtCore/QSettings>
 #include <QtNetwork/QAbstractSocket>
 #include <QtNetwork/QHostAddress>
+#include <QtNetwork/QNetworkInterface>
 
 #include "MavlinkSettings.h"
+#include "MultiVehicleManager.h"
+#include "NTRIPSettings.h"
 #include "QGCLoggingCategory.h"
 #include "QGCNetworkHelper.h"
 #include "SettingsManager.h"
+#include "TCPLink.h"
+#include "Vehicle.h"
+#include "VehicleLinkManager.h"
 
 QGC_LOGGING_CATEGORY(CompanyNetworkSettingsLog, "Company.NetworkSettings")
 
@@ -24,6 +30,52 @@ CompanyNetworkSettings::CompanyNetworkSettings(QObject *parent)
 {
     loadSettings();
     qCDebug(CompanyNetworkSettingsLog) << "CompanyNetworkSettings initialized";
+}
+
+void CompanyNetworkSettings::initDroneHostTracking()
+{
+    (void) connect(MultiVehicleManager::instance(), &MultiVehicleManager::activeVehicleChanged,
+                   this, &CompanyNetworkSettings::_updateDroneTcpHost, Qt::UniqueConnection);
+    _updateDroneTcpHost();
+}
+
+void CompanyNetworkSettings::_updateDroneTcpHost()
+{
+    QString host;
+    Vehicle *const vehicle = MultiVehicleManager::instance()->activeVehicle();
+    if (vehicle && vehicle->vehicleLinkManager()) {
+        VehicleLinkManager *const vehicleLinks = vehicle->vehicleLinkManager();
+        (void) connect(vehicleLinks, &VehicleLinkManager::primaryLinkChanged,
+                       this, &CompanyNetworkSettings::_updateDroneTcpHost, Qt::UniqueConnection);
+        const SharedLinkInterfacePtr link = vehicleLinks->primaryLink().lock();
+        const TCPConfiguration *const config = link ? qobject_cast<const TCPConfiguration*>(link->linkConfiguration().get()) : nullptr;
+        if (config) {
+            host = config->host();
+        }
+    }
+    if (_droneTcpHost != host) {
+        _droneTcpHost = host;
+        emit droneTcpHostChanged(_droneTcpHost);
+    }
+    _applyDroneHostToRtkBase();
+}
+
+void CompanyNetworkSettings::_applyDroneHostToRtkBase()
+{
+    // Without a TCP drone the last address stays, so the base link survives a drone reconnect
+    if (_rtkBaseUsesDroneIp && !_droneTcpHost.isEmpty()) {
+        SettingsManager::instance()->ntripSettings()->ntripServerHostAddress()->setRawValue(_droneTcpHost);
+    }
+}
+
+void CompanyNetworkSettings::setRtkBaseUsesDroneIp(bool enabled)
+{
+    if (_rtkBaseUsesDroneIp != enabled) {
+        _rtkBaseUsesDroneIp = enabled;
+        emit rtkBaseUsesDroneIpChanged(_rtkBaseUsesDroneIp);
+        saveSettings();
+        _applyDroneHostToRtkBase();
+    }
 }
 
 QString CompanyNetworkSettings::pmddlStatusText() const
@@ -213,8 +265,9 @@ void CompanyNetworkSettings::setEthernetLogEnabled(bool enabled)
 
 void CompanyNetworkSettings::setEthernetLogDroneIP(const QString &ip)
 {
-    if (isValidIPv4(ip) && _ethernetLogDroneIP != ip) {
-        _ethernetLogDroneIP = ip;
+    const QString trimmed = ip.trimmed();
+    if ((isValidIPv4(trimmed) || isValidHost(trimmed)) && _ethernetLogDroneIP != trimmed) {
+        _ethernetLogDroneIP = trimmed;
         emit ethernetLogDroneIPChanged(_ethernetLogDroneIP);
         saveSettings();
     }
@@ -305,6 +358,8 @@ void CompanyNetworkSettings::loadSettings()
     _ethernetLogHttpPort    = settings.contains(QStringLiteral("httpPort")) ? settings.value(QStringLiteral("httpPort")).toInt() : 8080;
     _ethernetLogProtocol    = settings.contains(QStringLiteral("protocol")) ? settings.value(QStringLiteral("protocol")).toString() : QStringLiteral("MAVLink FTP (UDP)");
     _ethernetLogAutoOffload = settings.contains(QStringLiteral("autoOffload")) ? settings.value(QStringLiteral("autoOffload")).toBool() : true;
+    _ethernetIpMode         = settings.contains(QStringLiteral("ipMode")) ? settings.value(QStringLiteral("ipMode")).toString() : QStringLiteral("DHCP / Hostname");
+    _ethernetStaticIpApproved = settings.contains(QStringLiteral("staticIpApproved")) ? settings.value(QStringLiteral("staticIpApproved")).toBool() : false;
     settings.endGroup();
 
     // Air-Gapped / Strict Offline-Only Mode (default ON for no-internet GCS operation)
@@ -314,6 +369,21 @@ void CompanyNetworkSettings::loadSettings()
         : true;
     settings.endGroup();
     QGCNetworkHelper::setOfflineOnlyMode(_offlineOnlyMode);
+
+    // RTK / PPK Network Base Station
+    settings.beginGroup(QStringLiteral("Company_RtkBase"));
+    _rtkBaseUsesDroneIp = settings.value(QStringLiteral("usesDroneIp"), false).toBool();
+    settings.endGroup();
+
+    // Safety — Automatic Mission GeoFence
+    settings.beginGroup(QStringLiteral("Company_Safety"));
+    _geoFenceEnabled = settings.contains(QStringLiteral("geoFenceEnabled"))
+        ? settings.value(QStringLiteral("geoFenceEnabled")).toBool()
+        : false;
+    _geoFenceDiameterM = settings.contains(QStringLiteral("geoFenceDiameterM"))
+        ? qBound(20.0, settings.value(QStringLiteral("geoFenceDiameterM")).toDouble(), 50000.0)
+        : 500.0;
+    settings.endGroup();
 
     emit thermalVideoUrlChanged(_thermalVideoUrl);
     emit thermalVideoPortChanged(_thermalVideoPort);
@@ -340,7 +410,12 @@ void CompanyNetworkSettings::loadSettings()
     emit ethernetLogHttpPortChanged(_ethernetLogHttpPort);
     emit ethernetLogProtocolChanged(_ethernetLogProtocol);
     emit ethernetLogAutoOffloadChanged(_ethernetLogAutoOffload);
+    emit ethernetIpModeChanged(_ethernetIpMode);
+    emit ethernetStaticIpApprovedChanged(_ethernetStaticIpApproved);
     emit offlineOnlyModeChanged(_offlineOnlyMode);
+    emit rtkBaseUsesDroneIpChanged(_rtkBaseUsesDroneIp);
+    emit geoFenceEnabledChanged(_geoFenceEnabled);
+    emit geoFenceDiameterMChanged(_geoFenceDiameterM);
 
     qCDebug(CompanyNetworkSettingsLog) << "Loaded CompanyNetworkSettings from QSettings";
 }
@@ -387,6 +462,8 @@ void CompanyNetworkSettings::saveSettings()
     settings.setValue(QStringLiteral("httpPort"), _ethernetLogHttpPort);
     settings.setValue(QStringLiteral("protocol"), _ethernetLogProtocol);
     settings.setValue(QStringLiteral("autoOffload"), _ethernetLogAutoOffload);
+    settings.setValue(QStringLiteral("ipMode"), _ethernetIpMode);
+    settings.setValue(QStringLiteral("staticIpApproved"), _ethernetStaticIpApproved);
     settings.endGroup();
 
     // Air-Gapped / Strict Offline-Only Mode
@@ -394,8 +471,56 @@ void CompanyNetworkSettings::saveSettings()
     settings.setValue(QStringLiteral("offlineOnlyMode"), _offlineOnlyMode);
     settings.endGroup();
 
+    // RTK / PPK Network Base Station
+    settings.beginGroup(QStringLiteral("Company_RtkBase"));
+    settings.setValue(QStringLiteral("usesDroneIp"), _rtkBaseUsesDroneIp);
+    settings.endGroup();
+
+    // Safety — Automatic Mission GeoFence
+    settings.beginGroup(QStringLiteral("Company_Safety"));
+    settings.setValue(QStringLiteral("geoFenceEnabled"), _geoFenceEnabled);
+    settings.setValue(QStringLiteral("geoFenceDiameterM"), _geoFenceDiameterM);
+    settings.endGroup();
+
     settings.sync();
     qCDebug(CompanyNetworkSettingsLog) << "Saved CompanyNetworkSettings to QSettings";
+}
+
+void CompanyNetworkSettings::setEthernetIpMode(const QString &mode)
+{
+    if (_ethernetIpMode != mode && !mode.isEmpty()) {
+        _ethernetIpMode = mode;
+        emit ethernetIpModeChanged(_ethernetIpMode);
+        saveSettings();
+    }
+}
+
+void CompanyNetworkSettings::setEthernetStaticIpApproved(bool approved)
+{
+    if (_ethernetStaticIpApproved != approved) {
+        _ethernetStaticIpApproved = approved;
+        emit ethernetStaticIpApprovedChanged(_ethernetStaticIpApproved);
+        saveSettings();
+    }
+}
+
+QString CompanyNetworkSettings::checkIpConflict(const QString &ip) const
+{
+    const QString trimmed = ip.trimmed();
+    if (!isValidIPv4(trimmed)) {
+        return QString();
+    }
+    const QHostAddress target(trimmed);
+    const QList<QNetworkInterface> ifaces = QNetworkInterface::allInterfaces();
+    for (const QNetworkInterface &iface : ifaces) {
+        for (const QNetworkAddressEntry &entry : iface.addressEntries()) {
+            if (entry.ip().protocol() == QAbstractSocket::IPv4Protocol && entry.ip() == target) {
+                return tr("IP conflict: %1 is already assigned to local GCS interface %2.")
+                    .arg(trimmed, iface.humanReadableName());
+            }
+        }
+    }
+    return QString();
 }
 
 void CompanyNetworkSettings::setOfflineOnlyMode(bool enabled)
@@ -406,6 +531,27 @@ void CompanyNetworkSettings::setOfflineOnlyMode(bool enabled)
         emit offlineOnlyModeChanged(_offlineOnlyMode);
         saveSettings();
         qCInfo(CompanyNetworkSettingsLog) << "Air-gapped offline-only mode set to:" << _offlineOnlyMode;
+    }
+}
+
+void CompanyNetworkSettings::setGeoFenceEnabled(bool enabled)
+{
+    if (_geoFenceEnabled != enabled) {
+        _geoFenceEnabled = enabled;
+        emit geoFenceEnabledChanged(_geoFenceEnabled);
+        saveSettings();
+        qCInfo(CompanyNetworkSettingsLog) << "Safety GeoFence enabled set to:" << _geoFenceEnabled;
+    }
+}
+
+void CompanyNetworkSettings::setGeoFenceDiameterM(double diameterMeters)
+{
+    const double clamped = qBound(20.0, diameterMeters, 50000.0);
+    if (!qFuzzyCompare(_geoFenceDiameterM, clamped)) {
+        _geoFenceDiameterM = clamped;
+        emit geoFenceDiameterMChanged(_geoFenceDiameterM);
+        saveSettings();
+        qCInfo(CompanyNetworkSettingsLog) << "Safety GeoFence diameter set to:" << _geoFenceDiameterM << "m";
     }
 }
 
