@@ -4,6 +4,7 @@ import ConfirmModal from "./components/ConfirmModal";
 import LoginView from "./components/LoginView";
 import Sidebar from "./components/Sidebar";
 import Topbar from "./components/Topbar";
+import UserRecordsTabs from "./components/UserRecordsTabs";
 import AlertsView from "./views/AlertsView";
 import AuditLogsView from "./views/AuditLogsView";
 import DashboardView from "./views/DashboardView";
@@ -15,6 +16,7 @@ import MissionManagementView from "./views/MissionManagementView";
 import SettingsView from "./views/SettingsView";
 import SystemHealthView from "./views/SystemHealthView";
 import UserManagementView from "./views/UserManagementView";
+import UserRecordsPickerView from "./views/UserRecordsPickerView";
 
 export default function App() {
     const [token, setToken] = useState(() => sessionStorage.getItem(TOKEN_KEY) || "");
@@ -23,8 +25,9 @@ export default function App() {
     const [loginStatus, setLoginStatus] = useState({ text: "", error: false });
     const [activeTab, setActiveTab] = useState("dashboard");
     const [selectedLogUser, setSelectedLogUser] = useState(null);
-    const [selectedMapPlanUserId, setSelectedMapPlanUserId] = useState("");
-    const [autoSimulateMissionUserId, setAutoSimulateMissionUserId] = useState("");
+    const [recordsUser, setRecordsUser] = useState(null);
+    const [selectedMapPlanId, setSelectedMapPlanId] = useState("");
+    const [autoSimulateMissionId, setAutoSimulateMissionId] = useState("");
     const [usersList, setUsersList] = useState([]);
     const [liveFlightCount, setLiveFlightCount] = useState(0);
     const [openAlertsCount, setOpenAlertsCount] = useState(0);
@@ -44,6 +47,7 @@ export default function App() {
         sessionStorage.removeItem(TOKEN_KEY);
         setToken("");
         setCurrentUserId("");
+        setRecordsUser(null);
         setLoginStatus({ text: message, error: Boolean(message) });
     }, []);
 
@@ -68,6 +72,14 @@ export default function App() {
             .catch(() => handleAuthFailure("Sign in to continue."));
     }, [token, handleAuthFailure, refreshUsersList]);
 
+    function handleSignedIn({ token: newToken, user }) {
+        sessionStorage.setItem(TOKEN_KEY, newToken);
+        setToken(newToken);
+        setCurrentUserId(user.id);
+        setAdminName(user.username);
+        setLoginStatus({ text: "", error: false });
+    }
+
     async function handleLogin(identifier, password) {
         setLoginStatus({ text: "Signing in…", error: false });
         try {
@@ -75,14 +87,15 @@ export default function App() {
                 method: "POST",
                 body: JSON.stringify({ identifier, password }),
             });
-            sessionStorage.setItem(TOKEN_KEY, res.token);
-            setToken(res.token);
-            setCurrentUserId(res.user.id);
-            setAdminName(res.user.username);
-            setLoginStatus({ text: "", error: false });
+            handleSignedIn(res);
         } catch (err) {
             setLoginStatus({ text: err.message, error: true });
         }
+    }
+
+    function openSection(tab) {
+        setRecordsUser(null);
+        setActiveTab(tab);
     }
 
     function openConfirm(options) {
@@ -110,13 +123,14 @@ export default function App() {
                 liveFlightCount={liveFlightCount}
                 theme={theme}
                 onToggleTheme={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
-                onSelectTab={(tab) => setActiveTab(tab)}
+                onSelectTab={openSection}
                 onSignOut={() => handleAuthFailure("You have signed out.")}
             />
 
             {!token ? (
                 <LoginView
                     onLogin={handleLogin}
+                    onSignedIn={handleSignedIn}
                     statusMessage={loginStatus.text}
                     isError={loginStatus.error}
                 />
@@ -125,13 +139,13 @@ export default function App() {
                     <Sidebar
                         activeTab={activeTab}
                         openAlertsCount={openAlertsCount}
-                        onSelectTab={(tab) => setActiveTab(tab)}
+                        onSelectTab={openSection}
                     />
                     <main className="console-main">
                         {activeTab === "dashboard" && (
                             <DashboardView
                                 token={token}
-                                onJumpSection={(tab) => setActiveTab(tab)}
+                                onJumpSection={openSection}
                                 onOpenAlertsCount={setOpenAlertsCount}
                             />
                         )}
@@ -151,9 +165,15 @@ export default function App() {
                             <FlightLogsView
                                 token={token}
                                 user={selectedLogUser}
+                                backLabel="Back to User Management"
                                 onBack={() => setActiveTab("accounts")}
                                 onConfirm={openConfirm}
                                 onLogsChanged={refreshUsersList}
+                                onViewMissionOnMap={(mission) => {
+                                    setSelectedMapPlanId(mission.id);
+                                    setAutoSimulateMissionId("");
+                                    setActiveTab("map");
+                                }}
                             />
                         )}
                         {activeTab === "drones" && (
@@ -166,35 +186,63 @@ export default function App() {
                         {activeTab === "map" && (
                             <LiveFleetMapView
                                 token={token}
-                                initialSelectedPlanUserId={selectedMapPlanUserId}
-                                initialSimulateMissionUserId={autoSimulateMissionUserId}
-                                onConsumeAutoSimulate={() => setAutoSimulateMissionUserId("")}
+                                initialSelectedPlanId={selectedMapPlanId}
+                                initialSimulateMissionId={autoSimulateMissionId}
+                                onConsumeAutoSimulate={() => setAutoSimulateMissionId("")}
                                 onLiveCountChange={setLiveFlightCount}
                             />
                         )}
-                        {activeTab === "missions" && (
+                        {activeTab === "missions" && !recordsUser && (
+                            <UserRecordsPickerView
+                                key="missions"
+                                token={token}
+                                title="Mission Management"
+                                description="Choose a user to see their planned and flown missions."
+                                onSelectUser={setRecordsUser}
+                            />
+                        )}
+                        {activeTab === "missions" && recordsUser && (
                             <MissionManagementView
                                 token={token}
-                                users={usersList}
+                                user={recordsUser}
+                                tabs={<UserRecordsTabs active="missions" onSelect={setActiveTab} />}
+                                onBack={() => setRecordsUser(null)}
                                 onConfirm={openConfirm}
                                 onViewOnMap={(mission) => {
-                                    setSelectedMapPlanUserId(mission.userId);
-                                    setAutoSimulateMissionUserId("");
+                                    setSelectedMapPlanId(mission.id);
+                                    setAutoSimulateMissionId("");
                                     setActiveTab("map");
                                 }}
                                 onSimulateMission={(mission) => {
-                                    setSelectedMapPlanUserId(mission.userId);
-                                    setAutoSimulateMissionUserId(mission.userId);
+                                    setSelectedMapPlanId(mission.id);
+                                    setAutoSimulateMissionId(mission.id);
                                     setActiveTab("map");
                                 }}
                             />
                         )}
-                        {activeTab === "logs" && (
+                        {activeTab === "logs" && !recordsUser && (
+                            <UserRecordsPickerView
+                                key="logs"
+                                token={token}
+                                title="Flight Logs"
+                                description="Choose a user to see their flight logs."
+                                onSelectUser={setRecordsUser}
+                            />
+                        )}
+                        {activeTab === "logs" && recordsUser && (
                             <FlightLogsView
                                 token={token}
-                                user={null}
+                                user={recordsUser}
+                                tabs={<UserRecordsTabs active="logs" onSelect={setActiveTab} />}
+                                backLabel="Back to Users"
+                                onBack={() => setRecordsUser(null)}
                                 onConfirm={openConfirm}
                                 onLogsChanged={refreshUsersList}
+                                onViewMissionOnMap={(mission) => {
+                                    setSelectedMapPlanId(mission.id);
+                                    setAutoSimulateMissionId("");
+                                    setActiveTab("map");
+                                }}
                             />
                         )}
                         {activeTab === "feedback" && (

@@ -25,6 +25,10 @@ export async function apiRequest(path, token, options = {}) {
     return body;
 }
 
+export function missionStatusLabel(status) {
+    return { completed: "Completed", in_progress: "Started" }[status] || "Planned";
+}
+
 export async function downloadFlightLog(log, token) {
     const ownerId = log.userId;
     if (!ownerId || !log.id) {

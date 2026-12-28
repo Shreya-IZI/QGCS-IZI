@@ -7,6 +7,7 @@ export default function SettingsView({ token }) {
     const [archiveDays, setArchiveDays] = useState(90);
     const [lowBattery, setLowBattery] = useState(20);
     const [allowReg, setAllowReg] = useState(true);
+    const [loaded, setLoaded] = useState(false);
     const [msg, setMsg] = useState(null);
 
     useEffect(() => {
@@ -17,7 +18,8 @@ export default function SettingsView({ token }) {
             setArchiveDays(s.autoArchiveDays);
             setLowBattery(s.alertLowBatteryPercent);
             setAllowReg(Boolean(s.allowRegistration));
-        });
+            setLoaded(true);
+        }).catch((err) => setMsg({ error: true, text: err.message }));
     }, [token]);
 
     async function handleSubmit(e) {
@@ -64,12 +66,13 @@ export default function SettingsView({ token }) {
                         <div className="field-group"><label htmlFor="set-archive">Auto-archive logs after (days)</label><input id="set-archive" type="number" min={1} max={3650} value={archiveDays} onChange={(e) => setArchiveDays(e.target.value)} required /></div>
                         <div className="field-group"><label htmlFor="set-battery">Low battery alert threshold (%)</label><input id="set-battery" type="number" min={5} max={50} value={lowBattery} onChange={(e) => setLowBattery(e.target.value)} required /></div>
                     </div>
+                    <p className="muted">Archived logs are only relabelled. Their files are kept.</p>
                     <label className="checkbox-row">
                         <input type="checkbox" checked={allowReg} onChange={(e) => setAllowReg(e.target.checked)} />
                         <span>Allow new operator registrations</span>
                     </label>
                     <div className="modal-actions">
-                        <button className="button button-primary" type="submit">Save Settings</button>
+                        <button className="button button-primary" type="submit" disabled={!loaded}>Save Settings</button>
                     </div>
                 </form>
                 {msg && <p className={`message ${msg.error ? "error" : ""}`} role="status" aria-live="polite">{msg.text}</p>}

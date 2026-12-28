@@ -136,6 +136,15 @@ export default function UserManagementView({ token, currentUserId, onAuthError, 
         }
     }
 
+    async function handleResendCode(user) {
+        try {
+            await apiRequest(`/api/admin/users/${encodeURIComponent(user.id)}/resend-code`, token, { method: "POST" });
+            setBanner({ tone: "success", text: `A new verification code was sent to ${user.email}.` });
+        } catch (err) {
+            setBanner({ tone: "error", text: err.message });
+        }
+    }
+
     async function handleDeleteUser(user) {
         const ok = await onConfirm({
             title: `Delete ${user.username}?`,
@@ -318,6 +327,9 @@ export default function UserManagementView({ token, currentUserId, onAuthError, 
                                                         {isCurrent && <span className="you-badge">You</span>}
                                                     </div>
                                                     <span className="user-email">{user.email}</span>
+                                                    {!user.emailVerified && (
+                                                        <div><span className="pill-badge is-amber">Email not verified</span></div>
+                                                    )}
                                                 </div>
                                             </div>
                                         </td>
@@ -410,6 +422,11 @@ export default function UserManagementView({ token, currentUserId, onAuthError, 
                                                         onClick={() => handleVerifyCertification(user, "rejected")}
                                                     >
                                                         Reject
+                                                    </button>
+                                                )}
+                                                {!user.emailVerified && (
+                                                    <button className="button button-primary button-sm" type="button" onClick={() => handleResendCode(user)}>
+                                                        Resend Code
                                                     </button>
                                                 )}
                                                 <button className="button button-secondary button-sm" type="button" onClick={() => onViewUserLogs(user)}>

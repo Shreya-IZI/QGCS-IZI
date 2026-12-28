@@ -2,9 +2,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { apiRequest, capitalize, downloadFlightLog, formatBytes, formatDateOnly, formatDateTime } from "../api";
 import LogDetailsModal from "../components/LogDetailsModal";
 
-export default function FlightLogsView({ token, user = null, onBack, onConfirm, onLogsChanged }) {
-    const isGlobal = !user;
-
+export default function FlightLogsView({ token, user, tabs = null, backLabel, onBack, onConfirm, onLogsChanged, onViewMissionOnMap }) {
     const [logs, setLogs] = useState([]);
     const [userInfo, setUserInfo] = useState(user);
     const [stats, setStats] = useState({ totalLogs: 0, telemetryLogs: 0, autopilotLogs: 0, totalStorageBytes: 0 });
@@ -22,11 +20,12 @@ export default function FlightLogsView({ token, user = null, onBack, onConfirm, 
     const [selectedIds, setSelectedIds] = useState(new Set());
     const [detailLog, setDetailLog] = useState(null);
     const [banner, setBanner] = useState(null);
+    const [missionChoices, setMissionChoices] = useState(null);
 
     const pageCount = Math.ceil(total / pageSize);
 
     const load = useCallback(async () => {
-        if (!isGlobal && !user?.id) return;
+        if (!user?.id) return;
         const query = new URLSearchParams({
             page: String(page),
             pageSize: String(pageSize),
@@ -37,15 +36,13 @@ export default function FlightLogsView({ token, user = null, onBack, onConfirm, 
             fileFormat,
             lifecycleStatus,
         });
-        const endpoint = isGlobal
-            ? `/api/admin/logs?${query}`
-            : `/api/admin/users/${encodeURIComponent(user.id)}/logs?${query}`;
+        const endpoint = `/api/admin/users/${encodeURIComponent(user.id)}/logs?${query}`;
         try {
             const res = await apiRequest(endpoint, token);
             const nextLogs = res.logs || [];
             setLogs(nextLogs);
             setTotal(res.pagination?.total ?? 0);
-            if (!isGlobal && res.user && res.stats) {
+            if (res.user && res.stats) {
                 setUserInfo(res.user);
                 setStats(res.stats);
             }
@@ -54,7 +51,7 @@ export default function FlightLogsView({ token, user = null, onBack, onConfirm, 
         } catch (err) {
             setBanner({ tone: "error", text: err.message });
         }
-    }, [token, isGlobal, user, page, pageSize, search, dateFrom, dateTo, logType, fileFormat, lifecycleStatus]);
+    }, [token, user, page, pageSize, search, dateFrom, dateTo, logType, fileFormat, lifecycleStatus]);
 
     useEffect(() => {
         setPage(1);
@@ -64,6 +61,31 @@ export default function FlightLogsView({ token, user = null, onBack, onConfirm, 
     useEffect(() => {
         load();
     }, [load]);
+
+    async function handleViewMission(log) {
+        setMissionChoices(null);
+        try {
+            const { missions, timeKnown } = await apiRequest(
+                `/api/admin/users/${encodeURIComponent(user.id)}/logs/${encodeURIComponent(log.id)}/missions`,
+                token,
+            );
+            if (missions.length === 1) {
+                onViewMissionOnMap(missions[0]);
+            } else if (missions.length > 1) {
+                setBanner(null);
+                setMissionChoices({ log, missions });
+            } else {
+                setBanner({
+                    tone: "error",
+                    text: timeKnown
+                        ? `No mission was flown while ${log.originalName} was recording.`
+                        : `${log.originalName} does not say when it was flown, so its mission is not known.`,
+                });
+            }
+        } catch (err) {
+            setBanner({ tone: "error", text: err.message });
+        }
+    }
 
     async function handleDownload(log) {
         try {
@@ -121,9 +143,7 @@ export default function FlightLogsView({ token, user = null, onBack, onConfirm, 
             tone: "danger",
         });
         if (!ok) return;
-        const endpoint = isGlobal
-            ? "/api/admin/logs/bulk-delete"
-            : `/api/admin/users/${encodeURIComponent(user.id)}/logs/bulk-delete`;
+        const endpoint = `/api/admin/users/${encodeURIComponent(user.id)}/logs/bulk-delete`;
         const res = await apiRequest(endpoint, token, { method: "POST", body: JSON.stringify({ logIds }) });
         setSelectedIds(new Set());
         load();
@@ -157,23 +177,19 @@ export default function FlightLogsView({ token, user = null, onBack, onConfirm, 
                     <div>
                         <h1>Flight Logs</h1>
                         <p className="muted">
-                            {isGlobal
-                                ? "Search, filter, and manage flight logs across all registered operators."
-                                : "Inspect, filter, download, and manage flight log records for this operator."}
+                            Inspect, filter, download, and manage flight log records for this operator.
                         </p>
                     </div>
                 </div>
                 <div className="heading-actions">
-                    {!isGlobal && (
-                        <button className="button button-secondary" type="button" onClick={onBack}>
-                            Back to User Management
-                        </button>
-                    )}
+                    <button className="button button-secondary" type="button" onClick={onBack}>{backLabel}</button>
                     <button className="button button-secondary" type="button" onClick={load}>Refresh</button>
                 </div>
             </div>
 
-            {!isGlobal && userInfo && (
+            {tabs}
+
+            {userInfo && (
                 <>
                     <section className="card user-info-card" aria-label="User information">
                         <div className="user-info-grid">
@@ -240,7 +256,7 @@ export default function FlightLogsView({ token, user = null, onBack, onConfirm, 
                         <svg className="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
                             <circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" />
                         </svg>
-                        <input type="search" maxLength={100} placeholder={isGlobal ? "Search user, filename, or log ID…" : "Search filename or log ID…"} value={search} onChange={(e) => setSearch(e.target.value)} />
+                        <input type="search" maxLength={100} placeholder="Search filename or log ID…" value={search} onChange={(e) => setSearch(e.target.value)} />
                     </label>
                     <input type="date" aria-label="Start date" value={dateFrom} onChange={(e) => { setDateFrom(e.target.value); setPage(1); }} />
                     <input type="date" aria-label="End date" value={dateTo} onChange={(e) => { setDateTo(e.target.value); setPage(1); }} />
@@ -257,6 +273,7 @@ export default function FlightLogsView({ token, user = null, onBack, onConfirm, 
                             <option value=".tlog">.tlog</option>
                             <option value=".ulg">.ulg</option>
                             <option value=".bin">.bin</option>
+                            <option value=".csv">.csv</option>
                         </select>
                     </label>
                     <label className="select-wrap">
@@ -287,6 +304,25 @@ export default function FlightLogsView({ token, user = null, onBack, onConfirm, 
                     </div>
                 )}
 
+                {missionChoices && (
+                    <div className="mission-choices" role="region" aria-label="Missions in this log">
+                        <div className="panel-heading">
+                            <strong>{`${missionChoices.missions.length} missions were flown during ${missionChoices.log.originalName}`}</strong>
+                            <button className="button button-ghost button-sm" type="button" onClick={() => setMissionChoices(null)}>Close</button>
+                        </div>
+                        {missionChoices.missions.map((mission) => (
+                            <button
+                                key={mission.id}
+                                className="button button-secondary button-sm"
+                                type="button"
+                                onClick={() => onViewMissionOnMap(mission)}
+                            >
+                                {`${mission.name} • ${formatDateTime(mission.startedAt)}`}
+                            </button>
+                        ))}
+                    </div>
+                )}
+
                 <div className="table-wrap">
                     <table>
                         <thead>
@@ -305,12 +341,11 @@ export default function FlightLogsView({ token, user = null, onBack, onConfirm, 
                                         }}
                                     />
                                 </th>
-                                {isGlobal && <th scope="col">User</th>}
                                 <th scope="col">Log Name</th>
                                 <th scope="col">Log ID</th>
-                                <th scope="col">{isGlobal ? "Date" : "Recorded Date"}</th>
+                                <th scope="col">Recorded Date</th>
                                 <th scope="col">Log Type</th>
-                                {!isGlobal && <th scope="col">Format</th>}
+                                <th scope="col">Format</th>
                                 <th scope="col">File Size</th>
                                 <th scope="col">Status</th>
                                 <th scope="col" className="col-actions">Actions</th>
@@ -340,12 +375,6 @@ export default function FlightLogsView({ token, user = null, onBack, onConfirm, 
                                             }}
                                         />
                                     </td>
-                                    {isGlobal && (
-                                        <td>
-                                            <span className="user-name">{log.username || "Unknown"}</span>
-                                            <span className="user-email">{log.email || ""}</span>
-                                        </td>
-                                    )}
                                     <td><span className="user-name">{log.originalName}</span></td>
                                     <td><span className="mono-id" title={log.id}>{log.id.slice(-8)}</span></td>
                                     <td><span className="date-cell">{formatDateTime(log.recordedAt || log.uploadedAt)}</span></td>
@@ -354,11 +383,12 @@ export default function FlightLogsView({ token, user = null, onBack, onConfirm, 
                                             {capitalize(log.logType)}
                                         </span>
                                     </td>
-                                    {!isGlobal && <td><span className="mono-id">{log.fileFormat || "—"}</span></td>}
+                                    <td><span className="mono-id">{log.fileFormat || "—"}</span></td>
                                     <td>{formatBytes(log.size)}</td>
                                     <td><span className={`status-badge is-${log.lifecycleStatus || "saved"}`}>{capitalize(log.lifecycleStatus || "saved")}</span></td>
                                     <td>
                                         <div className="row-actions">
+                                            <button className="button button-primary button-sm" type="button" onClick={() => handleViewMission(log)}>View Mission</button>
                                             <button className="button button-ghost button-sm" type="button" onClick={() => setDetailLog(log)}>Details</button>
                                             <button className="button button-secondary button-sm" type="button" onClick={() => handleDownload(log)}>Download</button>
                                             <button className="button button-danger button-sm" type="button" onClick={() => handleDeleteSingle(log)}>Delete</button>

@@ -2125,3 +2125,44 @@ td:last-child {
         animation-duration: 0.01ms !important;
     }
 }
+
+.records-tabs {
+    margin-bottom: 16px;
+}
+
+.records-search {
+    display: grid;
+    grid-template-columns: minmax(200px, 420px) auto;
+    justify-content: start;
+    gap: 10px;
+    margin: 0 0 14px;
+}
+
+.mission-choices {
+    display: grid;
+    justify-items: start;
+    gap: 8px;
+    margin: 0 0 14px;
+    padding: 12px 14px;
+    border: 1px solid rgb(29 111 232 / 35%);
+    border-radius: var(--radius-sm);
+}
+
+.mission-choices .panel-heading {
+    width: 100%;
+}
+
+.pill-badge {
+    display: inline-block;
+    margin-top: 4px;
+    padding: 2px 8px;
+    border: 1px solid rgb(148 163 184 / 35%);
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.pill-badge.is-green { border-color: rgb(34 197 94 / 45%); color: #22c55e; }
+.pill-badge.is-amber { border-color: rgb(217 119 6 / 55%); color: #f59e0b; }
+.pill-badge.is-red { border-color: rgb(239 68 68 / 50%); color: #ef4444; }

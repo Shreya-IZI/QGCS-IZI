@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { apiRequest } from "../api";
+import { apiRequest, missionStatusLabel } from "../api";
 
 const TILE_SIZE = 256;
 const MAPPLS_API_KEY = import.meta.env.VITE_MAPPLS_API_KEY || "";
@@ -63,21 +63,21 @@ function worldToLatLng(x, y, zoom) {
 
 export default function LiveFleetMapView({
     token,
-    initialSelectedPlanUserId = "",
-    initialSimulateMissionUserId = "",
+    initialSelectedPlanId = "",
+    initialSimulateMissionId = "",
     onConsumeAutoSimulate,
     onLiveCountChange,
 }) {
     const [flights, setFlights] = useState([]);
     const [savedPlans, setSavedPlans] = useState([]);
     const [selectedFlightUserId, setSelectedFlightUserId] = useState("");
-    const [selectedPlanUserId, setSelectedPlanUserId] = useState(initialSelectedPlanUserId);
+    const [selectedPlanId, setSelectedPlanId] = useState(initialSelectedPlanId);
     const [layer, setLayer] = useState("satellite");
     const [zoom, setZoom] = useState(12);
     const [center, setCenter] = useState({ lat: 12.9716, lng: 77.5946 });
     const [currentLocation, setCurrentLocation] = useState(null);
     const [simulating, setSimulating] = useState(false);
-    const [simulatingMissionUserId, setSimulatingMissionUserId] = useState("");
+    const [simulatingMissionId, setSimulatingMissionId] = useState("");
 
     const canvasRef = useRef(null);
     const mapplsContainerRef = useRef(null);
@@ -137,13 +137,18 @@ export default function LiveFleetMapView({
             onLiveCountChange?.(fl.length);
             if ((fl.length > 0 || sp.length > 0) && !hasAutoFittedRef.current) {
                 hasAutoFittedRef.current = true;
-                if (fl.length > 0) setSelectedFlightUserId(fl[0].userId);
-                fitAll(fl, sp);
+                const focusedPlan = selectedPlanId ? sp.find((p) => p.id === selectedPlanId) : null;
+                if (focusedPlan && Array.isArray(focusedPlan.waypoints) && focusedPlan.waypoints.length > 0) {
+                    fitAll([], [focusedPlan]);
+                } else {
+                    if (fl.length > 0) setSelectedFlightUserId(fl[0].userId);
+                    fitAll(fl, sp);
+                }
             }
         } catch {
             // Ignore transient polling errors
         }
-    }, [token, onLiveCountChange, fitAll]);
+    }, [token, onLiveCountChange, fitAll, selectedPlanId]);
 
     const centerOnCurrentLocation = useCallback((forceCenter = false) => {
         const applyLocation = (lat, lng) => {
@@ -190,14 +195,14 @@ export default function LiveFleetMapView({
     }, [loadLiveFlights]);
 
     useEffect(() => {
-        if (!initialSimulateMissionUserId) return;
+        if (!initialSimulateMissionId) return;
         demoStepRef.current = 0;
         hasAutoFittedRef.current = false;
-        setSimulatingMissionUserId(initialSimulateMissionUserId);
-        setSelectedFlightUserId(initialSimulateMissionUserId);
+        setSelectedPlanId(initialSimulateMissionId);
+        setSimulatingMissionId(initialSimulateMissionId);
         setSimulating(true);
         onConsumeAutoSimulate?.();
-    }, [initialSimulateMissionUserId, onConsumeAutoSimulate]);
+    }, [initialSimulateMissionId, onConsumeAutoSimulate]);
 
     useEffect(() => {
         if (!simulating) return undefined;
@@ -208,7 +213,7 @@ export default function LiveFleetMapView({
                 method: "POST",
                 body: JSON.stringify({
                     step: demoStepRef.current++,
-                    missionUserId: simulatingMissionUserId || selectedPlanUserId || undefined,
+                    missionId: simulatingMissionId || selectedPlanId || undefined,
                 }),
             });
             loadLiveFlights();
@@ -219,7 +224,7 @@ export default function LiveFleetMapView({
             cancelled = true;
             window.clearInterval(timer);
         };
-    }, [simulating, simulatingMissionUserId, selectedPlanUserId, token, loadLiveFlights]);
+    }, [simulating, simulatingMissionId, selectedPlanId, token, loadLiveFlights]);
 
     useEffect(() => {
         if (layer !== "airspace") {
@@ -323,7 +328,7 @@ export default function LiveFleetMapView({
         const activeIds = new Set(flights.map((f) => f.userId));
         for (const s of savedPlans) {
             if (!activeIds.has(s.userId)) {
-                addPolyline(s.waypoints, "#a78bfa", s.userId === selectedPlanUserId ? 3 : 2, 0.7);
+                addPolyline(s.waypoints, "#a78bfa", s.id === selectedPlanId ? 3 : 2, 0.7);
             }
         }
 
@@ -347,7 +352,7 @@ export default function LiveFleetMapView({
         }
 
         mapplsOverlaysRef.current = created;
-    }, [layer, mapplsState.ready, flights, savedPlans, selectedFlightUserId, selectedPlanUserId]);
+    }, [layer, mapplsState.ready, flights, savedPlans, selectedFlightUserId, selectedPlanId]);
 
     const drawMap = useCallback(() => {
         if (layer === "airspace") return;
@@ -465,7 +470,7 @@ export default function LiveFleetMapView({
         const activeIds = new Set(flights.map((f) => f.userId));
         for (const s of savedPlans) {
             if (!activeIds.has(s.userId)) {
-                drawPlanLine(s.waypoints, s.userId === selectedPlanUserId);
+                drawPlanLine(s.waypoints, s.id === selectedPlanId);
             }
         }
 
@@ -533,7 +538,7 @@ export default function LiveFleetMapView({
             ctx.stroke();
             ctx.restore();
         }
-    }, [center, zoom, layer, flights, savedPlans, selectedFlightUserId, selectedPlanUserId, currentLocation]);
+    }, [center, zoom, layer, flights, savedPlans, selectedFlightUserId, selectedPlanId, currentLocation]);
 
     useEffect(() => {
         drawMap();
@@ -584,10 +589,10 @@ export default function LiveFleetMapView({
                                     method: "POST",
                                     body: JSON.stringify({
                                         active: false,
-                                        missionUserId: simulatingMissionUserId || selectedPlanUserId || undefined,
+                                        missionId: simulatingMissionId || selectedPlanId || undefined,
                                     }),
                                 }).then(() => loadLiveFlights()).catch(() => {});
-                                setSimulatingMissionUserId("");
+                                setSimulatingMissionId("");
                             } else {
                                 demoStepRef.current = 0;
                                 setSimulating(true);
@@ -629,18 +634,34 @@ export default function LiveFleetMapView({
                                         className={`flight-item ${f.userId === selectedFlightUserId ? "is-selected" : ""}`}
                                         onClick={() => {
                                             setSelectedFlightUserId(f.userId);
-                                            setSelectedPlanUserId("");
+                                            setSelectedPlanId("");
                                             setCenter({ lat: f.position.lat, lng: f.position.lng });
                                         }}
                                     >
                                         <div className="flight-item-top">
                                             <span className="flight-item-name"><span className="identity-dot" /><span>{f.username}</span></span>
-                                            <span className="count-pill">{f.vehicleName || "Vehicle"}</span>
+                                            {f.geofence?.breached ? (
+                                                <span className="pill pill-suspended">FENCE BREACHED</span>
+                                            ) : f.airspace?.breached ? (
+                                                <span className="pill pill-suspended">AIRSPACE ALERT</span>
+                                            ) : (
+                                                <span className="count-pill">{f.vehicleName || "Vehicle"}</span>
+                                            )}
                                         </div>
                                         <div className="flight-item-stats">
                                             <span>Alt {f.position.alt.toFixed(0)}m</span>
                                             <span>{f.position.groundSpeed.toFixed(1)} m/s</span>
-                                            <span>{(f.plan || []).length} WP</span>
+                                            {f.geofence?.breached ? (
+                                                <span style={{ color: "#ef4444", fontWeight: 700 }}>
+                                                    {Math.round(f.geofence.distanceM)}m / {Math.round(f.geofence.limitM)}m
+                                                </span>
+                                            ) : f.airspace?.breached ? (
+                                                <span style={{ color: "#f59e0b", fontWeight: 700 }}>
+                                                    {f.airspace.zoneType}
+                                                </span>
+                                            ) : (
+                                                <span>{(f.plan || []).length} WP</span>
+                                            )}
                                         </div>
                                     </button>
                                 ))}
@@ -651,8 +672,29 @@ export default function LiveFleetMapView({
                             <div className="telemetry-card">
                                 <div className="telemetry-header">
                                     <strong>{selectedFlight.username}</strong>
-                                    <span className="count-pill">{selectedFlight.vehicleName || "Vehicle"}</span>
+                                    {selectedFlight.geofence?.breached ? (
+                                        <span className="pill pill-suspended">FENCE BREACHED</span>
+                                    ) : selectedFlight.airspace?.breached ? (
+                                        <span className="pill pill-suspended">AIRSPACE ALERT</span>
+                                    ) : (
+                                        <span className="count-pill">{selectedFlight.vehicleName || "Vehicle"}</span>
+                                    )}
                                 </div>
+                                {selectedFlight.geofence?.breached && (
+                                    <div className="banner error" style={{ marginBottom: 8 }}>
+                                        <span>
+                                            GeoFence breached: {Math.round(selectedFlight.geofence.distanceM)} m / {Math.round(selectedFlight.geofence.limitM)} m
+                                        </span>
+                                    </div>
+                                )}
+                                {selectedFlight.airspace?.breached && (
+                                    <div className="banner error" style={{ marginBottom: 8 }}>
+                                        <span>
+                                            Entered restricted airspace: {selectedFlight.airspace.zoneType}
+                                            {selectedFlight.airspace.facilityName ? ` (${selectedFlight.airspace.facilityName})` : ""}
+                                        </span>
+                                    </div>
+                                )}
                                 <div className="telemetry-grid">
                                     <div className="tel-item"><span>Coordinates</span><strong>{selectedFlight.position.lat.toFixed(5)}, {selectedFlight.position.lng.toFixed(5)}</strong></div>
                                     <div className="tel-item"><span>Altitude</span><strong>{selectedFlight.position.alt.toFixed(1)} m</strong></div>
@@ -684,11 +726,11 @@ export default function LiveFleetMapView({
                             <div className="flights-list">
                                 {savedPlans.map((s) => (
                                     <button
-                                        key={s.userId}
+                                        key={s.id || s.userId}
                                         type="button"
-                                        className={`flight-item ${s.userId === selectedPlanUserId ? "is-plan-selected" : ""}`}
+                                        className={`flight-item ${s.id === selectedPlanId ? "is-plan-selected" : ""}`}
                                         onClick={() => {
-                                            setSelectedPlanUserId(s.userId);
+                                            setSelectedPlanId(s.id);
                                             if (s.waypoints?.[0]) setCenter({ lat: s.waypoints[0].lat, lng: s.waypoints[0].lng });
                                         }}
                                     >
@@ -696,7 +738,10 @@ export default function LiveFleetMapView({
                                             <span className="flight-item-name">{s.username}</span>
                                             <span className="count-pill">{(s.waypoints || []).length} WP</span>
                                         </div>
-                                        <div className="flight-item-stats"><span>{s.name || "Saved Mission Plan"}</span></div>
+                                        <div className="flight-item-stats">
+                                            <span>{s.name || "Saved Mission Plan"}</span>
+                                            <span>{missionStatusLabel(s.status)}</span>
+                                        </div>
                                     </button>
                                 ))}
                             </div>
