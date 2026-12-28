@@ -254,6 +254,10 @@ set(CUSTOM_COMMON_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/PpkGpsLogger.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SurveyFlightParameters.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SurveyFlightParameters.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/VisionLinkLocalDb.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/VisionLinkLocalDb.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/VisionLinkSyncWorker.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/VisionLinkSyncWorker.h
 )
 
 if(IZI_BUILD_TETHERED)
@@ -315,6 +319,7 @@ set(CUSTOM_QT_COMPONENTS
     Quick
     Qml
     Network
+    Sql
     PARENT_SCOPE
 )
 

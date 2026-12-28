@@ -1,16 +1,20 @@
 #include "CustomPlugin.h"
+#include "APMMavlinkStreamRateSettings.h"
 #include "CompanyCsvLogger.h"
 #include "CompanyDataOutput.h"
 #include "CompanyFlightLogManager.h"
 #include "CompanyNetworkSettings.h"
 #include "CompanyPayloadInterface.h"
 #include "CustomOptions.h"
+#include "FactMetaData.h"
 #include "FleetSyncManager.h"
 #include "FlightLogAnalyzer.h"
 #include "ImageAcquisitionManager.h"
 #include "PpkGpsLogger.h"
 #include "SeaSplashDetector.h"
 #include "SurveyFlightParameters.h"
+#include "VisionLinkLocalDb.h"
+#include "VisionLinkSyncWorker.h"
 #include "GremsyVioPayloadAdapter.h"
 #include "QGCLoggingCategory.h"
 #include "QGCMapEngineManager.h"
@@ -61,6 +65,17 @@ CustomPlugin::~CustomPlugin()
 QGCOptions *CustomPlugin::options()
 {
     return _options;
+}
+
+void CustomPlugin::adjustSettingMetaData(const QString &settingsGroup, FactMetaData &metaData, bool &userVisible)
+{
+    QGCCorePlugin::adjustSettingMetaData(settingsGroup, metaData, userVisible);
+
+    // The 10 Hz telemetry CSV must carry a fresh position in every row; the stock default is 3 Hz
+    if ((settingsGroup == APMMavlinkStreamRateSettings::settingsGroup) &&
+        (metaData.name() == APMMavlinkStreamRateSettings::streamRatePositionName)) {
+        metaData.setRawDefaultValue(10);
+    }
 }
 
 void CustomPlugin::paletteOverride(const QString &colorName, QGCPalette::PaletteColorInfo_t &colorInfo)
@@ -122,6 +137,7 @@ void CustomPlugin::createRootWindow(QQmlApplicationEngine *qmlEngine)
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "CompanyCsvLogger", CompanyCsvLogger::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "CompanyFlightLogManager", CompanyFlightLogManager::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "CompanyNetworkSettings", CompanyNetworkSettings::instance());
+    CompanyNetworkSettings::instance()->initDroneHostTracking();
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "CompanyDataOutput", CompanyDataOutput::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "CompanyPayloadInterface", CompanyPayloadInterface::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "FleetSyncManager", new FleetSyncManager(qGuiApp));
@@ -129,8 +145,12 @@ void CustomPlugin::createRootWindow(QQmlApplicationEngine *qmlEngine)
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "ImageAcquisitionManager", ImageAcquisitionManager::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "PpkGpsLogger", PpkGpsLogger::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "SeaSplashDetector", SeaSplashDetector::instance());
+    qmlRegisterSingletonInstance("Company.UI", 1, 0, "VisionLinkLocalDb", VisionLinkLocalDb::instance());
+    qmlRegisterSingletonInstance("Company.UI", 1, 0, "VisionLinkSyncWorker", VisionLinkSyncWorker::instance());
     qmlRegisterType<SurveyFlightParameters>("Company.UI", 1, 0, "SurveyFlightParameters");
     PpkGpsLogger::instance()->init();
+    VisionLinkLocalDb::instance()->init();
+    VisionLinkSyncWorker::instance()->start();
     qmlEngine->rootContext()->setContextProperty(QStringLiteral("companyCsvLogger"), CompanyCsvLogger::instance());
     qmlEngine->rootContext()->setContextProperty(QStringLiteral("companyFlightLogManager"), CompanyFlightLogManager::instance());
     qmlEngine->rootContext()->setContextProperty(QStringLiteral("flightLogAnalyzer"), FlightLogAnalyzer::instance());
