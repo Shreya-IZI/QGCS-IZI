@@ -1,0 +1,64 @@
+const nodemailer = require("nodemailer");
+
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
+
+// Returns null when SMTP is not configured, so that registration can be refused instead of
+// creating accounts that can never be verified.
+function createMailer(env = process.env, createTransport = nodemailer.createTransport) {
+    const { SMTP_HOST: host, SMTP_USER: user, SMTP_PASSWORD: pass, MAIL_FROM: from } = env;
+    if (!host) {
+        return null;
+    }
+    if (Boolean(user) !== Boolean(pass)) {
+        throw new Error("Set both SMTP_USER and SMTP_PASSWORD, or leave both empty.");
+    }
+    const sender = from || user;
+    if (!sender) {
+        throw new Error("Set MAIL_FROM to the address that verification emails are sent from.");
+    }
+    const port = Number(env.SMTP_PORT || 587);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        throw new Error("SMTP_PORT must be an integer between 1 and 65535.");
+    }
+
+    const transport = createTransport({
+        host,
+        port,
+        secure: port === 465,
+        requireTLS: port !== 465 && !LOOPBACK_HOSTS.has(host),
+        auth: user ? { user, pass } : undefined,
+        connectionTimeout: 10000,
+        greetingTimeout: 10000,
+        socketTimeout: 15000,
+    });
+
+    async function send(to, subject, lines) {
+        await transport.sendMail({
+            from: sender,
+            to: { name: "", address: to },
+            subject,
+            text: lines.join("\n"),
+        });
+    }
+
+    return {
+        sendVerificationCode: ({ to, username, code, expiresInMinutes }) => send(to, "Your IZI GCS verification code", [
+            `Hello ${username},`,
+            "",
+            `Your IZI GCS verification code is: ${code}`,
+            "",
+            `Enter it in IZI GCS within ${expiresInMinutes} minutes to finish creating your account.`,
+            "If you did not request this, you can ignore this email.",
+        ]),
+        sendPasswordResetCode: ({ to, username, code, expiresInMinutes }) => send(to, "Reset your IZI GCS password", [
+            `Hello ${username},`,
+            "",
+            `Your IZI GCS password reset code is: ${code}`,
+            "",
+            `Enter it within ${expiresInMinutes} minutes to choose a new password.`,
+            "If you did not request this, ignore this email and do not share the code. Your password stays the same.",
+        ]),
+    };
+}
+
+module.exports = { createMailer };

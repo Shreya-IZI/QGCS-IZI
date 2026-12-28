@@ -11,6 +11,10 @@ const FlightLog = require("./models/FlightLog");
 const FlightPlan = require("./models/FlightPlan");
 const SystemSetting = require("./models/SystemSetting");
 const User = require("./models/User");
+const { createMailer } = require("./services/mailer");
+const { archiveOldLogs } = require("./services/systemSettings");
+
+const ARCHIVE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 const {
     MONGODB_URI: mongoUri,
@@ -33,6 +37,11 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error("PORT must be an integer between 1 and 65535.");
 }
 
+const mailer = createMailer();
+if (!mailer) {
+    console.warn("SMTP_HOST is not set: new accounts cannot be created until verification email is configured.");
+}
+
 async function start() {
     const uri = new URL(mongoUri);
     const hasUriCredentials = Boolean(uri.username || uri.password);
@@ -40,6 +49,17 @@ async function start() {
         ? { user: mongoUsername, pass: mongoPassword }
         : {};
     await mongoose.connect(mongoUri, mongoOptions);
+    // Drop legacy unique owner_1 index on FlightPlan so multiple mission plans per user are preserved
+    try {
+        const indexes = await FlightPlan.collection.indexes();
+        const legacyUniqueOwner = indexes.find((idx) => idx.name === "owner_1" && idx.unique);
+        if (legacyUniqueOwner) {
+            await FlightPlan.collection.dropIndex("owner_1");
+            console.log("Dropped legacy unique owner_1 index on flightplans to enable mission history.");
+        }
+    } catch {
+        // Collection may not exist yet on fresh database; safe to ignore
+    }
     const gridFsBucket = new mongoose.mongo.GridFSBucket(mongoose.connection.db, { bucketName: "flightLogs" });
     const app = createApp({
         User,
@@ -52,7 +72,12 @@ async function start() {
         SystemSetting,
         gridFsBucket,
         jwtSecret,
+        mailer,
     });
+    const runArchive = () => archiveOldLogs(FlightLog, app.locals.settings)
+        .catch((error) => console.error(`Old flight logs could not be archived (${error?.name || "UnknownError"}).`));
+    runArchive();
+    setInterval(runArchive, ARCHIVE_INTERVAL_MS).unref();
     const host = process.env.HOST || "127.0.0.1";
     const server = app.listen(port, host, () => {
         console.log(`IZI Fleet API listening on http://${host}:${port}`);

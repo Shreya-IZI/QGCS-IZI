@@ -18,7 +18,9 @@ npm install
 cp .env.example .env
 ```
 
-Edit `.env` and set `MONGODB_URI` and a private, random `JWT_SECRET` (at least 32 characters). Then run:
+Edit `.env` and set `MONGODB_URI` and a private, random `JWT_SECRET` (at least 32 characters). Set the
+`SMTP_*` values to a mailbox that can send the account verification codes; without them the API runs, but
+refuses new registrations. Then run:
 
 ```sh
 npm test
@@ -50,15 +52,32 @@ Keep the backend credentials private and run the command only on a trusted machi
 ## API
 
 - `POST /api/auth/register` — `{ "username", "email", "password" }`; passwords must be 12–128 characters.
+  Creates an unverified account and emails a 6-digit code.
+- `POST /api/auth/verify-email` — `{ "identifier", "password", "code" }`; confirms the email and signs in.
+- `POST /api/auth/resend-code` — `{ "identifier", "password" }`; sends a new code.
+- `POST /api/auth/forgot-password` — `{ "identifier" }`; emails a reset code. The reply is the same whether or
+  not the account exists.
+- `POST /api/auth/reset-password` — `{ "identifier", "code", "password" }`; sets the password, signs in, and
+  ends all earlier sessions.
 - `POST /api/auth/login` — `{ "identifier", "password" }`; `identifier` accepts a username or email.
 - `GET /api/fleet/logs` — list the signed-in user's log metadata.
-- `POST /api/fleet/logs` — multipart field `file`, accepting `.tlog`, `.ulg`, or `.bin` files up to 500 MB.
+- `POST /api/fleet/logs` — multipart field `file`, accepting `.tlog`, `.ulg`, `.bin`, or IZI telemetry
+  `.csv` files up to the size set in the admin Settings page (500 MB by default). The same file is stored once per account; a repeat returns the existing log.
 - `GET /api/fleet/logs/:id/download` — download an owned log.
-- `GET /api/admin/users` — administrator-only user directory, filters, and account summary.
+- `POST /api/fleet/plan` — save an uploaded plan, or a flown mission when `missionId`, `startedAt` and
+  `completedAt` are given; every `missionId` is one record in the admin Mission Management page.
+- `GET /api/admin/users` — administrator-only user directory with mission and flight-log counts, filters, and account summary.
+- `POST /api/admin/users/:id/resend-code` — administrator-only; emails an unverified account a new code.
+- `GET /api/admin/users/:id/logs/:logId/missions` — administrator-only; the missions flown while a log was
+  recording. A mission's `droneClockOffsetMs` corrects for a ground station clock that differs from GPS time.
+- `GET` / `PATCH /api/admin/settings` — administrator-only server settings. Old logs are relabelled as
+  archived every 6 hours; their files are kept.
 - `PATCH /api/admin/users/:id/role` — administrator-only role change (`admin` or `user`).
 - `PATCH /api/admin/users/:id/status` — administrator-only account status (`active` or `suspended`).
 - `DELETE /api/admin/users/:id` — administrator-only account and flight-log deletion.
 
-Registration signs the new account in immediately. QGC keeps the access token in memory only, so the
+A new account cannot sign in until its email is verified. Codes last 10 minutes and allow 5 attempts; a new
+one can be requested after 60 seconds, up to 5 per hour. Accounts created before verification was added stay
+valid. QGC keeps the access token in memory only, so the
 operator signs in again after restarting the application. Do not commit `.env` or expose `JWT_SECRET`
 or MongoDB credentials.

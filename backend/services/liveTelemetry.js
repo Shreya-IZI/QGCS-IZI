@@ -1,6 +1,6 @@
 const MAX_TRAIL_POINTS = 500;
 const MAX_PLAN_WAYPOINTS = 200;
-const STALE_FLIGHT_MS = 2 * 60 * 1000;
+const DEFAULT_STALE_FLIGHT_MS = 2 * 60 * 1000;
 
 function isValidCoordinate(lat, lng) {
     return typeof lat === "number"
@@ -41,6 +41,11 @@ function sanitizePlan(rawPlan) {
 
 function createLiveTelemetryStore() {
     const sessions = new Map();
+    let staleFlightMs = DEFAULT_STALE_FLIGHT_MS;
+
+    function setStaleSeconds(seconds) {
+        staleFlightMs = seconds * 1000;
+    }
 
     function updateTelemetry(user, payload) {
         const userId = user._id.toString();
@@ -113,12 +118,33 @@ function createLiveTelemetryStore() {
             }
         }
 
+        const rawGf = payload?.geofence;
+        const geofence = rawGf && typeof rawGf === "object"
+            ? {
+                enabled: Boolean(rawGf.enabled),
+                breached: Boolean(rawGf.breached),
+                distanceM: Math.max(0, sanitizeNumber(Number(rawGf.distanceM), 0)),
+                limitM: Math.max(0, sanitizeNumber(Number(rawGf.limitM), 0)),
+            }
+            : (existing?.geofence || { enabled: false, breached: false, distanceM: 0, limitM: 0 });
+
+        const rawAir = payload?.airspace;
+        const airspace = rawAir && typeof rawAir === "object"
+            ? {
+                breached: Boolean(rawAir.breached),
+                zoneType: typeof rawAir.zoneType === "string" ? rawAir.zoneType.slice(0, 40) : "green",
+                facilityName: typeof rawAir.facilityName === "string" ? rawAir.facilityName.slice(0, 120) : "",
+            }
+            : (existing?.airspace || { breached: false, zoneType: "green", facilityName: "" });
+
         const session = {
             userId,
             username: user.username,
             email: user.email,
             vehicleName,
             position: { lat, lng, alt, heading, groundSpeed, battery },
+            geofence,
+            airspace,
             trail,
             plan,
             updatedAtMs: now,
@@ -133,7 +159,7 @@ function createLiveTelemetryStore() {
         const now = Date.now();
         const flights = [];
         for (const [userId, session] of sessions.entries()) {
-            if (now - session.updatedAtMs > STALE_FLIGHT_MS) {
+            if (now - session.updatedAtMs > staleFlightMs) {
                 sessions.delete(userId);
                 continue;
             }
@@ -143,6 +169,8 @@ function createLiveTelemetryStore() {
                 email: session.email,
                 vehicleName: session.vehicleName,
                 position: session.position,
+                geofence: session.geofence || { enabled: false, breached: false, distanceM: 0, limitM: 0 },
+                airspace: session.airspace || { breached: false, zoneType: "green", facilityName: "" },
                 trail: session.trail,
                 plan: session.plan,
                 updatedAt: session.updatedAt,
@@ -157,6 +185,7 @@ function createLiveTelemetryStore() {
     }
 
     return {
+        setStaleSeconds,
         updateTelemetry,
         listActiveFlights,
         removeUser,

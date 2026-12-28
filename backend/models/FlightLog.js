@@ -26,6 +26,9 @@ const flightLogSchema = new mongoose.Schema({
         required: true,
         min: 0,
     },
+    sha256: {
+        type: String,
+    },
     logType: {
         type: String,
         enum: ["telemetry", "autopilot"],
@@ -34,7 +37,7 @@ const flightLogSchema = new mongoose.Schema({
     },
     fileFormat: {
         type: String,
-        enum: [".tlog", ".ulg", ".bin"],
+        enum: [".tlog", ".ulg", ".bin", ".csv"],
         default: ".tlog",
     },
     recordedAt: {
@@ -46,6 +49,10 @@ const flightLogSchema = new mongoose.Schema({
         type: Number,
         default: null,
         min: 0,
+    },
+    // Only for .bin logs, whose duration is not counted because the .tlog covers the same flight
+    endedAt: {
+        type: Date,
     },
     storagePath: {
         type: String,
@@ -61,6 +68,11 @@ const flightLogSchema = new mongoose.Schema({
     timestamps: { createdAt: "uploadedAt", updatedAt: false },
 });
 
+// The same file is stored once per account
+flightLogSchema.index({ owner: 1, sha256: 1 }, {
+    unique: true,
+    partialFilterExpression: { sha256: { $type: "string" } },
+});
 flightLogSchema.index({ owner: 1, recordedAt: -1 });
 flightLogSchema.index({ owner: 1, logType: 1, recordedAt: -1 });
 flightLogSchema.index({ owner: 1, lifecycleStatus: 1, recordedAt: -1 });

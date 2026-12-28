@@ -3,25 +3,19 @@ const mongoose = require("mongoose");
 const os = require("node:os");
 const path = require("node:path");
 
+const { needsVerification } = require("../services/emailVerification");
+
 const OBJECT_ID_PATTERN = /^[a-f\d]{24}$/i;
 const ROLES = new Set(["admin", "user"]);
 const STATUSES = new Set(["active", "suspended"]);
 const LOG_TYPES = new Set(["telemetry", "autopilot"]);
-const LOG_FORMATS = new Set([".tlog", ".ulg", ".bin"]);
+const LOG_FORMATS = new Set([".tlog", ".ulg", ".bin", ".csv"]);
 const LIFECYCLE_STATUSES = new Set(["saved", "downloaded", "archived"]);
 const ALLOWED_LOG_PAGE_SIZES = new Set([10, 25, 50, 100]);
 const DRONE_STATUSES = new Set(["online", "flying", "offline", "maintenance"]);
 const DRONE_FIRMWARES = new Set(["PX4", "ArduPilot", "Other"]);
 const ALERT_SEVERITIES = new Set(["critical", "warning", "info"]);
 const ALERT_STATUSES = new Set(["open", "acknowledged", "resolved"]);
-
-const DEFAULT_SETTINGS = {
-    telemetryStaleSeconds: 120,
-    maxLogSizeMb: 500,
-    autoArchiveDays: 90,
-    alertLowBatteryPercent: 20,
-    allowRegistration: true,
-};
 
 function safeUser(user, logStats = undefined) {
     const rpcNumbers = Array.isArray(user.rpcNumbers) && user.rpcNumbers.length > 0
@@ -31,6 +25,7 @@ function safeUser(user, logStats = undefined) {
         id: user._id.toString(),
         username: user.username,
         email: user.email,
+        emailVerified: !needsVerification(user),
         role: user.role || "user",
         status: user.status || "active",
         rpcNumber: rpcNumbers[0] || "",
@@ -67,7 +62,7 @@ function inferLogType(log) {
     if (log.logType && LOG_TYPES.has(log.logType)) {
         return log.logType;
     }
-    return inferLogFormat(log) === ".tlog" ? "telemetry" : "autopilot";
+    return [".tlog", ".csv"].includes(inferLogFormat(log)) ? "telemetry" : "autopilot";
 }
 
 function safeFlightLog(log, ownerUser = null) {
@@ -203,7 +198,10 @@ async function getUserLogCounts(FlightLog, users) {
                 $group: {
                     _id: "$owner",
                     count: { $sum: 1 },
-                    totalDurationSeconds: { $sum: { $ifNull: ["$durationSeconds", 0] } },
+                    // A .csv covers the same flight as its .tlog, so it does not add flight time
+                    totalDurationSeconds: {
+                        $sum: { $cond: [{ $eq: ["$fileFormat", ".csv"] }, 0, { $ifNull: ["$durationSeconds", 0] }] },
+                    },
                 },
             },
         ]);
@@ -217,10 +215,56 @@ async function getUserLogCounts(FlightLog, users) {
     }
     for (const user of users) {
         const list = await FlightLog.find({ owner: user._id }).lean();
-        const totalDurationSeconds = list.reduce((sum, item) => sum + Number(item.durationSeconds || 0), 0);
+        const totalDurationSeconds = list
+            .filter((item) => item.fileFormat !== ".csv")
+            .reduce((sum, item) => sum + Number(item.durationSeconds || 0), 0);
         stats.set(user._id.toString(), { count: list.length, totalDurationSeconds });
     }
     return stats;
+}
+
+function safeMission(doc, owner = undefined) {
+    const toIso = (date) => (date instanceof Date ? date.toISOString() : null);
+    return {
+        id: doc._id.toString(),
+        userId: doc.owner?.toString() || "",
+        username: owner?.username || "Unknown",
+        email: owner?.email || "",
+        name: doc.name || "Saved Mission Plan",
+        status: doc.status || "planned",
+        waypointCount: Array.isArray(doc.waypoints) ? doc.waypoints.length : 0,
+        waypoints: doc.waypoints || [],
+        createdAt: toIso(doc.createdAt),
+        updatedAt: toIso(doc.updatedAt),
+        startedAt: toIso(doc.startedAt),
+        completedAt: toIso(doc.completedAt),
+    };
+}
+
+// Null when the log does not say when the flight took place.
+function logTimeRange(log) {
+    const start = log.recordedAt?.getTime();
+    const end = log.endedAt?.getTime() ?? (typeof log.durationSeconds === "number" ? start + log.durationSeconds * 1000 : NaN);
+    // A .tlog is stamped by the ground station and the other formats by the drone
+    return Number.isFinite(start) && Number.isFinite(end) ? { start, end, droneClock: inferLogFormat(log) !== ".tlog" } : null;
+}
+
+function missionOverlapsLog(mission, recording) {
+    const offset = recording.droneClock ? mission.droneClockOffsetMs || 0 : 0;
+    const start = mission.startedAt.getTime() + offset;
+    const end = mission.completedAt ? mission.completedAt.getTime() + offset : start;
+    return start <= recording.end && end >= recording.start;
+}
+
+async function getUserMissionCounts(FlightPlan, users) {
+    if (!FlightPlan || users.length === 0) {
+        return new Map();
+    }
+    const rows = await FlightPlan.aggregate([
+        { $match: { owner: { $in: users.map((user) => user._id) } } },
+        { $group: { _id: "$owner", count: { $sum: 1 } } },
+    ]);
+    return new Map(rows.map((row) => [row._id.toString(), row.count]));
 }
 
 async function getUserLogStats(FlightLog, ownerId) {
@@ -290,14 +334,14 @@ function createAdminRouter({
     Feedback = null,
     Alert = null,
     AuditLog = null,
-    SystemSetting = null,
+    settings,
+    emailVerification,
     gridFsBucket,
     authenticate,
     liveTelemetry,
     getSystemHealth = null,
 }) {
     const router = express.Router();
-    let fallbackSettings = { ...DEFAULT_SETTINGS };
 
     async function recordAudit({ actor, targetUserId = null, targetUsername = "", action, details = "" }) {
         if (!AuditLog) {
@@ -361,7 +405,7 @@ function createAdminRouter({
 
         const [users, total, totalUsers, activeUsers, suspendedUsers, adminUsers] = await Promise.all([
             User.find(filter)
-                .select("username email role status rpcNumber rpcNumbers uinNumber certificationStatus certificationVerifiedAt editRequestStatus editRequestedAt createdAt")
+                .select("username email emailVerified role status rpcNumber rpcNumbers uinNumber certificationStatus certificationVerifiedAt editRequestStatus editRequestedAt createdAt")
                 .sort({ createdAt: -1 })
                 .skip((page - 1) * pageSize)
                 .limit(pageSize)
@@ -373,14 +417,51 @@ function createAdminRouter({
             User.countDocuments({ role: "admin" }),
         ]);
 
-        const logCounts = await getUserLogCounts(FlightLog, users);
+        const [logCounts, missionCounts] = await Promise.all([
+            getUserLogCounts(FlightLog, users),
+            getUserMissionCounts(FlightPlan, users),
+        ]);
 
         return res.json({
-            users: users.map((user) => safeUser(user, logCounts.get(user._id.toString()) || { count: 0, totalDurationSeconds: 0 })),
+            users: users.map((user) => ({
+                ...safeUser(user, logCounts.get(user._id.toString()) || { count: 0, totalDurationSeconds: 0 }),
+                missionCount: missionCounts.get(user._id.toString()) || 0,
+            })),
             pagination: { page, pageSize, total },
             summary: { totalUsers, activeUsers, suspendedUsers, adminUsers },
             currentUserId: req.user._id.toString(),
         });
+    });
+
+    router.post("/users/:id/resend-code", async (req, res) => {
+        if (!OBJECT_ID_PATTERN.test(req.params.id)) {
+            return res.status(400).json({ message: "The selected user ID is invalid." });
+        }
+        const user = await User.findOne({ _id: req.params.id }).select("+emailVerification");
+        if (!user) {
+            return res.status(404).json({ message: "User not found." });
+        }
+        if (!needsVerification(user)) {
+            return res.status(409).json({ message: "This email is already verified." });
+        }
+        if (!emailVerification.enabled) {
+            return res.status(503).json({ message: "Verification email is not set up on the server." });
+        }
+        const waitSeconds = emailVerification.retryAfterSeconds(user);
+        if (waitSeconds > 0) {
+            return res.status(429).json({ message: `A code was sent recently. Try again in ${waitSeconds} seconds.` });
+        }
+        if (!(await emailVerification.sendCode(user))) {
+            return res.status(502).json({ message: `The verification email to ${user.email} could not be sent.` });
+        }
+        await recordAudit({
+            actor: req.user,
+            targetUserId: user._id,
+            targetUsername: user.username,
+            action: "user.verification_resent",
+            details: "Sent a new email verification code",
+        });
+        return res.json({ sent: true });
     });
 
     router.patch("/users/:id/role", async (req, res) => {
@@ -705,6 +786,26 @@ function createAdminRouter({
         });
     });
 
+    // The missions flown while the log was recording, oldest first
+    router.get("/users/:id/logs/:logId/missions", async (req, res) => {
+        if (!OBJECT_ID_PATTERN.test(req.params.id) || !OBJECT_ID_PATTERN.test(req.params.logId)) {
+            return res.status(400).json({ message: "The selected user or flight log ID is invalid." });
+        }
+        const log = await FlightLog.findOne({ _id: req.params.logId, owner: req.params.id });
+        if (!log) {
+            return res.status(404).json({ message: "Flight log not found." });
+        }
+        const recording = logTimeRange(log);
+        if (!FlightPlan || !recording) {
+            return res.json({ missions: [], timeKnown: false });
+        }
+        const flown = await FlightPlan.find({ owner: log.owner, startedAt: { $ne: null } }).sort({ startedAt: 1 }).lean();
+        return res.json({
+            missions: flown.filter((mission) => missionOverlapsLog(mission, recording)).map((doc) => safeMission(doc)),
+            timeKnown: true,
+        });
+    });
+
     router.get("/users/:id/logs/:logId/download", async (req, res, next) => {
         if (!OBJECT_ID_PATTERN.test(req.params.id) || !OBJECT_ID_PATTERN.test(req.params.logId)) {
             return res.status(400).json({ message: "The selected user or flight log ID is invalid." });
@@ -881,16 +982,25 @@ function createAdminRouter({
                     const ownerId = doc.owner?.toString() || "";
                     const owner = ownerMap.get(ownerId);
                     return {
+                        id: doc._id.toString(),
                         userId: ownerId,
                         username: owner?.username || "Operator",
                         email: owner?.email || "",
                         name: doc.name || "Saved Mission Plan",
+                        status: doc.status || "planned",
                         waypoints: doc.waypoints,
                         updatedAt: doc.updatedAt instanceof Date ? doc.updatedAt.toISOString() : null,
+                        completedAt: doc.completedAt instanceof Date ? doc.completedAt.toISOString() : null,
                     };
                 });
 
-            const planByUser = new Map(savedPlans.map((p) => [p.userId, p]));
+            // Keep the most recent plan per user (savedPlans is sorted updatedAt DESC)
+            const planByUser = new Map();
+            for (const p of savedPlans) {
+                if (!planByUser.has(p.userId)) {
+                    planByUser.set(p.userId, p);
+                }
+            }
             for (const flight of flights) {
                 if ((!flight.plan || flight.plan.length === 0) && planByUser.has(flight.userId)) {
                     flight.plan = planByUser.get(flight.userId).waypoints;
@@ -905,6 +1015,7 @@ function createAdminRouter({
         if (!liveTelemetry) {
             return res.status(503).json({ message: "Live telemetry tracking is unavailable." });
         }
+        const missionId = typeof req.body?.missionId === "string" ? req.body.missionId.trim() : "";
         const missionUserId = typeof req.body?.missionUserId === "string" ? req.body.missionUserId.trim() : "";
         let simUser = { _id: req.user._id, username: req.user.username, email: req.user.email };
         let vehicleName = "IZI-Quad-01";
@@ -915,12 +1026,19 @@ function createAdminRouter({
             { lat: 12.9740, lng: 77.5924, alt: 45, command: "RTL" },
         ];
 
-        if (missionUserId && FlightPlan) {
-            const planDoc = await FlightPlan.findOne({ owner: missionUserId }).lean();
+        if (FlightPlan && (missionId || missionUserId)) {
+            let planDoc = null;
+            if (missionId && OBJECT_ID_PATTERN.test(missionId)) {
+                planDoc = await FlightPlan.findById(missionId).lean();
+            }
+            if (!planDoc && missionUserId && OBJECT_ID_PATTERN.test(missionUserId)) {
+                planDoc = await FlightPlan.findOne({ owner: missionUserId }).sort({ updatedAt: -1 }).lean();
+            }
             if (planDoc && Array.isArray(planDoc.waypoints) && planDoc.waypoints.length >= 1) {
                 waypoints = planDoc.waypoints;
                 vehicleName = planDoc.name || "Simulated Mission";
-                const ownerUser = await User.findById(missionUserId).lean();
+                const ownerId = planDoc.owner?.toString() || missionUserId;
+                const ownerUser = ownerId ? await User.findById(ownerId).lean() : null;
                 if (ownerUser) {
                     simUser = { _id: ownerUser._id, username: ownerUser.username, email: ownerUser.email };
                 }
@@ -1186,54 +1304,60 @@ function createAdminRouter({
             return res.json({ missions: [] });
         }
         const userId = typeof req.query.userId === "string" ? req.query.userId.trim() : "all";
-        const search = typeof req.query.search === "string" ? req.query.search.trim().toLowerCase() : "";
+        const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
+        const page = Number(req.query.page ?? 1);
+        const pageSize = Number(req.query.pageSize ?? 100);
+        if (!Number.isSafeInteger(page) || page < 1 || page > 100000 || !ALLOWED_LOG_PAGE_SIZES.has(pageSize)) {
+            return res.status(400).json({ message: "Choose a valid page and page size." });
+        }
+        if (search.length > 100) {
+            return res.status(400).json({ message: "Search text must be 100 characters or fewer." });
+        }
 
         const filter = {};
         if (userId !== "all" && OBJECT_ID_PATTERN.test(userId)) {
             filter.owner = userId;
         }
+        if (search) {
+            const pattern = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+            const matchedUsers = await User.find({ $or: [{ username: pattern }, { email: pattern }] }).select("_id").lean();
+            filter.$or = [{ name: pattern }, { owner: { $in: matchedUsers.map((u) => u._id) } }];
+        }
 
-        const docs = await FlightPlan.find(filter).sort({ updatedAt: -1 }).limit(200).lean();
+        const [docs, total] = await Promise.all([
+            FlightPlan.find(filter).sort({ updatedAt: -1 }).skip((page - 1) * pageSize).limit(pageSize).lean(),
+            FlightPlan.countDocuments(filter),
+        ]);
         const ownerIds = [...new Set(docs.map((d) => d.owner?.toString()).filter(Boolean))];
         const owners = ownerIds.length > 0
             ? await User.find({ _id: { $in: ownerIds } }).select("username email").lean()
             : [];
         const ownerMap = new Map(owners.map((u) => [u._id.toString(), u]));
 
-        const missions = docs
-            .map((doc) => {
-                const owner = ownerMap.get(doc.owner?.toString());
-                return {
-                    id: doc._id.toString(),
-                    userId: doc.owner?.toString() || "",
-                    username: owner?.username || "Unknown",
-                    email: owner?.email || "",
-                    name: doc.name || "Saved Mission Plan",
-                    waypointCount: Array.isArray(doc.waypoints) ? doc.waypoints.length : 0,
-                    waypoints: doc.waypoints || [],
-                    updatedAt: doc.updatedAt instanceof Date ? doc.updatedAt.toISOString() : null,
-                };
-            })
-            .filter((m) => !search
-                || m.name.toLowerCase().includes(search)
-                || m.username.toLowerCase().includes(search)
-                || m.email.toLowerCase().includes(search));
+        const missions = docs.map((doc) => safeMission(doc, ownerMap.get(doc.owner?.toString())));
 
-        return res.json({ missions });
+        return res.json({ missions, pagination: { page, pageSize, total } });
     });
 
-    router.delete("/missions/:userId", async (req, res) => {
-        if (!FlightPlan || !OBJECT_ID_PATTERN.test(req.params.userId)) {
-            return res.status(400).json({ message: "Invalid user ID." });
+    router.delete("/missions/:missionId", async (req, res) => {
+        if (!FlightPlan || !OBJECT_ID_PATTERN.test(req.params.missionId)) {
+            return res.status(400).json({ message: "Invalid mission ID." });
         }
-        const result = await FlightPlan.deleteMany({ owner: req.params.userId });
+        const deletedDoc = await FlightPlan.findByIdAndDelete(req.params.missionId);
+        let deletedCount = deletedDoc ? 1 : 0;
+        let targetUserId = deletedDoc?.owner?.toString() || req.params.missionId;
+        if (!deletedDoc) {
+            // Backwards compatibility if a caller passes userId
+            const result = await FlightPlan.deleteMany({ owner: req.params.missionId });
+            deletedCount = result.deletedCount || 0;
+        }
         await recordAudit({
             actor: req.user,
-            targetUserId: req.params.userId,
+            targetUserId,
             action: "mission.deleted",
-            details: "Removed saved mission plan",
+            details: deletedDoc ? `Removed saved mission plan (${deletedDoc.name})` : "Removed saved mission plan",
         });
-        return res.json({ deletedCount: result.deletedCount || 0 });
+        return res.json({ deletedCount });
     });
 
     /* 7. Alerts */
@@ -1474,49 +1598,17 @@ function createAdminRouter({
 
     /* 10. Settings */
     router.get("/settings", async (req, res) => {
-        if (!SystemSetting) {
-            return res.json({ settings: fallbackSettings });
-        }
-        let doc = await SystemSetting.findOne({ key: "global" }).lean();
-        if (!doc) {
-            doc = await SystemSetting.create({ key: "global", ...DEFAULT_SETTINGS });
-        }
-        return res.json({
-            settings: {
-                telemetryStaleSeconds: doc.telemetryStaleSeconds,
-                maxLogSizeMb: doc.maxLogSizeMb,
-                autoArchiveDays: doc.autoArchiveDays,
-                alertLowBatteryPercent: doc.alertLowBatteryPercent,
-                allowRegistration: doc.allowRegistration,
-            },
-        });
+        return res.json({ settings: await settings.get() });
     });
 
     router.patch("/settings", async (req, res) => {
-        const next = {
-            telemetryStaleSeconds: Math.min(3600, Math.max(10, Number(req.body?.telemetryStaleSeconds ?? 120))),
-            maxLogSizeMb: Math.min(2048, Math.max(10, Number(req.body?.maxLogSizeMb ?? 500))),
-            autoArchiveDays: Math.min(3650, Math.max(1, Number(req.body?.autoArchiveDays ?? 90))),
-            alertLowBatteryPercent: Math.min(50, Math.max(5, Number(req.body?.alertLowBatteryPercent ?? 20))),
-            allowRegistration: Boolean(req.body?.allowRegistration),
-        };
-
-        if (!SystemSetting) {
-            fallbackSettings = next;
-        } else {
-            await SystemSetting.findOneAndUpdate(
-                { key: "global" },
-                { key: "global", ...next },
-                { upsert: true, new: true, setDefaultsOnInsert: true },
-            );
-        }
-
+        const next = await settings.update(req.body);
         await recordAudit({
             actor: req.user,
             action: "settings.updated",
-            details: `Stale=${next.telemetryStaleSeconds}s, MaxLog=${next.maxLogSizeMb}MB, LowBatt=${next.alertLowBatteryPercent}%`,
+            details: `Stale=${next.telemetryStaleSeconds}s, MaxLog=${next.maxLogSizeMb}MB, Archive=${next.autoArchiveDays}d, `
+                + `LowBatt=${next.alertLowBatteryPercent}%, Registration=${next.allowRegistration ? "on" : "off"}`,
         });
-
         return res.json({ settings: next });
     });
 

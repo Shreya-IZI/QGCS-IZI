@@ -20,7 +20,8 @@ function createAuthenticate(User, jwtSecret) {
         }
 
         const user = await User.findById(payload.sub);
-        if (!user) {
+        const passwordChangedAt = user?.passwordChangedAt ? Math.floor(user.passwordChangedAt.getTime() / 1000) : 0;
+        if (!user || payload.iat < passwordChangedAt) {
             return res.status(401).json({ message: "Your session is invalid or has expired. Sign in again." });
         }
         if (user.status === "suspended") {

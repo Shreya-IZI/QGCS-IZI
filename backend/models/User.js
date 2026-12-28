@@ -1,5 +1,14 @@
 const mongoose = require("mongoose");
 
+const emailCodeSchema = new mongoose.Schema({
+    codeHash: String,
+    expiresAt: Date,
+    attempts: Number,
+    sentAt: Date,
+    windowStartedAt: Date,
+    sendCount: Number,
+}, { _id: false });
+
 const userSchema = new mongoose.Schema({
     username: {
         type: String,
@@ -17,6 +26,21 @@ const userSchema = new mongoose.Schema({
         trim: true,
         maxlength: 254,
         unique: true,
+    },
+    emailVerified: {
+        type: Boolean,
+    },
+    emailVerification: {
+        type: emailCodeSchema,
+        select: false,
+    },
+    passwordReset: {
+        type: emailCodeSchema,
+        select: false,
+    },
+    // Sessions that started before this time are no longer valid
+    passwordChangedAt: {
+        type: Date,
     },
     passwordHash: {
         type: String,

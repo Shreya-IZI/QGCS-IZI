@@ -8,7 +8,9 @@ const { createAuthenticate } = require("./middleware/authenticate");
 const { createAdminRouter } = require("./routes/admin");
 const { createAuthRouter } = require("./routes/auth");
 const { createFleetRouter } = require("./routes/fleet");
+const { createEmailVerification } = require("./services/emailVerification");
 const { createLiveTelemetryStore } = require("./services/liveTelemetry");
+const { createSettingsStore } = require("./services/systemSettings");
 
 function createApp({
     User,
@@ -21,10 +23,16 @@ function createApp({
     SystemSetting = null,
     gridFsBucket,
     jwtSecret,
+    mailer = null,
 }) {
     const app = express();
     const authenticate = createAuthenticate(User, jwtSecret);
     const liveTelemetry = createLiveTelemetryStore();
+    const settings = createSettingsStore({
+        SystemSetting,
+        onChange: ({ telemetryStaleSeconds }) => liveTelemetry.setStaleSeconds(telemetryStaleSeconds),
+    });
+    app.locals.settings = settings;
     const authLimiter = rateLimit({
         windowMs: 15 * 60 * 1000,
         limit: 20,
@@ -80,7 +88,7 @@ function createApp({
         allowedHeaders: ["Content-Type", "Authorization"],
     }));
     app.use(express.json({ limit: "32kb" }));
-    app.use("/api/auth", authLimiter, createAuthRouter({ User, jwtSecret }));
+    app.use("/api/auth", authLimiter, createAuthRouter({ User, jwtSecret, mailer, settings }));
     app.use("/api/fleet", createFleetRouter({
         FlightLog,
         FlightPlan,
@@ -89,6 +97,7 @@ function createApp({
         Alert,
         authenticate,
         liveTelemetry,
+        settings,
         gridFsBucket,
     }));
     app.use("/api/admin", createAdminRouter({
@@ -99,7 +108,8 @@ function createApp({
         Feedback,
         Alert,
         AuditLog,
-        SystemSetting,
+        settings,
+        emailVerification: createEmailVerification({ User, mailer, secret: jwtSecret }),
         gridFsBucket,
         authenticate,
         liveTelemetry,

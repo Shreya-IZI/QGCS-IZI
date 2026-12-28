@@ -6,10 +6,30 @@ const { pipeline } = require("node:stream/promises");
 const express = require("express");
 const multer = require("multer");
 
+const { hashFile, readFlightLogTimes } = require("../services/flightLogMetadata");
 const { sanitizePlan } = require("../services/liveTelemetry");
 
-const MAX_LOG_SIZE_BYTES = 500 * 1024 * 1024;
-const ALLOWED_EXTENSIONS = new Set([".bin", ".tlog", ".ulg"]);
+// A battery alert becomes critical at this share of the warning level
+const CRITICAL_BATTERY_RATIO = 0.6;
+const MAX_DRONE_CLOCK_OFFSET_MS = 100 * 365 * 24 * 60 * 60 * 1000;
+const MISSION_ID_PATTERN = /^[\w-]{8,64}$/;
+const ALLOWED_EXTENSIONS = new Set([".bin", ".csv", ".tlog", ".ulg"]);
+
+function serializeUploadedLog(log) {
+    return {
+        id: log._id.toString(),
+        originalName: log.originalName,
+        contentType: log.contentType,
+        size: log.size,
+        logType: log.logType,
+        fileFormat: log.fileFormat,
+        recordedAt: log.recordedAt.toISOString(),
+        durationSeconds: log.durationSeconds,
+        storagePath: log.storagePath,
+        lifecycleStatus: log.lifecycleStatus,
+        uploadedAt: log.uploadedAt.toISOString(),
+    };
+}
 
 function createFleetRouter({
     FlightLog,
@@ -20,21 +40,32 @@ function createFleetRouter({
     gridFsBucket,
     authenticate,
     liveTelemetry,
+    settings,
 }) {
     const router = express.Router();
-    const upload = multer({
+    const uploadOptions = {
         dest: os.tmpdir(),
-        limits: { fileSize: MAX_LOG_SIZE_BYTES, files: 1 },
         fileFilter: (req, file, callback) => {
             const extension = path.extname(file.originalname).toLowerCase();
             if (!ALLOWED_EXTENSIONS.has(extension)) {
-                const error = new Error("Choose a .tlog, .ulg, or .bin flight log.");
+                const error = new Error("Choose a .tlog, .ulg, .bin, or .csv flight log.");
                 error.statusCode = 400;
                 return callback(error);
             }
             return callback(null, true);
         },
-    });
+    };
+
+    async function receiveLog(req, res, next) {
+        const { maxLogSizeMb } = await settings.get();
+        const upload = multer({ ...uploadOptions, limits: { fileSize: maxLogSizeMb * 1024 * 1024, files: 1 } });
+        upload.single("file")(req, res, (error) => {
+            if (error?.code === "LIMIT_FILE_SIZE") {
+                return res.status(413).json({ message: `Flight logs can be up to ${maxLogSizeMb} MB.` });
+            }
+            return next(error);
+        });
+    }
 
     router.use(authenticate);
 
@@ -51,14 +82,23 @@ function createFleetRouter({
         });
     });
 
-    router.post("/logs", upload.single("file"), async (req, res) => {
+    router.post("/logs", receiveLog, async (req, res) => {
         if (!req.file) {
             return res.status(400).json({ message: "Choose a flight log to upload." });
         }
 
         let gridFsId;
+        let sha256;
         try {
             const originalName = path.basename(req.file.originalname.replaceAll("\\", "/")).slice(0, 255);
+            const fileFormat = path.extname(originalName).toLowerCase();
+            const times = await readFlightLogTimes(req.file.path, fileFormat);
+            sha256 = await hashFile(req.file.path);
+            const existing = await FlightLog.findOne({ owner: req.user._id, sha256 });
+            if (existing) {
+                return res.json({ log: serializeUploadedLog(existing), duplicate: true });
+            }
+
             const uploadStream = gridFsBucket.openUploadStream(originalName, {
                 contentType: req.file.mimetype || "application/octet-stream",
                 metadata: { owner: req.user._id.toString() },
@@ -66,54 +106,13 @@ function createFleetRouter({
             gridFsId = uploadStream.id;
             await pipeline(fs.createReadStream(req.file.path), uploadStream);
 
-            const extension = path.extname(originalName).toLowerCase();
-            const fileFormat = ALLOWED_EXTENSIONS.has(extension) ? extension : ".tlog";
-            const logType = fileFormat === ".tlog" ? "telemetry" : "autopilot";
-            const parsedDuration = Number(req.body?.durationSeconds);
-            let durationSeconds = Number.isFinite(parsedDuration) && parsedDuration >= 0 ? parsedDuration : null;
-            if (durationSeconds === null && fileFormat === ".tlog" && req.file.size >= 18) {
-                try {
-                    const fd = await fs.promises.open(req.file.path, "r");
-                    try {
-                        const headBuf = Buffer.alloc(Math.min(4096, req.file.size));
-                        await fd.read(headBuf, 0, headBuf.length, 0);
-                        let firstTs = 0n;
-                        for (let i = 0; i + 9 <= headBuf.length; i++) {
-                            const m = headBuf[i + 8];
-                            if (m === 0xfd || m === 0xfe) {
-                                const ts = headBuf.readBigUInt64BE(i);
-                                if (ts > 1500000000000000n && ts < 2200000000000000n) {
-                                    firstTs = ts;
-                                    break;
-                                }
-                            }
-                        }
-                        if (firstTs > 0n) {
-                            const tailLen = Math.min(65536, req.file.size);
-                            const tailBuf = Buffer.alloc(tailLen);
-                            await fd.read(tailBuf, 0, tailLen, req.file.size - tailLen);
-                            let lastTs = firstTs;
-                            for (let i = tailBuf.length - 9; i >= 0; i--) {
-                                const m = tailBuf[i + 8];
-                                if (m === 0xfd || m === 0xfe) {
-                                    const ts = tailBuf.readBigUInt64BE(i);
-                                    if (ts >= firstTs && ts - firstTs <= 43200000000n) {
-                                        lastTs = ts;
-                                        break;
-                                    }
-                                }
-                            }
-                            durationSeconds = Number(lastTs - firstTs) / 1e6;
-                        }
-                    } finally {
-                        await fd.close();
-                    }
-                } catch (_) {
-                    // Leave durationSeconds null if unreadable
-                }
-            }
-            const parsedRecorded = req.body?.recordedAt ? new Date(req.body.recordedAt) : null;
-            const recordedAt = parsedRecorded && !Number.isNaN(parsedRecorded.getTime()) ? parsedRecorded : new Date();
+            // Times inside the log are preferred over the ones the uploading client reports
+            const reportedTime = req.body?.recordedAt ? new Date(req.body.recordedAt) : null;
+            const recordedAt = times.recordedAt
+                || (reportedTime && !Number.isNaN(reportedTime.getTime()) ? reportedTime : new Date());
+            const reportedDuration = req.body?.durationSeconds ? Number(req.body.durationSeconds) : NaN;
+            const durationSeconds = times.durationSeconds
+                ?? (Number.isFinite(reportedDuration) && reportedDuration >= 0 ? reportedDuration : null);
 
             const log = await FlightLog.create({
                 owner: req.user._id,
@@ -121,35 +120,30 @@ function createFleetRouter({
                 originalName,
                 contentType: req.file.mimetype || "application/octet-stream",
                 size: req.file.size,
-                logType,
+                sha256,
+                logType: fileFormat === ".tlog" || fileFormat === ".csv" ? "telemetry" : "autopilot",
                 fileFormat,
                 recordedAt,
                 durationSeconds,
+                endedAt: times.endedAt,
                 storagePath: `gridfs://flightLogs/${gridFsId.toString()}`,
                 lifecycleStatus: "saved",
             });
 
-            return res.status(201).json({
-                log: {
-                    id: log._id.toString(),
-                    originalName: log.originalName,
-                    contentType: log.contentType,
-                    size: log.size,
-                    logType: log.logType,
-                    fileFormat: log.fileFormat,
-                    recordedAt: log.recordedAt.toISOString(),
-                    durationSeconds: log.durationSeconds,
-                    storagePath: log.storagePath,
-                    lifecycleStatus: log.lifecycleStatus,
-                    uploadedAt: log.uploadedAt.toISOString(),
-                },
-            });
+            return res.status(201).json({ log: serializeUploadedLog(log) });
         } catch (error) {
             if (gridFsId) {
                 try {
                     await gridFsBucket.delete(gridFsId);
                 } catch (cleanupError) {
                     console.error(`Unable to remove incomplete GridFS upload: ${cleanupError.message}`);
+                }
+            }
+            if (error?.code === 11000 && sha256) {
+                // Another request stored the same file first
+                const existing = await FlightLog.findOne({ owner: req.user._id, sha256 });
+                if (existing) {
+                    return res.json({ log: serializeUploadedLog(existing), duplicate: true });
                 }
             }
             throw error;
@@ -183,18 +177,66 @@ function createFleetRouter({
         return downloadStream.pipe(res);
     });
 
+    function plansMatchWaypoints(a, b) {
+        if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length || a.length === 0) {
+            return false;
+        }
+        const eps = 1e-5;
+        return a.every((point, i) => Math.abs(point.lat - b[i].lat) < eps && Math.abs(point.lng - b[i].lng) < eps);
+    }
+
+    function serializePlan(doc) {
+        const toIso = (date) => (date instanceof Date ? date.toISOString() : null);
+        return {
+            id: doc._id.toString(),
+            name: doc.name,
+            status: doc.status || "planned",
+            waypoints: doc.waypoints || [],
+            updatedAt: toIso(doc.updatedAt),
+            startedAt: toIso(doc.startedAt),
+            completedAt: toIso(doc.completedAt),
+        };
+    }
+
+    // Each flown mission is one record, even when the same plan is flown again. Reports can arrive
+    // late or more than once because the app keeps them until the server confirms.
+    async function recordFlownMission(owner, report, name, waypoints) {
+        const reportedTime = (value) => {
+            const time = value ? new Date(value) : null;
+            return time && !Number.isNaN(time.getTime()) ? time : null;
+        };
+        const completed = report.status === "completed";
+        const fields = {
+            missionId: report.missionId,
+            name,
+            waypoints,
+            startedAt: reportedTime(report.startedAt) || new Date(),
+            ...(Number.isFinite(report.droneClockOffsetMs) && Math.abs(report.droneClockOffsetMs) < MAX_DRONE_CLOCK_OFFSET_MS
+                ? { droneClockOffsetMs: report.droneClockOffsetMs }
+                : {}),
+            ...(completed ? { status: "completed", completedAt: reportedTime(report.completedAt) || new Date() } : {}),
+        };
+
+        const existing = await FlightPlan.findOne({ owner, missionId: report.missionId });
+        if (existing) {
+            Object.assign(existing, fields);
+            return existing.save();
+        }
+        // The first flight of an uploaded plan turns that plan into the flown mission
+        const latest = await FlightPlan.findOne({ owner }).sort({ updatedAt: -1 });
+        if (latest && latest.status === "planned" && !latest.missionId && latest.name === name) {
+            Object.assign(latest, { status: "in_progress" }, fields);
+            return latest.save();
+        }
+        return FlightPlan.create({ owner, status: "in_progress", ...fields });
+    }
+
     router.get("/plan", async (req, res) => {
         if (!FlightPlan) {
             return res.json({ plan: null });
         }
-        const doc = await FlightPlan.findOne({ owner: req.user._id }).lean();
-        return res.json({
-            plan: doc ? {
-                name: doc.name,
-                waypoints: doc.waypoints || [],
-                updatedAt: doc.updatedAt instanceof Date ? doc.updatedAt.toISOString() : null,
-            } : null,
-        });
+        const doc = await FlightPlan.findOne({ owner: req.user._id }).sort({ updatedAt: -1 }).lean();
+        return res.json({ plan: doc ? serializePlan(doc) : null });
     });
 
     router.post("/plan", async (req, res) => {
@@ -208,33 +250,53 @@ function createFleetRouter({
         const name = typeof req.body?.name === "string" && req.body.name.trim()
             ? req.body.name.trim().slice(0, 100)
             : "Saved Mission Plan";
+        if (req.body?.missionId !== undefined) {
+            if (typeof req.body.missionId !== "string" || !MISSION_ID_PATTERN.test(req.body.missionId)) {
+                return res.status(400).json({ message: "Invalid mission ID." });
+            }
+            const mission = await recordFlownMission(req.user._id, req.body, name, waypoints);
+            return res.json({ plan: serializePlan(mission) });
+        }
+        const requestedStatus = req.body?.status === "completed" ? "completed" : "planned";
 
-        const doc = await FlightPlan.findOneAndUpdate(
-            { owner: req.user._id },
-            { owner: req.user._id, name, waypoints },
-            { upsert: true, new: true, setDefaultsOnInsert: true },
-        );
-        return res.json({
-            plan: {
-                name: doc.name,
-                waypoints: doc.waypoints,
-                updatedAt: doc.updatedAt instanceof Date ? doc.updatedAt.toISOString() : null,
-            },
-        });
+        const latest = await FlightPlan.findOne({ owner: req.user._id }).sort({ updatedAt: -1 });
+        let doc;
+        if (latest && latest.status === "planned" && latest.name === name && plansMatchWaypoints(latest.waypoints, waypoints)) {
+            latest.waypoints = waypoints;
+            if (requestedStatus === "completed") {
+                latest.status = "completed";
+                latest.completedAt = new Date();
+            }
+            doc = await latest.save();
+        } else {
+            doc = await FlightPlan.create({
+                owner: req.user._id,
+                name,
+                status: requestedStatus,
+                completedAt: requestedStatus === "completed" ? new Date() : null,
+                waypoints,
+            });
+        }
+        return res.json({ plan: serializePlan(doc) });
     });
 
     router.post("/telemetry", async (req, res) => {
         if (!liveTelemetry) {
             return res.status(503).json({ message: "Live telemetry tracking is unavailable." });
         }
-        const session = liveTelemetry.updateTelemetry(req.user, req.body);
-        if (session && FlightPlan && Array.isArray(req.body?.plan) && session.plan.length > 0) {
-            await FlightPlan.findOneAndUpdate(
-                { owner: req.user._id },
-                { owner: req.user._id, name: session.vehicleName || "Saved Mission Plan", waypoints: session.plan },
-                { upsert: true, new: true, setDefaultsOnInsert: true },
-            );
+        if (FlightPlan && req.body?.missionCompleted === true) {
+            const activePlan = await FlightPlan.findOne({ owner: req.user._id }).sort({ updatedAt: -1 });
+            if (activePlan && activePlan.status !== "completed") {
+                activePlan.status = "completed";
+                activePlan.completedAt = new Date();
+                await activePlan.save();
+            }
+            // Older app versions report completion on its own, without a position
+            if (req.body.lat === undefined) {
+                return res.json({ active: true, flight: null });
+            }
         }
+        const session = liveTelemetry.updateTelemetry(req.user, req.body);
         if (session && Drone) {
             await Drone.findOneAndUpdate(
                 { owner: req.user._id, name: session.vehicleName },
@@ -248,7 +310,8 @@ function createFleetRouter({
                 { upsert: true, new: true, setDefaultsOnInsert: true },
             );
         }
-        if (session && Alert && session.position.battery !== null && session.position.battery <= 20) {
+        const { alertLowBatteryPercent } = await settings.get();
+        if (session && Alert && session.position.battery !== null && session.position.battery <= alertLowBatteryPercent) {
             const existingOpen = await Alert.findOne({
                 owner: req.user._id,
                 droneName: session.vehicleName,
@@ -259,10 +322,61 @@ function createFleetRouter({
                 await Alert.create({
                     owner: req.user._id,
                     droneName: session.vehicleName,
-                    severity: session.position.battery <= 12 ? "critical" : "warning",
+                    severity: session.position.battery <= alertLowBatteryPercent * CRITICAL_BATTERY_RATIO ? "critical" : "warning",
                     category: "battery",
                     title: `Low battery (${Math.round(session.position.battery)}%)`,
                     message: `${session.vehicleName} reported ${Math.round(session.position.battery)}% battery during flight.`,
+                    status: "open",
+                });
+            }
+        }
+        if (session && Alert && session.geofence?.breached === true) {
+            const existingFenceAlert = await Alert.findOne({
+                owner: req.user._id,
+                droneName: session.vehicleName,
+                category: "geofence",
+                status: "open",
+            });
+            if (!existingFenceAlert) {
+                const distM = Math.round(session.geofence.distanceM || 0);
+                const limitM = Math.round(session.geofence.limitM || 0);
+                await Alert.create({
+                    owner: req.user._id,
+                    droneName: session.vehicleName,
+                    severity: "critical",
+                    category: "geofence",
+                    title: `GeoFence Breached (${distM} m / ${limitM} m)`,
+                    message: `${session.vehicleName} breached the GeoFence boundary at ${distM} m (limit ${limitM} m) near (${session.position.lat.toFixed(5)}, ${session.position.lng.toFixed(5)}).`,
+                    status: "open",
+                });
+            }
+        }
+        if (session && Alert && session.airspace?.breached === true) {
+            const existingAirspaceAlert = await Alert.findOne({
+                owner: req.user._id,
+                droneName: session.vehicleName,
+                category: "airspace",
+                status: "open",
+            });
+            if (!existingAirspaceAlert) {
+                const zt = session.airspace.zoneType || "restricted";
+                const zoneLabels = {
+                    red: "RED ZONE",
+                    innerYellow: "INNER YELLOW ZONE",
+                    outerYellow: "OUTER YELLOW ZONE",
+                    approach: "APPROACH ZONE",
+                    boundary: "BOUNDARY ZONE",
+                    others: "RESTRICTED ZONE",
+                };
+                const label = zoneLabels[zt] || zt.toUpperCase();
+                const facility = session.airspace.facilityName ? ` — ${session.airspace.facilityName}` : "";
+                await Alert.create({
+                    owner: req.user._id,
+                    droneName: session.vehicleName,
+                    severity: zt === "red" ? "critical" : "warning",
+                    category: "airspace",
+                    title: `Airspace Zone Alert (${label})`,
+                    message: `${session.vehicleName} entered restricted airspace (${label}${facility}) near (${session.position.lat.toFixed(5)}, ${session.position.lng.toFixed(5)}).`,
                     status: "open",
                 });
             }
@@ -451,16 +565,19 @@ function createFleetRouter({
         return res.json({ ok: true });
     });
 
+    // A .csv covers the same flight as its .tlog, so it does not add flight time
     async function getUserFlightSeconds(ownerId) {
         if (typeof FlightLog.aggregate === "function") {
             const [row] = await FlightLog.aggregate([
-                { $match: { owner: ownerId } },
+                { $match: { owner: ownerId, fileFormat: { $ne: ".csv" } } },
                 { $group: { _id: null, totalSeconds: { $sum: { $ifNull: ["$durationSeconds", 0] } } } },
             ]);
             return Number(row?.totalSeconds || 0);
         }
         const logs = await FlightLog.find({ owner: ownerId }).lean();
-        return logs.reduce((sum, item) => sum + Number(item.durationSeconds || 0), 0);
+        return logs
+            .filter((item) => item.fileFormat !== ".csv")
+            .reduce((sum, item) => sum + Number(item.durationSeconds || 0), 0);
     }
 
     function serializeProfileUser(u, totalFlightSeconds = 0) {

@@ -34,7 +34,6 @@ const flightPlanSchema = new mongoose.Schema({
         type: mongoose.Schema.Types.ObjectId,
         ref: "User",
         required: true,
-        unique: true,
         index: true,
     },
     name: {
@@ -42,12 +41,40 @@ const flightPlanSchema = new mongoose.Schema({
         default: "Saved Mission Plan",
         maxlength: 100,
     },
+    status: {
+        type: String,
+        enum: ["planned", "in_progress", "completed"],
+        default: "planned",
+    },
+    // Set by the app for each flown mission, so that repeated reports update the same record
+    missionId: {
+        type: String,
+        maxlength: 64,
+    },
+    startedAt: {
+        type: Date,
+        default: null,
+    },
+    // Drone GPS time minus the ground station's clock when the mission started
+    droneClockOffsetMs: {
+        type: Number,
+    },
+    completedAt: {
+        type: Date,
+        default: null,
+    },
     waypoints: {
         type: [waypointSchema],
         default: [],
     },
 }, {
     timestamps: true,
+});
+
+flightPlanSchema.index({ owner: 1, updatedAt: -1 });
+flightPlanSchema.index({ owner: 1, missionId: 1 }, {
+    unique: true,
+    partialFilterExpression: { missionId: { $type: "string" } },
 });
 
 module.exports = mongoose.model("FlightPlan", flightPlanSchema);
