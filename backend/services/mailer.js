@@ -50,6 +50,16 @@ function createMailer(env = process.env, createTransport = nodemailer.createTran
             `Enter it in IZI GCS within ${expiresInMinutes} minutes to finish creating your account.`,
             "If you did not request this, you can ignore this email.",
         ]),
+        sendCriticalAlert: ({ to, title, message, pilot, droneName, position, time }) => send(to, `Critical alert: ${title}`, [
+            message,
+            "",
+            `Pilot: ${pilot}`,
+            `Drone: ${droneName}`,
+            `Time: ${time.toISOString().slice(0, 19).replace("T", " ")} UTC`,
+            `Location: https://www.google.com/maps?q=${position.lat.toFixed(6)},${position.lng.toFixed(6)}`,
+            "",
+            "You receive this as an IZI GCS administrator. Alert emails can be turned off in the admin Settings page.",
+        ]),
         sendPasswordResetCode: ({ to, username, code, expiresInMinutes }) => send(to, "Reset your IZI GCS password", [
             `Hello ${username},`,
             "",

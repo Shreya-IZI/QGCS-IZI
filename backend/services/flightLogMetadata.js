@@ -63,20 +63,32 @@ function isBinRecord(buffer, index, type) {
     return buffer[index] === BIN_SYNC[0] && buffer[index + 1] === BIN_SYNC[1] && buffer[index + 2] === type;
 }
 
+// Reads a record that describes the layout of another record type.
+function binFormatAt(buffer, index) {
+    const text = (start, length) => buffer.toString("latin1", start, start + length).replace(/\0.*$/s, "");
+    const labels = text(index + 25, 64).split(",");
+    const fields = {};
+    let offset = 3;
+    [...text(index + 9, 16)].forEach((format, field) => {
+        fields[labels[field]] = { offset, format };
+        offset += BIN_FIELD_SIZES[format];
+    });
+    // An unknown field type would shift every later field, so such a record is only skipped over
+    return {
+        type: buffer[index + 3],
+        length: buffer[index + 4],
+        name: text(index + 5, 4),
+        fields: offset === buffer[index + 4] ? fields : {},
+    };
+}
+
 function findGpsFormat(head) {
-    const text = (start, length) => head.toString("latin1", start, start + length).replace(/\0.*$/s, "");
     for (let i = 0; i + BIN_FMT_LENGTH <= head.length; i += 1) {
-        if (isBinRecord(head, i, BIN_FMT_TYPE) && text(i + 5, 4) === "GPS") {
-            const labels = text(i + 25, 64).split(",");
-            const offsets = {};
-            let offset = 3;
-            [...text(i + 9, 16)].forEach((format, field) => {
-                offsets[labels[field]] = offset;
-                offset += BIN_FIELD_SIZES[format];
-            });
-            const length = head[i + 4];
-            const isUsable = offset === length && ["Status", "GMS", "GWk"].every((label) => label in offsets);
-            return isUsable ? { type: head[i + 3], length, offsets } : null;
+        if (isBinRecord(head, i, BIN_FMT_TYPE)) {
+            const format = binFormatAt(head, i);
+            if (format.name === "GPS") {
+                return ["Status", "GMS", "GWk"].every((label) => format.fields[label]) ? format : null;
+            }
         }
     }
     return null;
@@ -89,11 +101,11 @@ function binGpsTimeAt(buffer, index, gps) {
         || buffer[next] !== BIN_SYNC[0] || buffer[next + 1] !== BIN_SYNC[1]) {
         return null;
     }
-    const week = buffer.readUInt16LE(index + gps.offsets.GWk);
-    if (buffer[index + gps.offsets.Status] < 3 || week === 0) {
+    const week = buffer.readUInt16LE(index + gps.fields.GWk.offset);
+    if (buffer[index + gps.fields.Status.offset] < 3 || week === 0) {
         return null;
     }
-    return GPS_EPOCH_MS + week * WEEK_MS + buffer.readUInt32LE(index + gps.offsets.GMS) - GPS_LEAP_SECONDS * 1000;
+    return GPS_EPOCH_MS + week * WEEK_MS + buffer.readUInt32LE(index + gps.fields.GMS.offset) - GPS_LEAP_SECONDS * 1000;
 }
 
 // ArduPilot logs have no clock of their own, so the flight time comes from the GPS records.
@@ -161,4 +173,4 @@ async function hashFile(filePath) {
     return hash.digest("hex");
 }
 
-module.exports = { hashFile, readFlightLogTimes };
+module.exports = { BIN_FMT_LENGTH, BIN_FMT_TYPE, BIN_SYNC, binFormatAt, hashFile, isBinRecord, readFlightLogTimes };

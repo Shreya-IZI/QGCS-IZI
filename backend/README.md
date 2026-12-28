@@ -70,11 +70,16 @@ Keep the backend credentials private and run the command only on a trusted machi
 - `POST /api/admin/users/:id/resend-code` — administrator-only; emails an unverified account a new code.
 - `GET /api/admin/users/:id/logs/:logId/missions` — administrator-only; the missions flown while a log was
   recording. A mission's `droneClockOffsetMs` corrects for a ground station clock that differs from GPS time.
+- `GET /api/admin/users/:id/logs/:logId/flights` — administrator-only; path, height, speed and battery of each
+  flight in a `.tlog`, `.csv` or `.bin` log. The result is stored with the log after the first request.
 - `GET` / `PATCH /api/admin/settings` — administrator-only server settings. Old logs are relabelled as
   archived every 6 hours; their files are kept.
 - `PATCH /api/admin/users/:id/role` — administrator-only role change (`admin` or `user`).
 - `PATCH /api/admin/users/:id/status` — administrator-only account status (`active` or `suspended`).
 - `DELETE /api/admin/users/:id` — administrator-only account and flight-log deletion.
+
+Critical alerts (geofence, red zone, and battery at 60% of the alert threshold or lower) are emailed to active
+administrators once per incident, unless this is turned off in the admin Settings page.
 
 A new account cannot sign in until its email is verified. Codes last 10 minutes and allow 5 attempts; a new
 one can be requested after 60 seconds, up to 5 per hour. Accounts created before verification was added stay

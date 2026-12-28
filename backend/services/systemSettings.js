@@ -6,6 +6,7 @@ const DEFAULT_SETTINGS = Object.freeze({
     autoArchiveDays: 90,
     alertLowBatteryPercent: 20,
     allowRegistration: true,
+    emailCriticalAlerts: true,
 });
 
 const NUMBER_LIMITS = {
@@ -52,8 +53,10 @@ function createSettingsStore({ SystemSetting = null, onChange = () => {} }) {
                 next[key] = Math.min(max, Math.max(min, value));
             }
         }
-        if (typeof changes?.allowRegistration === "boolean") {
-            next.allowRegistration = changes.allowRegistration;
+        for (const key of ["allowRegistration", "emailCriticalAlerts"]) {
+            if (typeof changes?.[key] === "boolean") {
+                next[key] = changes[key];
+            }
         }
         if (SystemSetting) {
             await SystemSetting.findOneAndUpdate({ key: "global" }, { $set: next }, { upsert: true });

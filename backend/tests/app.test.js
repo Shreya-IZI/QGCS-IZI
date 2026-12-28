@@ -4,6 +4,7 @@ const test = require("node:test");
 const request = require("supertest");
 
 const { createApp } = require("../app");
+const { readFlights } = require("../services/flightTrack");
 const { archiveOldLogs } = require("../services/systemSettings");
 
 const JWT_SECRET = "test-secret-that-is-long-enough-for-auth-tests";
@@ -21,7 +22,7 @@ async function registerVerified(app, credentials) {
     });
 }
 
-function createTestApp({ mailer, FlightPlan, SystemSetting } = {}) {
+function createTestApp({ mailer, FlightPlan, SystemSetting, openDownloadStream } = {}) {
     const users = [];
     const logs = [];
     const deletedGridFsIds = [];
@@ -179,7 +180,16 @@ function createTestApp({ mailer, FlightPlan, SystemSetting } = {}) {
             return query;
         },
         countDocuments: async (filter = {}) => logs.filter((log) => matchesLogFilter(log, filter)).length,
-        findOne: async (filter) => logs.find((log) => matchesLogFilter(log, filter)) || null,
+        findOne: (filter) => {
+            const log = logs.find((candidate) => matchesLogFilter(candidate, filter)) || null;
+            return {
+                select: async () => log,
+                then: (resolve, reject) => Promise.resolve(log).then(resolve, reject),
+            };
+        },
+        updateOne: async (filter, update) => {
+            Object.assign(logs.find((log) => matchesLogFilter(log, filter)), update.$set);
+        },
         create: async (fields) => {
             const log = { _id: (logs.length + 1).toString(16).padStart(24, "f"), uploadedAt: new Date(), ...fields };
             logs.push(log);
@@ -239,13 +249,14 @@ function createTestApp({ mailer, FlightPlan, SystemSetting } = {}) {
                 stream.id = `grid-fs-${logs.length + 1}`;
                 return stream;
             },
-            openDownloadStream: (id) => Readable.from([Buffer.from(`mock-log-content:${id}`)]),
+            openDownloadStream: openDownloadStream || ((id) => Readable.from([Buffer.from(`mock-log-content:${id}`)])),
         },
         jwtSecret: JWT_SECRET,
         mailer: mailer === undefined
             ? {
                 sendVerificationCode: async ({ to, code }) => { sentCodes.set(to, code); },
                 sendPasswordResetCode: async ({ to, code }) => { resetCodes.set(to, code); },
+                sendCriticalAlert: async () => {},
             }
             : mailer,
     });
@@ -1158,4 +1169,129 @@ test("a log shows the missions flown while it was recording", async () => {
     const between = await missionsIn("b.bin", binLog("2026-12-10T09:08:00Z", "2026-12-10T09:09:00Z"));
     assert.deepEqual([between.names, between.timeKnown], [[], true]);
     assert.equal((await missionsIn("c.bin", Buffer.from("no gps"))).timeKnown, false);
+});
+
+test("administrators can replay the flights in a log", async () => {
+    const row = (second, armed, lat, height, battery) =>
+        `2026-12-10T08:00:0${second}.000Z,TELEMETRY,${armed},${lat},86.95,${height},4.5,${battery}`;
+    const csv = [
+        "Timestamp,Event,Armed,Latitude_deg,Longitude_deg,AltRel_m,GroundSpeed_mps,BatteryPercent",
+        row(0, 0, 20.78, 0, 90), row(1, 1, 20.78, 0, 90), row(2, 1, 20.7801, 12, 88), row(3, 1, 20.7802, 8, 86), row(4, 0, 20.7802, 0, 86),
+    ].join("\n");
+    let reads = 0;
+    let failure = null;
+    const { app, users } = createTestApp({
+        openDownloadStream: () => {
+            reads += 1;
+            // Small chunks split lines and numbers
+            return failure
+                ? new Readable({ read() { this.destroy(failure); } })
+                : Readable.from(csv.match(/[^]{1,37}/g).map((part) => Buffer.from(part)));
+        },
+    });
+    const pilot = (await registerVerified(app, PILOT)).body;
+    const asAdmin = await registerAdmin(app, users);
+    const upload = async (name, content) => (await request(app).post("/api/fleet/logs")
+        .set("Authorization", `Bearer ${pilot.token}`).attach("file", Buffer.from(content), name)).body.log.id;
+    const flightsOf = (id) => asAdmin("get", `/api/admin/users/${pilot.user.id}/logs/${id}/flights`);
+
+    const id = await upload("a.csv", csv);
+    failure = new Error("FileNotFound: file was not found");
+    assert.equal((await flightsOf(id)).status, 404);
+    failure = null;
+    const { flights } = (await flightsOf(id)).body;
+    assert.equal(flights.length, 1);
+    const { points, ...summary } = flights[0];
+    assert.deepEqual(summary, {
+        startedAt: "2026-12-10T08:00:01.000Z", durationSeconds: 3, distanceM: 22, maxAltitudeM: 12, maxSpeedMps: 4.5, batteryStart: 90, batteryEnd: 86,
+    });
+    assert.deepEqual(points[1], [1, 20.7801, 86.95, 12, 4.5, 88]);
+    assert.deepEqual((await flightsOf(id)).body.flights, flights);
+    assert.equal(reads, 2);
+
+    assert.equal((await flightsOf(await upload("a.ulg", "ulog"))).status, 422);
+    const own = await request(app).get(`/api/admin/users/${pilot.user.id}/logs/${id}/flights`).set("Authorization", `Bearer ${pilot.token}`);
+    assert.equal(own.status, 403);
+});
+
+test("administrators are emailed once for each critical incident", async () => {
+    const mails = [];
+    let failing = false;
+    let settings = {};
+    const { app, users } = createTestApp({
+        SystemSetting: {
+            findOne: () => ({ lean: async () => settings }),
+            findOneAndUpdate: async (filter, update) => { settings = { ...settings, ...update.$set }; },
+        },
+        mailer: {
+            sendVerificationCode: async ({ to, code }) => { sentCodes.set(to, code); },
+            sendCriticalAlert: async (mail) => {
+                mails.push(mail);
+                if (failing) throw new Error("offline");
+            },
+        },
+    });
+    const pilot = (await registerVerified(app, PILOT)).body;
+    const asAdmin = await registerAdmin(app, users);
+    const send = async (fields) => {
+        await request(app).post("/api/fleet/telemetry").set("Authorization", `Bearer ${pilot.token}`)
+            .send({ lat: 20.78, lng: 86.95, battery: 80, ...fields });
+        await new Promise((resolve) => { setImmediate(resolve); });
+        return mails.length;
+    };
+    const start = Date.now();
+    const atMinute = (minute) => {
+        test.mock.restoreAll();
+        test.mock.method(Date, "now", () => start + minute * 60000);
+    };
+    try {
+        assert.equal(await send({ battery: 18 }), 0);
+        assert.equal(await send({ battery: 10 }), 1);
+        assert.deepEqual([mails[0].to, mails[0].pilot, mails[0].position.lat], [users[1].email, "pilot", 20.78]);
+        assert.match(mails[0].title, /Low battery \(10%\)/);
+        atMinute(9);
+        assert.equal(await send({ battery: 9 }), 1);
+        atMinute(18);
+        assert.equal(await send({ battery: 9 }), 1);
+        atMinute(29);
+        failing = true;
+        assert.equal(await send({ battery: 9 }), 2);
+        assert.equal(await send({ battery: 9 }), 2);
+        atMinute(31);
+        failing = false;
+        assert.equal(await send({ battery: 9 }), 3);
+
+        assert.equal((await asAdmin("patch", "/api/admin/settings").send({ emailCriticalAlerts: false })).body.settings.emailCriticalAlerts, false);
+        atMinute(50);
+        assert.equal(await send({ battery: 9 }), 3);
+    } finally {
+        test.mock.restoreAll();
+    }
+});
+
+test("a second disarmed flight controller with the same ID does not end a flight", async () => {
+    const start = Date.parse("2026-12-10T08:00:00Z");
+    const message = (second, id, payload) => {
+        const record = Buffer.alloc(20 + payload.length);
+        record.writeBigUInt64BE(BigInt(start + second * 1000) * 1000n);
+        record.set([0xfd, payload.length, 0, 0, 0, 1, 1, id], 8);
+        payload.copy(record, 18);
+        return record;
+    };
+    const heartbeat = (second, armed) => message(second, 0, Buffer.from([0, 0, 0, 0, 2, 3, armed ? 0x81 : 0x01, 4, 3]));
+    const position = (second, lat, lng, height) => {
+        const payload = Buffer.alloc(28);
+        [0, lat * 1e7, lng * 1e7, 0, height * 1000].forEach((value, index) => payload.writeInt32LE(Math.round(value), index * 4));
+        return message(second, 33, payload);
+    };
+    const records = [];
+    for (let second = 0; second < 20; second += 1) {
+        const isFlying = second >= 5 && second < 12;
+        records.push(heartbeat(second, isFlying), position(second + 0.2, 20.78, 86.95, isFlying ? 10 : 0));
+        records.push(heartbeat(second + 0.5, false), position(second + 0.6, 0, 0, -1));
+    }
+    const flights = await readFlights({ stream: Readable.from([Buffer.concat(records)]), fileFormat: ".tlog" });
+    assert.equal(flights.length, 1);
+    assert.deepEqual([flights[0].startedAt, flights[0].durationSeconds, flights[0].maxAltitudeM], ["2026-12-10T08:00:05.000Z", 6.5, 10]);
+    assert.ok(flights[0].points.every((point) => point[1] === 20.78 && point[3] === 10));
 });

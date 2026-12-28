@@ -54,6 +54,12 @@ const flightLogSchema = new mongoose.Schema({
     endedAt: {
         type: Date,
     },
+    // Flight paths read from the file the first time an administrator opens them
+    flights: {
+        type: [mongoose.Schema.Types.Mixed],
+        default: undefined,
+        select: false,
+    },
     storagePath: {
         type: String,
         default: "",

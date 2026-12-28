@@ -35,6 +35,10 @@ const systemSettingSchema = new mongoose.Schema({
         type: Boolean,
         default: true,
     },
+    emailCriticalAlerts: {
+        type: Boolean,
+        default: true,
+    },
 }, {
     timestamps: true,
 });

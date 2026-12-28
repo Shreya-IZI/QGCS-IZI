@@ -8,6 +8,7 @@ const { createAuthenticate } = require("./middleware/authenticate");
 const { createAdminRouter } = require("./routes/admin");
 const { createAuthRouter } = require("./routes/auth");
 const { createFleetRouter } = require("./routes/fleet");
+const { createAlertNotifier } = require("./services/alertNotifier");
 const { createEmailVerification } = require("./services/emailVerification");
 const { createLiveTelemetryStore } = require("./services/liveTelemetry");
 const { createSettingsStore } = require("./services/systemSettings");
@@ -98,6 +99,7 @@ function createApp({
         authenticate,
         liveTelemetry,
         settings,
+        alertNotifier: createAlertNotifier({ User, mailer, settings }),
         gridFsBucket,
     }));
     app.use("/api/admin", createAdminRouter({

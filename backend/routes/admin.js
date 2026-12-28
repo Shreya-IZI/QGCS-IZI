@@ -4,6 +4,7 @@ const os = require("node:os");
 const path = require("node:path");
 
 const { needsVerification } = require("../services/emailVerification");
+const { readFlights } = require("../services/flightTrack");
 
 const OBJECT_ID_PATTERN = /^[a-f\d]{24}$/i;
 const ROLES = new Set(["admin", "user"]);
@@ -804,6 +805,44 @@ function createAdminRouter({
             missions: flown.filter((mission) => missionOverlapsLog(mission, recording)).map((doc) => safeMission(doc)),
             timeKnown: true,
         });
+    });
+
+    // The path, height, speed and battery of every flight in the log
+    router.get("/users/:id/logs/:logId/flights", async (req, res) => {
+        if (!OBJECT_ID_PATTERN.test(req.params.id) || !OBJECT_ID_PATTERN.test(req.params.logId)) {
+            return res.status(400).json({ message: "The selected user or flight log ID is invalid." });
+        }
+        const owned = { _id: req.params.logId, owner: req.params.id };
+        const log = await FlightLog.findOne(owned).select("+flights");
+        if (!log) {
+            return res.status(404).json({ message: "Flight log not found." });
+        }
+        // Mongoose reports a missing list as undefined because the field has no default
+        if (log.flights) {
+            return res.json({ flights: log.flights });
+        }
+        if (!gridFsBucket) {
+            return res.status(503).json({ message: "Flight-log storage is unavailable." });
+        }
+        let flights;
+        try {
+            flights = await readFlights({
+                stream: gridFsBucket.openDownloadStream(log.gridFsId),
+                fileFormat: inferLogFormat(log),
+                recordedAt: log.recordedAt,
+                endedAt: log.endedAt,
+            });
+        } catch (error) {
+            if (/FileNotFound/i.test(error?.message || "")) {
+                return res.status(404).json({ message: "The stored flight log file is missing from storage." });
+            }
+            throw error;
+        }
+        if (!flights) {
+            return res.status(422).json({ message: "This log cannot be replayed because its flight path could not be read." });
+        }
+        await FlightLog.updateOne(owned, { $set: { flights } });
+        return res.json({ flights });
     });
 
     router.get("/users/:id/logs/:logId/download", async (req, res, next) => {
@@ -1607,7 +1646,8 @@ function createAdminRouter({
             actor: req.user,
             action: "settings.updated",
             details: `Stale=${next.telemetryStaleSeconds}s, MaxLog=${next.maxLogSizeMb}MB, Archive=${next.autoArchiveDays}d, `
-                + `LowBatt=${next.alertLowBatteryPercent}%, Registration=${next.allowRegistration ? "on" : "off"}`,
+                + `LowBatt=${next.alertLowBatteryPercent}%, Registration=${next.allowRegistration ? "on" : "off"}, `
+                + `AlertEmails=${next.emailCriticalAlerts ? "on" : "off"}`,
         });
         return res.json({ settings: next });
     });

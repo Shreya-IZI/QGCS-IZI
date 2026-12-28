@@ -31,6 +31,51 @@ function serializeUploadedLog(log) {
     };
 }
 
+const ZONE_LABELS = {
+    red: "RED ZONE",
+    innerYellow: "INNER YELLOW ZONE",
+    outerYellow: "OUTER YELLOW ZONE",
+    approach: "APPROACH ZONE",
+    boundary: "BOUNDARY ZONE",
+    others: "RESTRICTED ZONE",
+};
+
+function findFlightAlerts({ vehicleName, position, geofence, airspace }, { alertLowBatteryPercent }) {
+    const alerts = [];
+    const place = `(${position.lat.toFixed(5)}, ${position.lng.toFixed(5)})`;
+    if (position.battery !== null && position.battery <= alertLowBatteryPercent) {
+        const percent = Math.round(position.battery);
+        alerts.push({
+            severity: position.battery <= alertLowBatteryPercent * CRITICAL_BATTERY_RATIO ? "critical" : "warning",
+            category: "battery",
+            title: `Low battery (${percent}%)`,
+            message: `${vehicleName} reported ${percent}% battery during flight.`,
+        });
+    }
+    if (geofence?.breached === true) {
+        const distM = Math.round(geofence.distanceM || 0);
+        const limitM = Math.round(geofence.limitM || 0);
+        alerts.push({
+            severity: "critical",
+            category: "geofence",
+            title: `GeoFence Breached (${distM} m / ${limitM} m)`,
+            message: `${vehicleName} breached the GeoFence boundary at ${distM} m (limit ${limitM} m) near ${place}.`,
+        });
+    }
+    if (airspace?.breached === true) {
+        const zone = airspace.zoneType || "restricted";
+        const label = ZONE_LABELS[zone] || zone.toUpperCase();
+        const facility = airspace.facilityName ? ` — ${airspace.facilityName}` : "";
+        alerts.push({
+            severity: zone === "red" ? "critical" : "warning",
+            category: "airspace",
+            title: `Airspace Zone Alert (${label})`,
+            message: `${vehicleName} entered restricted airspace (${label}${facility}) near ${place}.`,
+        });
+    }
+    return alerts;
+}
+
 function createFleetRouter({
     FlightLog,
     FlightPlan = null,
@@ -41,6 +86,7 @@ function createFleetRouter({
     authenticate,
     liveTelemetry,
     settings,
+    alertNotifier,
 }) {
     const router = express.Router();
     const uploadOptions = {
@@ -65,6 +111,28 @@ function createFleetRouter({
             }
             return next(error);
         });
+    }
+
+    async function raiseAlert(user, session, details) {
+        const alert = { droneName: session.vehicleName, ...details };
+        if (alert.severity === "critical") {
+            alertNotifier.notifyCritical(alert, user, session.position);
+        }
+        if (!Alert) {
+            return;
+        }
+        const open = await Alert.findOne({
+            owner: user._id,
+            droneName: alert.droneName,
+            category: alert.category,
+            status: "open",
+        });
+        if (!open) {
+            await Alert.create({ owner: user._id, ...alert, status: "open" });
+        } else if (alert.severity === "critical" && open.severity !== "critical") {
+            Object.assign(open, alert);
+            await open.save();
+        }
     }
 
     router.use(authenticate);
@@ -310,75 +378,9 @@ function createFleetRouter({
                 { upsert: true, new: true, setDefaultsOnInsert: true },
             );
         }
-        const { alertLowBatteryPercent } = await settings.get();
-        if (session && Alert && session.position.battery !== null && session.position.battery <= alertLowBatteryPercent) {
-            const existingOpen = await Alert.findOne({
-                owner: req.user._id,
-                droneName: session.vehicleName,
-                category: "battery",
-                status: "open",
-            });
-            if (!existingOpen) {
-                await Alert.create({
-                    owner: req.user._id,
-                    droneName: session.vehicleName,
-                    severity: session.position.battery <= alertLowBatteryPercent * CRITICAL_BATTERY_RATIO ? "critical" : "warning",
-                    category: "battery",
-                    title: `Low battery (${Math.round(session.position.battery)}%)`,
-                    message: `${session.vehicleName} reported ${Math.round(session.position.battery)}% battery during flight.`,
-                    status: "open",
-                });
-            }
-        }
-        if (session && Alert && session.geofence?.breached === true) {
-            const existingFenceAlert = await Alert.findOne({
-                owner: req.user._id,
-                droneName: session.vehicleName,
-                category: "geofence",
-                status: "open",
-            });
-            if (!existingFenceAlert) {
-                const distM = Math.round(session.geofence.distanceM || 0);
-                const limitM = Math.round(session.geofence.limitM || 0);
-                await Alert.create({
-                    owner: req.user._id,
-                    droneName: session.vehicleName,
-                    severity: "critical",
-                    category: "geofence",
-                    title: `GeoFence Breached (${distM} m / ${limitM} m)`,
-                    message: `${session.vehicleName} breached the GeoFence boundary at ${distM} m (limit ${limitM} m) near (${session.position.lat.toFixed(5)}, ${session.position.lng.toFixed(5)}).`,
-                    status: "open",
-                });
-            }
-        }
-        if (session && Alert && session.airspace?.breached === true) {
-            const existingAirspaceAlert = await Alert.findOne({
-                owner: req.user._id,
-                droneName: session.vehicleName,
-                category: "airspace",
-                status: "open",
-            });
-            if (!existingAirspaceAlert) {
-                const zt = session.airspace.zoneType || "restricted";
-                const zoneLabels = {
-                    red: "RED ZONE",
-                    innerYellow: "INNER YELLOW ZONE",
-                    outerYellow: "OUTER YELLOW ZONE",
-                    approach: "APPROACH ZONE",
-                    boundary: "BOUNDARY ZONE",
-                    others: "RESTRICTED ZONE",
-                };
-                const label = zoneLabels[zt] || zt.toUpperCase();
-                const facility = session.airspace.facilityName ? ` — ${session.airspace.facilityName}` : "";
-                await Alert.create({
-                    owner: req.user._id,
-                    droneName: session.vehicleName,
-                    severity: zt === "red" ? "critical" : "warning",
-                    category: "airspace",
-                    title: `Airspace Zone Alert (${label})`,
-                    message: `${session.vehicleName} entered restricted airspace (${label}${facility}) near (${session.position.lat.toFixed(5)}, ${session.position.lng.toFixed(5)}).`,
-                    status: "open",
-                });
+        if (session) {
+            for (const alert of findFlightAlerts(session, await settings.get())) {
+                await raiseAlert(req.user, session, alert);
             }
         }
         return res.json({
