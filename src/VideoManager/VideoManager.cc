@@ -456,7 +456,7 @@ double VideoManager::thermalHfov() const
         }
     }
 
-    return _videoSettings->aspectRatio()->rawValue().toDouble();
+    return 1.0;
 }
 
 bool VideoManager::hasThermal() const
