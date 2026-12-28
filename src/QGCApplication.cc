@@ -807,6 +807,7 @@ void QGCApplication::shutdown()
     if (_qmlAppEngine) {
         QGCCorePlugin::instance()->destroyQmlApplicationEngine(_qmlAppEngine);
         _qmlAppEngine = nullptr;
+        _mainRootWindow = nullptr;  // destroyed with the engine; a late Quit event must not use it
     }
 
     QGCCorePlugin::instance()->cleanup();
