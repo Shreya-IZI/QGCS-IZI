@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { apiRequest, missionStatusLabel } from "../api";
+import { TILE_SIZE, latLngToWorld, worldToLatLng } from "../mapMath";
 
-const TILE_SIZE = 256;
 const MAPPLS_API_KEY = import.meta.env.VITE_MAPPLS_API_KEY || "";
 let mapplsLoadPromise = null;
 
@@ -41,24 +41,6 @@ function loadMapplsAirspaceSdk(apiKey) {
         document.head.appendChild(script);
     });
     return mapplsLoadPromise;
-}
-
-function latLngToWorld(lat, lng, zoom) {
-    const scale = TILE_SIZE * Math.pow(2, zoom);
-    const clampedLat = Math.max(-85.0511, Math.min(85.0511, lat));
-    const sinLat = Math.sin((clampedLat * Math.PI) / 180);
-    return {
-        x: ((lng + 180) / 360) * scale,
-        y: (0.5 - Math.log((1 + sinLat) / (1 - sinLat)) / (4 * Math.PI)) * scale,
-    };
-}
-
-function worldToLatLng(x, y, zoom) {
-    const scale = TILE_SIZE * Math.pow(2, zoom);
-    const lng = (x / scale) * 360 - 180;
-    const n = Math.PI - (2 * Math.PI * y) / scale;
-    const lat = (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
-    return { lat, lng };
 }
 
 export default function LiveFleetMapView({

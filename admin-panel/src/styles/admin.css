@@ -2166,3 +2166,57 @@ td:last-child {
 .pill-badge.is-green { border-color: rgb(34 197 94 / 45%); color: #22c55e; }
 .pill-badge.is-amber { border-color: rgb(217 119 6 / 55%); color: #f59e0b; }
 .pill-badge.is-red { border-color: rgb(239 68 68 / 50%); color: #ef4444; }
+
+.replay-summary {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 12px;
+    margin-bottom: 16px;
+}
+
+.replay-summary .card { padding: 14px 16px; }
+.replay-summary span { display: block; color: var(--muted); font-size: 12px; }
+.replay-summary strong { display: block; margin-top: 4px; font-size: 20px; }
+
+.replay-player { overflow: hidden; margin-bottom: 16px; }
+.replay-map { position: relative; height: 420px; }
+.replay-map canvas { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+.replay-map canvas:active { cursor: grabbing; }
+.replay-map .button { position: absolute; top: 12px; right: 12px; }
+
+.replay-controls { display: flex; align-items: center; gap: 14px; padding: 14px 16px 6px; }
+.replay-controls input { flex: 1; min-width: 0; padding: 0; accent-color: var(--blue); }
+
+.replay-readout {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 22px;
+    margin: 0;
+    padding: 4px 16px 14px;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+}
+
+.replay-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; }
+.replay-chart { padding: 14px 16px; }
+.replay-chart h2 { margin: 0 0 8px; font-size: 14px; }
+.replay-plot { position: relative; }
+.replay-plot svg { display: block; width: 100%; cursor: pointer; }
+.replay-plot text { fill: var(--muted); font-size: 11px; }
+.replay-grid { stroke: var(--border); }
+.replay-line { fill: none; stroke: var(--blue-hover); stroke-width: 2; stroke-linejoin: round; }
+.replay-playhead { stroke: var(--text); stroke-width: 1; opacity: 0.7; }
+.replay-dot { fill: var(--blue-hover); stroke: var(--surface); stroke-width: 2; }
+
+.replay-tooltip {
+    position: absolute;
+    top: 0;
+    transform: translateX(-50%);
+    padding: 3px 8px;
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    background: var(--surface-elevated);
+    font-size: 12px;
+    white-space: nowrap;
+    pointer-events: none;
+}

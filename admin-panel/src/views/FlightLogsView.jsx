@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { apiRequest, capitalize, downloadFlightLog, formatBytes, formatDateOnly, formatDateTime } from "../api";
+import FlightReplay from "../components/FlightReplay";
 import LogDetailsModal from "../components/LogDetailsModal";
+
+const REPLAY_FORMATS = [".tlog", ".csv", ".bin"];
 
 export default function FlightLogsView({ token, user, tabs = null, backLabel, onBack, onConfirm, onLogsChanged, onViewMissionOnMap }) {
     const [logs, setLogs] = useState([]);
@@ -20,6 +23,8 @@ export default function FlightLogsView({ token, user, tabs = null, backLabel, on
     const [selectedIds, setSelectedIds] = useState(new Set());
     const [detailLog, setDetailLog] = useState(null);
     const [banner, setBanner] = useState(null);
+    const [replay, setReplay] = useState(null);
+    const [loadingReplayId, setLoadingReplayId] = useState("");
     const [missionChoices, setMissionChoices] = useState(null);
 
     const pageCount = Math.ceil(total / pageSize);
@@ -56,6 +61,7 @@ export default function FlightLogsView({ token, user, tabs = null, backLabel, on
     useEffect(() => {
         setPage(1);
         setSelectedIds(new Set());
+        setReplay(null);
     }, [user?.id]);
 
     useEffect(() => {
@@ -84,6 +90,26 @@ export default function FlightLogsView({ token, user, tabs = null, backLabel, on
             }
         } catch (err) {
             setBanner({ tone: "error", text: err.message });
+        }
+    }
+
+    async function handleReplay(log) {
+        setLoadingReplayId(log.id);
+        setBanner(null);
+        try {
+            const { flights } = await apiRequest(
+                `/api/admin/users/${encodeURIComponent(user.id)}/logs/${encodeURIComponent(log.id)}/flights`,
+                token,
+            );
+            if (flights.length > 0) {
+                setReplay({ log, flights });
+            } else {
+                setBanner({ tone: "error", text: `The drone did not fly while ${log.originalName} was recording.` });
+            }
+        } catch (err) {
+            setBanner({ tone: "error", text: err.message });
+        } finally {
+            setLoadingReplayId("");
         }
     }
 
@@ -163,6 +189,10 @@ export default function FlightLogsView({ token, user, tabs = null, backLabel, on
     }
 
     const allSelected = logs.length > 0 && logs.every((l) => selectedIds.has(l.id));
+
+    if (replay) {
+        return <FlightReplay log={replay.log} flights={replay.flights} onClose={() => setReplay(null)} />;
+    }
 
     return (
         <div>
@@ -388,7 +418,12 @@ export default function FlightLogsView({ token, user, tabs = null, backLabel, on
                                     <td><span className={`status-badge is-${log.lifecycleStatus || "saved"}`}>{capitalize(log.lifecycleStatus || "saved")}</span></td>
                                     <td>
                                         <div className="row-actions">
-                                            <button className="button button-primary button-sm" type="button" onClick={() => handleViewMission(log)}>View Mission</button>
+                                            {REPLAY_FORMATS.includes(log.fileFormat) && (
+                                                <button className="button button-primary button-sm" type="button" disabled={loadingReplayId !== ""} onClick={() => handleReplay(log)}>
+                                                    {loadingReplayId === log.id ? "Opening…" : "Replay"}
+                                                </button>
+                                            )}
+                                            <button className="button button-secondary button-sm" type="button" onClick={() => handleViewMission(log)}>View Mission</button>
                                             <button className="button button-ghost button-sm" type="button" onClick={() => setDetailLog(log)}>Details</button>
                                             <button className="button button-secondary button-sm" type="button" onClick={() => handleDownload(log)}>Download</button>
                                             <button className="button button-danger button-sm" type="button" onClick={() => handleDeleteSingle(log)}>Delete</button>

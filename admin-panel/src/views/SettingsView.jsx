@@ -7,6 +7,7 @@ export default function SettingsView({ token }) {
     const [archiveDays, setArchiveDays] = useState(90);
     const [lowBattery, setLowBattery] = useState(20);
     const [allowReg, setAllowReg] = useState(true);
+    const [emailAlerts, setEmailAlerts] = useState(true);
     const [loaded, setLoaded] = useState(false);
     const [msg, setMsg] = useState(null);
 
@@ -18,6 +19,7 @@ export default function SettingsView({ token }) {
             setArchiveDays(s.autoArchiveDays);
             setLowBattery(s.alertLowBatteryPercent);
             setAllowReg(Boolean(s.allowRegistration));
+            setEmailAlerts(Boolean(s.emailCriticalAlerts));
             setLoaded(true);
         }).catch((err) => setMsg({ error: true, text: err.message }));
     }, [token]);
@@ -33,6 +35,7 @@ export default function SettingsView({ token }) {
                     autoArchiveDays: Number(archiveDays),
                     alertLowBatteryPercent: Number(lowBattery),
                     allowRegistration: allowReg,
+                    emailCriticalAlerts: emailAlerts,
                 }),
             });
             setMsg({ error: false, text: "Settings saved." });
@@ -70,6 +73,10 @@ export default function SettingsView({ token }) {
                     <label className="checkbox-row">
                         <input type="checkbox" checked={allowReg} onChange={(e) => setAllowReg(e.target.checked)} />
                         <span>Allow new operator registrations</span>
+                    </label>
+                    <label className="checkbox-row">
+                        <input type="checkbox" checked={emailAlerts} onChange={(e) => setEmailAlerts(e.target.checked)} />
+                        <span>Email administrators about critical alerts (geofence, red zone, very low battery)</span>
                     </label>
                     <div className="modal-actions">
                         <button className="button button-primary" type="submit" disabled={!loaded}>Save Settings</button>
