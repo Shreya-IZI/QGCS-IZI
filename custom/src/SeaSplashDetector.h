@@ -5,19 +5,21 @@
 #include <QtCore/QPointer>
 #include <QtCore/QRectF>
 #include <QtCore/QString>
+#include <QtCore/QTimer>
 #include <QtCore/QVariantList>
 #include <QtCore/QVariantMap>
 #include <QtMultimedia/QVideoFrame>
 #include <QtMultimedia/QVideoSink>
 #include <QtPositioning/QGeoCoordinate>
 
+#include <deque>
 #include <vector>
 
 class Vehicle;
 
 /// Real-time sea-surface splash detector & off-center pixel geolocator.
 /// Analyzes live QVideoSink frames (~10 Hz) for sudden localized white-foam plumes
-/// lasting 2-3 seconds, intersects the pixel ray with the sea plane (0 m MSL) using
+/// lasting 2-3 seconds, pausing while the camera or drone moves. Intersects the pixel ray with the sea plane (0 m MSL) using
 /// drone GPS + altitude + VIO gimbal attitude + FOV, saves an annotated evidence photo,
 /// logs to CompanyCsvLogger, and publishes map pins & HUD alerts.
 class SeaSplashDetector : public QObject
@@ -54,6 +56,7 @@ public:
 
     Q_INVOKABLE void clearSplashEvents();
     Q_INVOKABLE void dismissActiveAlert();
+    /// Shows a test event on screen without logging it or sending anything to the drone
     Q_INVOKABLE void simulateSplashEvent(double normX = 0.58, double normY = 0.62);
 
 signals:
@@ -68,10 +71,12 @@ signals:
 private slots:
     void _onVideoFrameChanged(const QVideoFrame &frame);
     void _onActiveVehicleChanged(Vehicle *vehicle);
+    void _checkVideoAlive();
 
 private:
     struct GeoResult {
         bool valid = false;
+        bool approximate = false; ///< Camera field of view was not reported, so a nominal one was used
         QGeoCoordinate coord;
         double groundDistM = 0.0;
         double rayAzimuthDeg = 0.0;
@@ -80,10 +85,29 @@ private:
 
     void _resetBackground();
     void _setStatus(const QString &text);
+    struct CameraFov {
+        double hfovDeg = 0.0;
+        bool reported = false;
+    };
+    struct CameraPose {
+        qint64 ms = 0;
+        double pitchDeg = 0.0;
+        double azimuthDeg = 0.0;
+        double hfovDeg = 0.0;
+    };
+
+    /// Forgets the current candidate patch
+    void _resetCandidate();
+    CameraFov _cameraFov() const;
+    double _heightAboveSeaM() const;
+    /// True while the picture shifts because of the camera, zoom or drone rather than the sea
+    bool _cameraMoving(qint64 nowMs);
     GeoResult _geolocateNormalizedPixel(double normX, double normY, int frameW, int frameH) const;
-    QString _saveAnnotatedEvidence(const QImage &frameImg, const QRectF &boxNorm, const GeoResult &geo, const QString &utcStr) const;
+    QString _saveAnnotatedEvidence(const QImage &frameImg, const QRectF &boxNorm, const GeoResult &geo, qint64 utcMs, const QString &utcStr) const;
     void _forwardSplashToVehicle(const GeoResult &geo, const QString &utcStr) const;
-    void _recordSplashEvent(const QImage &frameImg, const QRectF &boxNorm, double confidence, bool simulated);
+    void _logSplashEvent(const GeoResult &geo, const QString &evidencePath, double confidence, const QString &size,
+                         qint64 utcMs, const QString &utcStr) const;
+    void _recordSplashEvent(const QImage &frameImg, const QRectF &boxNorm, double confidence, const QString &size, bool simulated);
 
     QPointer<QVideoSink> _videoSink;
     QPointer<Vehicle>    _vehicle;
@@ -108,10 +132,12 @@ private:
     qint64 _lastProcessedMs = -1000;
     qint64 _lastConfirmedMs = -10000;
     qint64 _activeBoxExpireMs = 0;
-    int    _consecutiveHits = 0;
+    qint64 _candidateStartMs = 0;
+    qint64 _candidateLastSeenMs = 0;
+    int    _candidateHits = 0;
+    bool   _candidateReported = false;
     double _candNormX = 0.5;
     double _candNormY = 0.5;
-    float  _lastGimbalPitch = 0.0f;
-    float  _lastGimbalYaw = 0.0f;
-    bool   _haveLastGimbal = false;
+    std::deque<CameraPose> _poseHistory;
+    QTimer _videoWatchdog;
 };

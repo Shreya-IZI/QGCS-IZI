@@ -17,8 +17,6 @@
 #include "AppSettings.h"
 #include "CompanyCsvLogger.h"
 #include "CompanyPayloadInterface.h"
-#include "Gimbal.h"
-#include "GimbalController.h"
 #include "MAVLinkLib.h"
 #include "MAVLinkProtocol.h"
 #include "MultiVehicleManager.h"
@@ -27,6 +25,7 @@
 #include "Vehicle.h"
 #include "VehicleLinkManager.h"
 #include "VideoManager.h"
+#include "VisionLinkLocalDb.h"
 
 QGC_LOGGING_CATEGORY(SeaSplashDetectorLog, "custom.seasplash")
 
@@ -35,6 +34,15 @@ Q_APPLICATION_STATIC(SeaSplashDetector, _seaSplashDetectorInstance);
 namespace {
 constexpr double kDegToRad = 3.14159265358979323846 / 180.0;
 constexpr double kRadToDeg = 180.0 / 3.14159265358979323846;
+
+// A splash lasts 2-3 s; sun glints and breaking wavelets are usually gone sooner than this
+constexpr qint64 kConfirmMs = 800;
+constexpr int kConfirmHits = 5;
+constexpr qint64 kMaxCandidateGapMs = 250;
+
+constexpr qint64 kPoseWindowMs = 500;
+constexpr double kMaxRangeM = 3000.0;
+constexpr double kNominalHfovDeg = 67.4;  ///< Same wide-angle default as the telemetry CSV
 } // namespace
 
 SeaSplashDetector *SeaSplashDetector::instance()
@@ -47,6 +55,8 @@ SeaSplashDetector::SeaSplashDetector(QObject *parent)
     , _bgLuma(kGridW * kGridH, 0.0f)
 {
     _sampleClock.start();
+    _videoWatchdog.setInterval(1000);
+    (void) connect(&_videoWatchdog, &QTimer::timeout, this, &SeaSplashDetector::_checkVideoAlive);
 
     if (MultiVehicleManager *mvm = MultiVehicleManager::instance()) {
         connect(mvm, &MultiVehicleManager::activeVehicleChanged,
@@ -88,9 +98,11 @@ void SeaSplashDetector::setEnabled(bool enabled)
         _splashActive = false;
         _activeBoxNorm = QRectF();
         emit detectionChanged();
+        _videoWatchdog.stop();
         _setStatus(tr("Sea Splash Watch: OFF"));
     } else {
-        _setStatus(tr("Sea Splash Watch: ARMED (Calibrating sea background...)"));
+        _videoWatchdog.start();
+        _checkVideoAlive();
     }
     emit enabledChanged();
 }
@@ -129,7 +141,7 @@ void SeaSplashDetector::simulateSplashEvent(double normX, double normY)
     const double cx = std::clamp(normX, 0.1, 0.9);
     const double cy = std::clamp(normY, 0.1, 0.9);
     const QRectF box(std::max(0.0, cx - 0.055), std::max(0.0, cy - 0.065), 0.11, 0.13);
-    _recordSplashEvent(QImage(), box, 0.94, true);
+    _recordSplashEvent(QImage(), box, 0.0, tr("test"), true);
 }
 
 void SeaSplashDetector::_onActiveVehicleChanged(Vehicle *vehicle)
@@ -137,13 +149,86 @@ void SeaSplashDetector::_onActiveVehicleChanged(Vehicle *vehicle)
     _vehicle = (vehicle && !vehicle->isOfflineEditingVehicle()) ? vehicle : nullptr;
 }
 
+void SeaSplashDetector::_checkVideoAlive()
+{
+    constexpr qint64 kVideoTimeoutMs = 2000;
+    if ((_sampleClock.elapsed() - _lastProcessedMs) > kVideoTimeoutMs) {
+        _resetBackground();
+        _setStatus(tr("Sea Splash Watch: NO VIDEO — not watching"));
+    }
+}
+
 void SeaSplashDetector::_resetBackground()
 {
     std::fill(_bgLuma.begin(), _bgLuma.end(), 0.0f);
     _bgInitialized = false;
     _warmupFrames = 0;
-    _consecutiveHits = 0;
-    _haveLastGimbal = false;
+    _resetCandidate();
+}
+
+void SeaSplashDetector::_resetCandidate()
+{
+    _candidateHits = 0;
+    _candidateReported = false;
+}
+
+SeaSplashDetector::CameraFov SeaSplashDetector::_cameraFov() const
+{
+    const CompanyPayloadInterface *const payload = CompanyPayloadInterface::instance();
+    if (payload && !payload->isSimulation() && payload->cameraConnected() && payload->fov() > 0.1f) {
+        return {static_cast<double>(payload->fov()), true};
+    }
+    if (const VideoManager *const vm = VideoManager::instance(); vm && vm->hfov() > 1.0) {
+        return {vm->hfov(), true};
+    }
+    return {kNominalHfovDeg, false};
+}
+
+double SeaSplashDetector::_heightAboveSeaM() const
+{
+    if (!_vehicle) {
+        return 0.0;
+    }
+    const double altAmsl = _vehicle->altitudeAMSL()->rawValue().toDouble();
+    return (altAmsl > 1.0) ? altAmsl : _vehicle->altitudeRelative()->rawValue().toDouble();
+}
+
+bool SeaSplashDetector::_cameraMoving(qint64 nowMs)
+{
+    if (!_vehicle) {
+        return false;
+    }
+    const double hfovDeg = _cameraFov().hfovDeg;
+    const CompanyCsvLogger *const csv = CompanyCsvLogger::instance();
+    const bool haveGimbal = csv && csv->hasLiveGimbalAttitude();
+    const CameraPose pose{
+        nowMs,
+        haveGimbal ? csv->lastGimbalPitch() : 0.0,
+        haveGimbal ? csv->lastGimbalYaw() : _vehicle->heading()->rawValue().toDouble(),
+        hfovDeg,
+    };
+    if (!std::isfinite(pose.pitchDeg) || !std::isfinite(pose.azimuthDeg)) {
+        return false;
+    }
+    _poseHistory.push_back(pose);
+    while (nowMs - _poseHistory.front().ms > kPoseWindowMs) {
+        _poseHistory.pop_front();
+    }
+
+    // Zoomed in, the same turn shifts the picture further
+    const double maxTurnDeg = std::clamp(hfovDeg * 0.035, 0.6, 1.5);
+    for (const CameraPose &earlier : _poseHistory) {
+        if (std::abs(pose.pitchDeg - earlier.pitchDeg) > maxTurnDeg
+            || std::abs(std::remainder(pose.azimuthDeg - earlier.azimuthDeg, 360.0)) > maxTurnDeg
+            || std::abs(pose.hfovDeg - earlier.hfovDeg) > 0.03 * earlier.hfovDeg) {
+            return true;
+        }
+    }
+
+    // Flying shifts the picture by speed / visible width; allow about 5% of the picture per second
+    const double speedMs = std::hypot(_vehicle->groundSpeed()->rawValue().toDouble(), _vehicle->climbRate()->rawValue().toDouble());
+    const double visibleWidthM = 2.0 * _heightAboveSeaM() * std::tan(0.5 * hfovDeg * kDegToRad);
+    return std::isfinite(speedMs) && speedMs > std::clamp(0.05 * visibleWidthM, 0.7, 5.0);
 }
 
 void SeaSplashDetector::_setStatus(const QString &text)
@@ -163,6 +248,7 @@ void SeaSplashDetector::_onVideoFrameChanged(const QVideoFrame &frame)
         _splashActive = false;
         _activeBoxNorm = QRectF();
         emit detectionChanged();
+        _setStatus(_enabled ? tr("Sea Splash Watch: ACTIVE — Scanning sea surface") : tr("Sea Splash Watch: OFF"));
     }
 
     if (!_enabled || !frame.isValid()) {
@@ -175,30 +261,11 @@ void SeaSplashDetector::_onVideoFrameChanged(const QVideoFrame &frame)
     }
     _lastProcessedMs = nowMs;
 
-    // Suppress false detections while gimbal is actively slewing/panning
-    float curPitch = -30.0f;
-    float curYaw = 0.0f;
-    if (CompanyPayloadInterface *payload = CompanyPayloadInterface::instance()) {
-        curPitch = payload->pitch();
-        curYaw = payload->yaw();
-    } else if (_vehicle && _vehicle->gimbalController() && _vehicle->gimbalController()->activeGimbal()) {
-        Gimbal *g = _vehicle->gimbalController()->activeGimbal();
-        if (g->absolutePitch()) curPitch = static_cast<float>(g->absolutePitch()->rawValue().toDouble());
-        if (g->yawLock() && g->absoluteYaw()) curYaw = static_cast<float>(g->absoluteYaw()->rawValue().toDouble());
-        else if (g->bodyYaw()) curYaw = static_cast<float>(g->bodyYaw()->rawValue().toDouble());
+    if (_cameraMoving(nowMs)) {
+        _resetBackground();
+        _setStatus(tr("Sea Splash Watch: PAUSED — camera or drone moving"));
+        return;
     }
-    if (_haveLastGimbal) {
-        if (std::abs(curPitch - _lastGimbalPitch) > 1.5f || std::abs(curYaw - _lastGimbalYaw) > 1.8f) {
-            _lastGimbalPitch = curPitch;
-            _lastGimbalYaw = curYaw;
-            _resetBackground();
-            _setStatus(tr("Sea Splash Watch: Gimbal moving — recalibrating..."));
-            return;
-        }
-    }
-    _lastGimbalPitch = curPitch;
-    _lastGimbalYaw = curYaw;
-    _haveLastGimbal = true;
 
     const QImage fullImg = frame.toImage();
     if (fullImg.isNull()) {
@@ -227,6 +294,7 @@ void SeaSplashDetector::_onVideoFrameChanged(const QVideoFrame &frame)
         }
         _bgInitialized = true;
         _warmupFrames = 1;
+        _setStatus(tr("Sea Splash Watch: Learning the sea background..."));
         return;
     }
 
@@ -263,8 +331,11 @@ void SeaSplashDetector::_onVideoFrameChanged(const QVideoFrame &frame)
         return;
     }
 
+    // Foam flickers, so a short gap does not end a candidate
+    if (_candidateHits > 0 && (nowMs - _candidateLastSeenMs) > kMaxCandidateGapMs) {
+        _resetCandidate();
+    }
     if (maskCount < minBlobPx || maskCount > maxBlobPx) {
-        _consecutiveHits = 0;
         return;
     }
 
@@ -322,32 +393,41 @@ void SeaSplashDetector::_onVideoFrameChanged(const QVideoFrame &frame)
     }
 
     if (bestCount < minBlobPx || bestCount > maxBlobPx) {
-        _consecutiveHits = 0;
         return;
     }
 
     const double normX = (0.5 * (bestMinX + bestMaxX)) / static_cast<double>(kGridW);
     const double normY = (0.5 * (bestMinY + bestMaxY)) / static_cast<double>(kGridH);
 
-    // Require 3 consecutive samples (~0.3s) in the same region to confirm a real 2-3s splash
-    if (_consecutiveHits > 0 && std::hypot(normX - _candNormX, normY - _candNormY) < 0.14) {
-        ++_consecutiveHits;
+    // The patch has to stay in the same region; a patch that stays on is reported only once
+    if (_candidateHits > 0 && std::hypot(normX - _candNormX, normY - _candNormY) < 0.14) {
+        ++_candidateHits;
     } else {
-        _consecutiveHits = 1;
+        _resetCandidate();
+        _candidateHits = 1;
+        _candidateStartMs = nowMs;
     }
+    _candidateLastSeenMs = nowMs;
     _candNormX = normX;
     _candNormY = normY;
 
-    if (_consecutiveHits >= 3 && (nowMs - _lastConfirmedMs) >= 2500) {
+    if (!_candidateReported && _candidateHits >= kConfirmHits && (nowMs - _candidateStartMs) >= kConfirmMs
+        && (nowMs - _lastConfirmedMs) >= 2500) {
         _lastConfirmedMs = nowMs;
-        _consecutiveHits = 0;
+        _candidateReported = true;
         const double pad = 0.02;
         const double bx = std::max(0.0, static_cast<double>(bestMinX) / kGridW - pad);
         const double by = std::max(0.0, static_cast<double>(bestMinY) / kGridH - pad);
         const double bw = std::min(1.0 - bx, static_cast<double>(bestMaxX - bestMinX + 1) / kGridW + 2.0 * pad);
         const double bh = std::min(1.0 - by, static_cast<double>(bestMaxY - bestMinY + 1) / kGridH + 2.0 * pad);
-        const double conf = std::clamp(0.65 + (static_cast<double>(bestCount) / 180.0) * 0.34, 0.65, 0.99);
-        _recordSplashEvent(fullImg, QRectF(bx, by, bw, bh), conf, false);
+
+        // Score: seen in every sample (steady) and one solid patch rather than scattered foam lines (compact)
+        const double steady = std::min(1.0, _candidateHits / (static_cast<double>(nowMs - _candidateStartMs) / 100.0));
+        const double compact = static_cast<double>(bestCount) / ((bestMaxX - bestMinX + 1) * (bestMaxY - bestMinY + 1));
+        const double confidence = 0.5 * steady + 0.5 * std::min(1.0, compact / 0.7);
+        const double pictureShare = static_cast<double>(bestCount) / (kGridW * kGridH);
+        const QString size = (pictureShare < 0.005) ? tr("small") : ((pictureShare < 0.02) ? tr("medium") : tr("large"));
+        _recordSplashEvent(fullImg, QRectF(bx, by, bw, bh), confidence, size, false);
     }
 }
 
@@ -362,71 +442,48 @@ SeaSplashDetector::GeoResult SeaSplashDetector::_geolocateNormalizedPixel(double
         return res;
     }
 
-    // Drone heading & altitude above sea
-    const double headingDeg = _vehicle->heading() ? _vehicle->heading()->rawValue().toDouble() : 0.0;
-    const double altAmsl = _vehicle->altitudeAMSL() ? _vehicle->altitudeAMSL()->rawValue().toDouble() : 0.0;
-    const double altRel  = _vehicle->altitudeRelative() ? _vehicle->altitudeRelative()->rawValue().toDouble() : 0.0;
-    const double heightAboveSeaM = (altAmsl > 1.0) ? altAmsl : std::max(2.0, altRel);
-
-    // Gimbal pitch & yaw
-    double gimbalPitchDeg = -30.0;
-    double gimbalYawOffsetDeg = 0.0;
-    bool yawIsWorld = false;
-
-    if (CompanyPayloadInterface *payload = CompanyPayloadInterface::instance()) {
-        if (std::isfinite(payload->pitch())) {
-            gimbalPitchDeg = payload->pitch();
-        }
-        if (std::isfinite(payload->yaw())) {
-            gimbalYawOffsetDeg = payload->yaw();
-        }
-    } else if (_vehicle->gimbalController() && _vehicle->gimbalController()->activeGimbal()) {
-        Gimbal *g = _vehicle->gimbalController()->activeGimbal();
-        if (g->absolutePitch() && !std::isnan(g->absolutePitch()->rawValue().toDouble())) {
-            gimbalPitchDeg = g->absolutePitch()->rawValue().toDouble();
-        }
-        if (g->yawLock() && g->absoluteYaw() && !std::isnan(g->absoluteYaw()->rawValue().toDouble())) {
-            gimbalYawOffsetDeg = g->absoluteYaw()->rawValue().toDouble();
-            yawIsWorld = true;
-        } else if (g->bodyYaw() && !std::isnan(g->bodyYaw()->rawValue().toDouble())) {
-            gimbalYawOffsetDeg = g->bodyYaw()->rawValue().toDouble();
-        }
+    // Without real camera angles any position would be a guess
+    const CompanyCsvLogger *const csv = CompanyCsvLogger::instance();
+    const double heightM = _heightAboveSeaM();
+    if (!csv || !csv->hasLiveGimbalAttitude() || !(heightM >= 2.0)) {
+        return res;
     }
+    const double cameraDownRad = -csv->lastGimbalPitch() * kDegToRad;
 
-    // Camera FOV
-    double hfovDeg = 45.0;
-    if (VideoManager *vm = VideoManager::instance(); vm && vm->hfov() > 1.0) {
-        hfovDeg = vm->hfov();
-    }
+    const CameraFov fov = _cameraFov();
     const double aspect = (frameW > 0 && frameH > 0) ? (static_cast<double>(frameH) / frameW) : (9.0 / 16.0);
-    const double tanHalfH = std::tan((hfovDeg * 0.5) * kDegToRad);
-    const double tanHalfV = tanHalfH * aspect;
+    const double tanHalfH = std::tan(fov.hfovDeg * 0.5 * kDegToRad);
 
-    // Off-center pixel ray offsets (u in [-0.5, +0.5], v in [-0.5, +0.5]; +v is downward)
-    const double u = std::clamp(normX, 0.0, 1.0) - 0.5;
-    const double v = std::clamp(normY, 0.0, 1.0) - 0.5;
-    const double dYawDeg   = std::atan(2.0 * u * tanHalfH) * kRadToDeg;
-    const double dPitchDeg = std::atan(2.0 * v * tanHalfV) * kRadToDeg;
+    // Ray through the pixel, tilted by the camera angle; stays correct when looking almost straight down
+    const double right = (2.0 * std::clamp(normX, 0.0, 1.0) - 1.0) * tanHalfH;
+    const double below = (2.0 * std::clamp(normY, 0.0, 1.0) - 1.0) * tanHalfH * aspect;
+    const double forward = std::cos(cameraDownRad) - below * std::sin(cameraDownRad);
+    const double down = std::sin(cameraDownRad) + below * std::cos(cameraDownRad);
+    const double rayDownRad = std::atan2(down, std::hypot(forward, right));
 
-    const double baseAzimuth = yawIsWorld ? gimbalYawOffsetDeg : (headingDeg + gimbalYawOffsetDeg);
-    const double rayAzimuthDeg = std::fmod(std::fmod(baseAzimuth + dYawDeg, 360.0) + 360.0, 360.0);
-
-    // Depression angle below horizon (positive = looking down at sea)
-    const double baseDownDeg = (gimbalPitchDeg < -1.0) ? std::abs(gimbalPitchDeg) : 25.0;
-    const double rayDownDeg = std::clamp(baseDownDeg + dPitchDeg, 3.0, 89.5);
-    const double groundDistM = std::min(3000.0, std::max(1.0, heightAboveSeaM / std::tan(rayDownDeg * kDegToRad)));
+    // Close to the horizon a tiny angle error moves the point by kilometres
+    constexpr double kMinRayDownDeg = 3.0;
+    if (!(rayDownRad * kRadToDeg >= kMinRayDownDeg)) {
+        return res;
+    }
+    const double groundDistM = heightM / std::tan(rayDownRad);
+    if (groundDistM > kMaxRangeM) {
+        return res;
+    }
+    const double rayAzimuthDeg = std::fmod(csv->lastGimbalYaw() + std::atan2(right, forward) * kRadToDeg + 720.0, 360.0);
 
     const QGeoCoordinate projected = droneCoord.atDistanceAndAzimuth(groundDistM, rayAzimuthDeg);
     res.valid = projected.isValid();
+    res.approximate = !fov.reported;
     res.coord = QGeoCoordinate(projected.latitude(), projected.longitude(), 0.0);
     res.groundDistM = groundDistM;
     res.rayAzimuthDeg = rayAzimuthDeg;
-    res.rayPitchDownDeg = rayDownDeg;
+    res.rayPitchDownDeg = rayDownRad * kRadToDeg;
     return res;
 }
 
 QString SeaSplashDetector::_saveAnnotatedEvidence(const QImage &frameImg, const QRectF &boxNorm,
-                                                  const GeoResult &geo, const QString &utcStr) const
+                                                  const GeoResult &geo, qint64 utcMs, const QString &utcStr) const
 {
     if (frameImg.isNull()) {
         return {};
@@ -455,19 +512,19 @@ QString SeaSplashDetector::_saveAnnotatedEvidence(const QImage &frameImg, const 
     painter.drawLine(QPointF(ctr.x(), ctr.y() - 12), QPointF(ctr.x(), ctr.y() + 12));
 
     const QString label = geo.valid
-        ? QStringLiteral("SPLASH  %1, %2  (%3 m)  %4")
+        ? QStringLiteral("SPLASH  %1, %2  (%3 m%5)  %4")
             .arg(geo.coord.latitude(), 0, 'f', 6)
             .arg(geo.coord.longitude(), 0, 'f', 6)
             .arg(geo.groundDistM, 0, 'f', 0)
-            .arg(utcStr)
-        : QStringLiteral("SPLASH DETECTED  %1").arg(utcStr);
+            .arg(utcStr, geo.approximate ? QStringLiteral(" approx.") : QString())
+        : QStringLiteral("SPLASH - LOCATION UNKNOWN  %1").arg(utcStr);
 
     painter.fillRect(QRectF(12, 12, std::min<double>(annotated.width() - 24, 520), 30), QColor(15, 23, 42, 210));
     painter.setPen(Qt::white);
     painter.drawText(QPointF(20, 32), label);
     painter.end();
 
-    const QString stamp = QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd_HHmmss_zzz"));
+    const QString stamp = QDateTime::fromMSecsSinceEpoch(utcMs, QTimeZone::UTC).toString(QStringLiteral("yyyyMMdd_HHmmss_zzz"));
     const QString filePath = QDir(splashDir).absoluteFilePath(QStringLiteral("SPLASH_%1.jpg").arg(stamp));
     if (annotated.save(filePath, "JPG", 92)) {
         return filePath;
@@ -475,7 +532,7 @@ QString SeaSplashDetector::_saveAnnotatedEvidence(const QImage &frameImg, const 
     return {};
 }
 
-void SeaSplashDetector::_recordSplashEvent(const QImage &frameImg, const QRectF &boxNorm, double confidence, bool simulated)
+void SeaSplashDetector::_recordSplashEvent(const QImage &frameImg, const QRectF &boxNorm, double confidence, const QString &size, bool simulated)
 {
     const qint64 utcMs = CompanyCsvLogger::instance()
         ? CompanyCsvLogger::instance()->currentDroneTimeMs()
@@ -488,7 +545,7 @@ void SeaSplashDetector::_recordSplashEvent(const QImage &frameImg, const QRectF 
     const int fh = frameImg.isNull() ? 1080 : frameImg.height();
     const GeoResult geo = _geolocateNormalizedPixel(center.x(), center.y(), fw, fh);
 
-    const QString evidencePath = _saveAnnotatedEvidence(frameImg, boxNorm, geo, utcStr);
+    const QString evidencePath = _saveAnnotatedEvidence(frameImg, boxNorm, geo, utcMs, utcStr);
 
     QVariantMap evt;
     evt[QStringLiteral("id")] = _splashEvents.size() + 1;
@@ -498,7 +555,8 @@ void SeaSplashDetector::_recordSplashEvent(const QImage &frameImg, const QRectF 
     evt[QStringLiteral("longitude")] = geo.valid ? geo.coord.longitude() : 0.0;
     evt[QStringLiteral("distanceM")] = geo.groundDistM;
     evt[QStringLiteral("azimuthDeg")] = geo.rayAzimuthDeg;
-    evt[QStringLiteral("confidencePct")] = static_cast<int>(std::round(confidence * 100.0));
+    evt[QStringLiteral("approximate")] = geo.approximate;
+    evt[QStringLiteral("size")] = size;
     evt[QStringLiteral("simulated")] = simulated;
     evt[QStringLiteral("evidencePath")] = evidencePath;
 
@@ -512,40 +570,81 @@ void SeaSplashDetector::_recordSplashEvent(const QImage &frameImg, const QRectF 
     _splashActive = true;
     _activeBoxExpireMs = _sampleClock.elapsed() + 5000;
 
+    const QString prefix = simulated ? tr("TEST SPLASH") : tr("SPLASH DETECTED");
     if (geo.valid) {
-        _setStatus(tr("SPLASH DETECTED: %1, %2 (%3 m)")
+        _setStatus(tr("%1: %2, %3 (%4 m)")
+            .arg(prefix)
             .arg(geo.coord.latitude(), 0, 'f', 6)
             .arg(geo.coord.longitude(), 0, 'f', 6)
             .arg(geo.groundDistM, 0, 'f', 0));
     } else {
-        _setStatus(tr("SPLASH DETECTED at %1 (Connect GPS vehicle for Lat/Lon)").arg(utcStr));
+        _setStatus(tr("%1 at %2 — location unknown").arg(prefix, utcStr));
     }
 
+    // A test stays on screen only: nothing goes to the drone, the logs or the cloud
+    if (!simulated) {
+        _logSplashEvent(geo, evidencePath, confidence, size, utcMs, utcStr);
+    }
+
+    emit splashEventsChanged();
+    emit detectionChanged();
+    if (geo.valid && !simulated) {
+        emit splashDetected(geo.coord.latitude(), geo.coord.longitude(), geo.groundDistM, utcStr);
+    }
+}
+
+void SeaSplashDetector::_logSplashEvent(const GeoResult &geo, const QString &evidencePath, double confidence,
+                                        const QString &size, qint64 utcMs, const QString &utcStr) const
+{
     // Forward splash coordinates & trigger event over MAVLink so it is recorded in .tlog and onboard .bin
     _forwardSplashToVehicle(geo, utcStr);
 
     // Log directly to GCS telemetry CSV & snapshots metadata
     if (CompanyCsvLogger *logger = CompanyCsvLogger::instance()) {
+        const double unavailable = std::nan("");
+        const bool haveGimbal = logger->hasLiveGimbalAttitude();
+        const CameraFov fov = _cameraFov();
         logger->logSnapshotEvent(
             evidencePath.isEmpty() ? QStringLiteral("SPLASH_EVENT") : QFileInfo(evidencePath).fileName(),
             geo.valid ? geo.coord.latitude() : 0.0,
             geo.valid ? geo.coord.longitude() : 0.0,
-            0.0,
-            0.0,
-            (_vehicle && _vehicle->pitch()) ? _vehicle->pitch()->rawValue().toDouble() : 0.0,
-            (_vehicle && _vehicle->roll()) ? _vehicle->roll()->rawValue().toDouble() : 0.0,
-            (_vehicle && _vehicle->heading()) ? _vehicle->heading()->rawValue().toDouble() : 0.0,
-            _lastGimbalPitch,
-            0.0,
-            _lastGimbalYaw,
-            (VideoManager::instance() && VideoManager::instance()->hfov() > 1.0) ? VideoManager::instance()->hfov() : 45.0
+            _vehicle ? _vehicle->altitudeAMSL()->rawValue().toDouble() : unavailable,
+            _vehicle ? _vehicle->altitudeRelative()->rawValue().toDouble() : unavailable,
+            _vehicle ? _vehicle->pitch()->rawValue().toDouble() : unavailable,
+            _vehicle ? _vehicle->roll()->rawValue().toDouble() : unavailable,
+            _vehicle ? _vehicle->heading()->rawValue().toDouble() : unavailable,
+            haveGimbal ? logger->lastGimbalPitch() : unavailable,
+            haveGimbal ? logger->lastGimbalRoll() : unavailable,
+            haveGimbal ? logger->lastGimbalYaw() : unavailable,
+            fov.reported ? fov.hfovDeg : 0.0,
+            utcMs
         );
     }
 
-    emit splashEventsChanged();
-    emit detectionChanged();
-    if (geo.valid) {
-        emit splashDetected(geo.coord.latitude(), geo.coord.longitude(), geo.groundDistM, utcStr);
+    // Persist AI detection event locally in SQLite and queue for VisionLink cloud sync
+    if (VisionLinkLocalDb *localDb = VisionLinkLocalDb::instance()) {
+        if (localDb->ready()) {
+            QVariantMap meta;
+            meta.insert(QStringLiteral("size"), size);
+            meta.insert(QStringLiteral("location_approximate"), geo.approximate);
+            meta.insert(QStringLiteral("utc"), utcStr);
+            meta.insert(QStringLiteral("ground_dist_m"), geo.groundDistM);
+            if (_vehicle) {
+                meta.insert(QStringLiteral("vehicle_label"), QStringLiteral("UAS #%1").arg(_vehicle->id()));
+            }
+            localDb->recordDetectionEvent(
+                QString(),
+                QString(),
+                QString(),
+                QStringLiteral("sea_splash"),
+                confidence,
+                geo.valid ? geo.coord.latitude() : 999.0,
+                geo.valid ? geo.coord.longitude() : 999.0,
+                (_vehicle && _vehicle->altitudeRelative()) ? _vehicle->altitudeRelative()->rawValue().toDouble() : 0.0,
+                evidencePath,
+                meta
+            );
+        }
     }
 }
 
