@@ -3721,6 +3721,65 @@ Item {
                 }
 
                 // ------------------------------------------------------------
+                // 3b. DAYLIGHT CAMERA LENS CALIBRATION
+                // ------------------------------------------------------------
+                SettingsSection {
+                    id: lensSection
+                    title: qsTr("CAMERA LENS CALIBRATION")
+                    iconName: "camera"
+                    statusText: LensCalibration.loaded ? qsTr("CALIBRATED") : qsTr("NOT CALIBRATED")
+                    statusKind: LensCalibration.loaded ? "ok" : "idle"
+                    onHeaderClicked: root._toggleSection(lensSection)
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 14
+
+                        Notice {
+                            text: qsTr("Corrects the bending of a wide-angle lens, so that double-click aiming and splash locations stay accurate near the edges of the daylight picture. Take at least 10 pictures of a printed checkerboard on the Image Acquisition page with the camera zoomed fully out, then run tools/calibrate_lens.py on them and import the result here.")
+                        }
+
+                        Notice {
+                            visible: LensCalibration.loaded
+                            text: LensCalibration.summary + qsTr(". Used only while the camera is zoomed fully out.")
+                        }
+
+                        Notice {
+                            visible: LensCalibration.loaded && CompanyTelemetry.hasRgbHfov
+                                     && !LensCalibration.fits(CompanyTelemetry.rgbHfov, true)
+                            text: qsTr("Not in use now: the camera reports a view %1° wide, or shows the thermal or dual picture.").arg(CompanyTelemetry.rgbHfov.toFixed(1))
+                            kind: "warn"
+                        }
+
+                        Notice {
+                            id: lensErrorNotice
+                            visible: text !== ""
+                            kind: "error"
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 10
+
+                            SettingsButton {
+                                text: qsTr("Import calibration")
+                                primary: true
+                                onClicked: {
+                                    lensErrorNotice.text = ""
+                                    lensImportDialog.openForLoad()
+                                }
+                            }
+
+                            SettingsButton {
+                                text: qsTr("Remove")
+                                enabled: LensCalibration.loaded
+                                onClicked: LensCalibration.remove()
+                            }
+                        }
+                    }
+                }
+
+                // ------------------------------------------------------------
                 // 3. THERMAL IR PAYLOAD STREAM
                 // ------------------------------------------------------------
                 SettingsSection {
@@ -7279,6 +7338,18 @@ Item {
                 }
             }
         }
+
+    QGCFileDialog {
+        id: lensImportDialog
+        folder: QGroundControl.settingsManager.appSettings.savePath.rawValue
+        nameFilters: [ qsTr("Lens calibration (*.json)") ]
+        title: qsTr("Select Lens Calibration")
+
+        onAcceptedForLoad: (file) => {
+            close()
+            lensErrorNotice.text = LensCalibration.importFile(file)
+        }
+    }
 
     // Offline Map Import File Dialog
     QGCFileDialog {

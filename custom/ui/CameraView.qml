@@ -393,6 +393,73 @@ Item {
         toastAnim.restart();
     }
 
+    // Where a point on videoCanvas lies relative to the camera axis, as tangents (distance off-axis per unit ahead).
+    // Null outside the picture.
+    function viewOffsetAt(canvasX, canvasY) {
+        var inThermal = thermalFrame.visible && thermalFrame.contains(thermalFrame.mapFromItem(videoCanvas, canvasX, canvasY));
+        var output = inThermal ? thermalVideoOutput : rgbVideoOutput;
+        if (output.sourceRect.width <= 0 || output.contentRect.width <= 0 || (!inThermal && !rgbFrame.visible)) {
+            return null;
+        }
+        // mapFromItem removes the digital zoom, so this is a position on the unzoomed picture
+        var point = output.mapFromItem(videoCanvas, canvasX, canvasY);
+        var picture = output.contentRect;
+        var halfWidth = picture.width / 2;
+        var dx = point.x - (picture.x + halfWidth);
+        var dy = point.y - (picture.y + picture.height / 2);
+        if (Math.abs(dx) > halfWidth || Math.abs(dy) > picture.height / 2) {
+            return null;
+        }
+        if (root._vioUi && root._payload && root._payload.cameraView === "DUAL") {
+            // Two full pictures share the stream, each half as wide
+            halfWidth /= 2;
+            dx += dx < 0 ? halfWidth : -halfWidth;
+        }
+        var vioFov = root._vioCameraConnected && root._payload.fov > 0.1;
+        var hfov = vioFov ? root._payload.fov
+                          : (inThermal ? CompanyTelemetry.effectiveThermalHfov : CompanyTelemetry.effectiveRgbHfov);
+        if (!inThermal) {
+            var offset = LensCalibration.offsetAt(0.5 + dx / (2 * halfWidth), 0.5 + dy / picture.height,
+                                                  picture.height / (2 * halfWidth), hfov,
+                                                  vioFov || CompanyTelemetry.hasRgbHfov);
+            return { right: offset.x, down: offset.y };
+        }
+        var scale = Math.tan(hfov * Math.PI / 360) / halfWidth;
+        return { right: dx * scale, down: dy * scale };
+    }
+
+    // Pitch and nose-relative yaw the gimbal has now, or null when it should report them but does not
+    function currentGimbalAngles() {
+        var gimbal = CompanyTelemetry._activeGimbal;
+        var pitch = NaN;
+        var yaw = NaN;
+        if (gimbal) {
+            pitch = gimbal.absolutePitch.rawValue;
+            yaw = gimbal.bodyYaw.rawValue;
+        } else if (CompanyCsvLogger.hasLiveGimbalAttitude()) {
+            pitch = CompanyCsvLogger.lastGimbalPitch();
+            yaw = CompanyCsvLogger.lastGimbalBodyYaw();
+        } else if (!CompanyTelemetry.payloadGimbalAvailable) {
+            // Simple mounts never report their angle; the last commanded one is the best estimate
+            pitch = gimbalControlPanel.targetPitchDeg;
+            yaw = gimbalControlPanel.targetYawDeg;
+        }
+        return isNaN(pitch) || isNaN(yaw) ? null : { pitch: pitch, yaw: yaw };
+    }
+
+    // Gimbal angles that centre a point seen off-axis. Adding the offsets directly would be wrong once the camera
+    // looks down, where a small sideways offset needs a large yaw.
+    function anglesToward(pitchDeg, yawDeg, right, down) {
+        var pitch = pitchDeg * Math.PI / 180;
+        var forward = Math.cos(pitch) + down * Math.sin(pitch);
+        var up = Math.sin(pitch) - down * Math.cos(pitch);
+        var yaw = yawDeg + Math.atan2(right, forward) * 180 / Math.PI;
+        return {
+            pitch: Math.atan2(up, Math.sqrt(right * right + forward * forward)) * 180 / Math.PI,
+            yaw: yaw - 360 * Math.round(yaw / 360)
+        };
+    }
+
     function stepZoom(direction) {
         if (direction > 0) {
             digitalZoom = Math.min(8.0, Math.round((digitalZoom + 0.5) * 10) / 10)
@@ -492,25 +559,22 @@ Item {
             z: 8
             onClicked: root.forceActiveFocus()
             onDoubleClicked: (mouse) => {
-                if (!CompanyTelemetry.hasVehicle) return
-                var cx = videoCanvas.width / 2.0
-                var cy = videoCanvas.height / 2.0
-                var relX = (mouse.x - cx) / cx
-                var relY = (mouse.y - cy) / cy
+                if (!CompanyTelemetry.hasVehicle && !CompanyTelemetry.payloadGimbalAvailable) return
+                var offset = root.viewOffsetAt(mouse.x, mouse.y)
+                if (!offset) {
+                    toastText.text = qsTr("NO VIDEO AT THIS POINT")
+                    toastAnim.restart()
+                    return
+                }
+                var gimbal = root.currentGimbalAngles()
+                if (!gimbal) {
+                    toastText.text = qsTr("GIMBAL ANGLE UNKNOWN - CANNOT AIM")
+                    toastAnim.restart()
+                    return
+                }
+                var target = root.anglesToward(gimbal.pitch, gimbal.yaw, offset.right, offset.down)
 
-                var fovH = (typeof CompanyTelemetry.fov !== "undefined" && CompanyTelemetry.fov > 1.0) ? CompanyTelemetry.fov : 45.0
-                var fovV = fovH * (videoCanvas.height / Math.max(1, videoCanvas.width))
-
-                var deltaYaw = relX * (fovH / 2.0)
-                var deltaPitch = -relY * (fovV / 2.0)
-
-                var curPitch = CompanyTelemetry.gimbalPitchDeg || 0
-                var curYaw = CompanyTelemetry.gimbalBodyYawDeg || 0
-
-                var targetPitch = Math.max(-90, Math.min(25, curPitch + deltaPitch))
-                var targetYaw = curYaw + deltaYaw
-
-                gimbalControlPanel.sendGimbalMove(targetPitch, targetYaw, false)
+                gimbalControlPanel.sendGimbalMove(Math.max(-90, Math.min(25, target.pitch)), target.yaw, false)
 
                 roiLockReticle.x = mouse.x - roiLockReticle.width / 2
                 roiLockReticle.y = mouse.y - roiLockReticle.height / 2

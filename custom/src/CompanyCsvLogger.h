@@ -67,15 +67,15 @@ public:
     bool    hasMag() const { return _hasMag; }
     bool    hasLrfDistance() const;
 
-    double  lastGimbalPitch() const;
+    Q_INVOKABLE double lastGimbalPitch() const;
     double  lastGimbalRoll() const;
     /// Compass direction the camera points at, degrees in [-180, 180]
     double  lastGimbalYaw() const;
     /// Gimbal yaw relative to the drone's nose, degrees in [-180, 180]
-    double  lastGimbalBodyYaw() const;
+    Q_INVOKABLE double lastGimbalBodyYaw() const;
     bool    hasGimbalAttitude() const;
     /// True only while a real gimbal or camera is reporting its angles, never for the simulated payload
-    bool    hasLiveGimbalAttitude() const;
+    Q_INVOKABLE bool hasLiveGimbalAttitude() const;
 
     bool    hasDroneGpsTime() const;
     qint64  currentDroneTimeMs() const;

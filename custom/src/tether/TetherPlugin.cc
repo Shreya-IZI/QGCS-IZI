@@ -5,6 +5,7 @@
 #include "CompanyPayloadInterface.h"
 #include "FleetSyncManager.h"
 #include "FlightLogAnalyzer.h"
+#include "LensCalibration.h"
 #include "SurveyFlightParameters.h"
 #include "SafeTManager.h"
 #include "TetherOptions.h"
@@ -110,6 +111,7 @@ void TetherPlugin::createRootWindow(QQmlApplicationEngine *qmlEngine)
     // Register Common Singletons
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "CompanyCsvLogger", CompanyCsvLogger::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "CompanyFlightLogManager", CompanyFlightLogManager::instance());
+    qmlRegisterSingletonInstance("Company.UI", 1, 0, "LensCalibration", LensCalibration::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "VehicleMissionMonitor",
                                  VehicleMissionMonitor::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "CompanyNetworkSettings", CompanyNetworkSettings::instance());

@@ -248,6 +248,8 @@ set(CUSTOM_COMMON_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/FlightLogAnalyzer.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ImageAcquisitionManager.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ImageAcquisitionManager.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/LensCalibration.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/LensCalibration.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SeaSplashDetector.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SeaSplashDetector.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/PpkGpsLogger.cc

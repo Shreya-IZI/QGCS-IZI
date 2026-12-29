@@ -10,6 +10,7 @@
 #include "FleetSyncManager.h"
 #include "FlightLogAnalyzer.h"
 #include "ImageAcquisitionManager.h"
+#include "LensCalibration.h"
 #include "PpkGpsLogger.h"
 #include "SeaSplashDetector.h"
 #include "SurveyFlightParameters.h"
@@ -147,6 +148,7 @@ void CustomPlugin::createRootWindow(QQmlApplicationEngine *qmlEngine)
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "FleetSyncManager", fleetSync);
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "FlightLogAnalyzer", FlightLogAnalyzer::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "ImageAcquisitionManager", ImageAcquisitionManager::instance());
+    qmlRegisterSingletonInstance("Company.UI", 1, 0, "LensCalibration", LensCalibration::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "PpkGpsLogger", PpkGpsLogger::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "SeaSplashDetector", SeaSplashDetector::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "VehicleMissionMonitor",

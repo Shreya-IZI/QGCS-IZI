@@ -17,6 +17,7 @@
 #include "AppSettings.h"
 #include "CompanyCsvLogger.h"
 #include "CompanyPayloadInterface.h"
+#include "LensCalibration.h"
 #include "MAVLinkLib.h"
 #include "MAVLinkProtocol.h"
 #include "MultiVehicleManager.h"
@@ -454,11 +455,12 @@ SeaSplashDetector::GeoResult SeaSplashDetector::_geolocateNormalizedPixel(double
 
     const CameraFov fov = _cameraFov();
     const double aspect = (frameW > 0 && frameH > 0) ? (static_cast<double>(frameH) / frameW) : (9.0 / 16.0);
-    const double tanHalfH = std::tan(fov.hfovDeg * 0.5 * kDegToRad);
+    const QPointF offset = LensCalibration::instance()->offsetAt(
+        std::clamp(normX, 0.0, 1.0), std::clamp(normY, 0.0, 1.0), aspect, fov.hfovDeg, fov.reported);
 
     // Ray through the pixel, tilted by the camera angle; stays correct when looking almost straight down
-    const double right = (2.0 * std::clamp(normX, 0.0, 1.0) - 1.0) * tanHalfH;
-    const double below = (2.0 * std::clamp(normY, 0.0, 1.0) - 1.0) * tanHalfH * aspect;
+    const double right = offset.x();
+    const double below = offset.y();
     const double forward = std::cos(cameraDownRad) - below * std::sin(cameraDownRad);
     const double down = std::sin(cameraDownRad) + below * std::cos(cameraDownRad);
     const double rayDownRad = std::atan2(down, std::hypot(forward, right));
