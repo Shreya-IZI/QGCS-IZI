@@ -179,6 +179,8 @@ public:
 
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void downloadSelected();
+    /// Downloads the log of the current flight once the vehicle has landed and finished writing it.
+    Q_INVOKABLE void downloadLogAfterLanding();
     Q_INVOKABLE void selectAll(bool select);
     Q_INVOKABLE void cancel();
     Q_INVOKABLE void openLogDirectory();
@@ -215,6 +217,8 @@ private slots:
 private:
     void _initGroundTelemetrySettings();
     void _syncWithOnboardController();
+    void _downloadLatestLog();
+    void _finishLatestLogDownload();
     void _triggerOnboardLogDownload(QList<CompanyLogEntry*> entriesToDownload);
     void _verifyDownloadedFiles();
     void _recordDownloadedLog(int uasId, uint logId, const QString &remoteName, qint64 size);
@@ -252,6 +256,15 @@ private:
     bool      _flightWasActive = false;
     int       _retryCount = 0;
 
+    int _latestLogVehicleId = 0;  ///< Vehicle whose newest log is still to be downloaded, 0 for none
+    bool _latestLogDownloading = false;
+    int _latestLogAttempts = 0;
+    int _latestLogUasId = 0;  ///< Vehicle of the running download
+    uint _latestLogId = 0;
+    qint64 _latestLogSize = 0;
+    QDateTime _latestLogRequestedAt;
+
     static constexpr int kMaxDownloadRetries = 3;
-    static constexpr int kPostFlightSyncDelayMs = 2500;
+    /// ArduPilot keeps writing the log for 15 seconds after disarming
+    static constexpr int kPostFlightSyncDelayMs = 20000;
 };

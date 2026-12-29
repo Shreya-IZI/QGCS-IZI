@@ -122,7 +122,9 @@ CompanyFlightLogManager::CompanyFlightLogManager(QObject *parent)
 
     _initGroundTelemetrySettings();
 
+    _autoSyncDelayTimer->setObjectName(QStringLiteral("postFlightDelayTimer"));  // Lets tests shorten the wait
     _autoSyncDelayTimer->setSingleShot(true);
+    _autoSyncDelayTimer->setInterval(kPostFlightSyncDelayMs);
     _retryTimer->setSingleShot(true);
     _telemetryPollTimer->setInterval(1000);
 
@@ -357,6 +359,11 @@ void CompanyFlightLogManager::_handleActiveVehicleChanged(Vehicle *vehicle)
         } else {
             _onboardSyncStatus = QStringLiteral("IDLE");
             emit onboardSyncStatusChanged();
+            if (_latestLogVehicleId == _vehicle->id()) {
+                // The link was lost before the log of the last flight was downloaded
+                _latestLogAttempts = 0;
+                _autoSyncDelayTimer->start();
+            }
         }
     } else {
         qCDebug(CompanyFlightLogManagerLog) << "Vehicle Disconnected";
@@ -391,8 +398,13 @@ void CompanyFlightLogManager::_handleArmedChanged(bool armed)
         // Inhibit/abort heavy onboard log downloads while actively airborne to preserve bandwidth for flight controls
         if (_isDownloading) {
             qCWarning(CompanyFlightLogManagerLog) << "Safety Lockout: Cancelling active download due to aircraft arming!";
+            const bool wasLatestLog = _latestLogDownloading;
             cancel();
+            if (wasLatestLog) {
+                _latestLogVehicleId = _vehicle->id();
+            }
         }
+        _autoSyncDelayTimer->stop();
 
         _onboardSyncStatus = QStringLiteral("WAITING FOR FLIGHT END");
         emit onboardSyncStatusChanged();
@@ -410,6 +422,10 @@ void CompanyFlightLogManager::_handleArmedChanged(bool armed)
 
         _onboardSyncStatus = QStringLiteral("IDLE");
         emit onboardSyncStatusChanged();
+        if (_latestLogVehicleId == _vehicle->id()) {
+            _latestLogAttempts = 0;
+            _autoSyncDelayTimer->start();
+        }
     }
 }
 
@@ -488,6 +504,11 @@ void CompanyFlightLogManager::_executeAutomatedLogSync()
     }
 
     qCDebug(CompanyFlightLogManagerLog) << "Executing automated onboard flight log synchronization";
+    if (_isDownloading) {
+        // The log list cannot be read during another download
+        _autoSyncDelayTimer->start();
+        return;
+    }
     refresh();
 }
 
@@ -504,6 +525,9 @@ void CompanyFlightLogManager::_handleLogControllerRequestingListChanged()
     if (!_isRequestingList) {
         // Log catalog query completed — sync models and evaluate automated downloads
         _syncWithOnboardController();
+        if (_vehicle && !_vehicle->armed() && _latestLogVehicleId == _vehicle->id()) {
+            _downloadLatestLog();
+        }
     }
 }
 
@@ -648,6 +672,9 @@ void CompanyFlightLogManager::_handleLogControllerDownloadingLogsChanged()
         _onboardSyncStatus = QStringLiteral("VERIFYING");
         emit onboardSyncStatusChanged();
         _verifyDownloadedFiles();
+        if (_latestLogDownloading) {
+            _finishLatestLogDownload();
+        }
     }
 }
 
@@ -832,6 +859,92 @@ void CompanyFlightLogManager::downloadSelected()
     }
 }
 
+void CompanyFlightLogManager::downloadLogAfterLanding()
+{
+    if (!_vehicle) {
+        return;
+    }
+    _latestLogVehicleId = _vehicle->id();
+    _latestLogAttempts = 0;
+    if (!_vehicle->armed()) {
+        _autoSyncDelayTimer->start();
+    }
+}
+
+void CompanyFlightLogManager::_downloadLatestLog()
+{
+    OnboardLogController* const onboardCtrl = OnboardLogController::instance();
+    if (onboardCtrl->downloadingLogs()) {
+        _autoSyncDelayTimer->start();
+        return;
+    }
+
+    const QGCOnboardLogEntry* latest = nullptr;
+    QmlObjectListModel* const nativeModel = onboardCtrl->model();
+    for (int i = 0; i < nativeModel->count(); ++i) {
+        const QGCOnboardLogEntry* const entry = nativeModel->value<QGCOnboardLogEntry*>(i);
+        if (!entry || !entry->received() || entry->size() == 0) {
+            continue;
+        }
+        // Without a GPS fix the vehicle does not know the date of a log
+        const bool bothDated = latest && latest->time().date().year() >= 2010 && entry->time().date().year() >= 2010;
+        if (!latest || (bothDated && entry->time() != latest->time() ? entry->time() > latest->time()
+                                                                     : entry->id() > latest->id())) {
+            latest = entry;
+        }
+    }
+
+    CompanyLogEntry* target = nullptr;
+    for (int i = 0; latest && i < _logEntriesModel->count(); ++i) {
+        CompanyLogEntry* const entry = _logEntriesModel->value<CompanyLogEntry*>(i);
+        if (entry && entry->isOnboard() && entry->uasId() == _vehicle->id() && entry->logId() == latest->id()) {
+            target = entry;
+            break;
+        }
+    }
+    if (!target) {
+        if (++_latestLogAttempts < kMaxDownloadRetries) {
+            _autoSyncDelayTimer->start();
+        } else {
+            qCWarning(CompanyFlightLogManagerLog) << "The vehicle did not list the log of the last flight";
+            _latestLogVehicleId = 0;
+        }
+        return;
+    }
+
+    _latestLogVehicleId = 0;
+    _latestLogDownloading = true;
+    _latestLogUasId = _vehicle->id();
+    _latestLogId = latest->id();
+    _latestLogSize = latest->size();
+    _latestLogRequestedAt = QDateTime::currentDateTime();
+    _triggerOnboardLogDownload({target});
+}
+
+void CompanyFlightLogManager::_finishLatestLogDownload()
+{
+    _latestLogDownloading = false;
+    const QFileInfoList files = QDir(onboardLogSavePath()).entryInfoList(QDir::Files, QDir::Time);
+    for (const QFileInfo& file : files) {
+        if (file.lastModified() < _latestLogRequestedAt) {
+            break;
+        }
+        if (file.size() >= _latestLogSize) {
+            qCDebug(CompanyFlightLogManagerLog) << "Downloaded the log of the last flight:" << file.fileName();
+            return;
+        }
+    }
+
+    if (!_vehicle) {
+        _latestLogVehicleId = _latestLogUasId;
+    } else if (++_latestLogAttempts < kMaxDownloadRetries) {
+        _latestLogVehicleId = _vehicle->id();
+        _autoSyncDelayTimer->start();
+    } else {
+        qCWarning(CompanyFlightLogManagerLog) << "Could not download the log of the last flight, log" << _latestLogId;
+    }
+}
+
 void CompanyFlightLogManager::selectAll(bool select)
 {
     for (int i = 0; i < _logEntriesModel->count(); ++i) {
@@ -845,6 +958,8 @@ void CompanyFlightLogManager::selectAll(bool select)
 
 void CompanyFlightLogManager::cancel()
 {
+    _latestLogVehicleId = 0;
+    _latestLogDownloading = false;
     OnboardLogController *const onboardCtrl = OnboardLogController::instance();
     if (onboardCtrl) {
         onboardCtrl->cancel();

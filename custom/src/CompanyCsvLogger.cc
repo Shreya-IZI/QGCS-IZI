@@ -295,6 +295,15 @@ void CompanyCsvLogger::stopLogging()
     qCDebug(CompanyCsvLoggerLog) << "Telemetry CSV logging stopped";
 }
 
+void CompanyCsvLogger::startNewFile()
+{
+    if (!_loggingActive || !_csvFile.isOpen()) {
+        return;
+    }
+    _closeTelemetryCsv();
+    _initializeTelemetryCsv();
+}
+
 void CompanyCsvLogger::openLogFolder()
 {
     const QString path = logSavePath();

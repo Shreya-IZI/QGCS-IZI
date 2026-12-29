@@ -60,6 +60,10 @@ const flightLogSchema = new mongoose.Schema({
         default: undefined,
         select: false,
     },
+    // When the pilot was sent this log
+    emailedAt: {
+        type: Date,
+    },
     storagePath: {
         type: String,
         default: "",

@@ -17,6 +17,7 @@ const { createMailer } = require("./services/mailer");
 const { archiveOldLogs } = require("./services/systemSettings");
 
 const CLEANUP_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const LOG_EMAIL_INTERVAL_MS = 5 * 60 * 1000;
 
 const {
     MONGODB_URI: mongoUri,
@@ -86,6 +87,8 @@ async function start() {
     };
     runCleanup();
     setInterval(runCleanup, CLEANUP_INTERVAL_MS).unref();
+    app.locals.flightLogEmailer.check();
+    setInterval(app.locals.flightLogEmailer.check, LOG_EMAIL_INTERVAL_MS).unref();
     const host = process.env.HOST || "127.0.0.1";
     const server = app.listen(port, host, () => {
         console.log(`IZI Fleet API listening on http://${host}:${port}`);

@@ -91,6 +91,10 @@ Keep the backend credentials private and run the command only on a trusted machi
 Critical alerts (geofence, red zone, and battery at 60% of the alert threshold or lower) are emailed to active
 administrators once per incident, unless this is turned off in the admin Settings page.
 
+After a pilot completes a mission, they are emailed its `.csv` and `.bin` logs as `.zip` attachments once both
+are uploaded. If one is still missing after 30 minutes, the other is sent first. Logs over about 17 MB
+(compressed) are only named in the email. The `emailFlightLogs` setting turns these emails off.
+
 A new account cannot sign in until its email is verified. Codes last 10 minutes and allow 5 attempts; a new
 one can be requested after 60 seconds, up to 5 per hour. Accounts created before verification was added stay
 valid. QGC keeps the access token in memory only, so the

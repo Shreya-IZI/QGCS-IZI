@@ -96,6 +96,8 @@ public:
 
     Q_INVOKABLE void startLogging();
     Q_INVOKABLE void stopLogging();
+    /// Completes the current file and continues in a new one, so that a finished flight can be uploaded.
+    Q_INVOKABLE void startNewFile();
     Q_INVOKABLE void openLogFolder();
 
     /// Explicit event logging API (for QML or programmatic calls)

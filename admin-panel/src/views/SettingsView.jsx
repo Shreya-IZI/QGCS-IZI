@@ -22,6 +22,7 @@ const GROUPS = [
     {
         title: "Flights and logs",
         fields: [
+            { key: "emailFlightLogs", label: "Email pilots their flight logs after a mission", help: "The CSV and BIN files are sent to the pilot's own email address." },
             { key: "telemetryStaleSeconds", label: "Remove a drone from the live map after", unit: "seconds without contact", min: 10, max: 3600 },
             { key: "maxLogSizeMb", label: "Largest flight log a user can upload", unit: "MB", min: 10, max: 2048 },
             { key: "autoArchiveDays", label: "Mark flight logs as archived after", unit: "days", min: 1, max: 3650, help: "Only the label changes. The files are kept." },

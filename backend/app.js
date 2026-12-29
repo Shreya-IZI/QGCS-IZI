@@ -11,6 +11,7 @@ const { createFleetRouter } = require("./routes/fleet");
 const { createAlertNotifier } = require("./services/alertNotifier");
 const { createDeletedItems } = require("./services/deletedItems");
 const { createEmailVerification } = require("./services/emailVerification");
+const { createFlightLogEmailer } = require("./services/flightLogEmailer");
 const { createLiveTelemetryStore } = require("./services/liveTelemetry");
 const { createSettingsStore } = require("./services/systemSettings");
 
@@ -39,6 +40,8 @@ function createApp({
     app.locals.settings = settings;
     const deletedItems = createDeletedItems({ DeletedItem, FlightLog, FlightPlan, gridFsBucket });
     app.locals.deletedItems = deletedItems;
+    const flightLogEmailer = createFlightLogEmailer({ User, FlightLog, FlightPlan, gridFsBucket, mailer, settings });
+    app.locals.flightLogEmailer = flightLogEmailer;
     const authLimiter = rateLimit({
         windowMs: 15 * 60 * 1000,
         limit: 20,
@@ -107,6 +110,7 @@ function createApp({
         settings,
         alertNotifier: createAlertNotifier({ User, mailer, settings }),
         deletedItems,
+        flightLogEmailer,
         gridFsBucket,
     }));
     app.use("/api/admin", createAdminRouter({

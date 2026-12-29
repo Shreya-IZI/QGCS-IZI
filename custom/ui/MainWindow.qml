@@ -634,6 +634,30 @@ ApplicationWindow {
             }
         }
         missionCompleteLogUploadTimer.restart()
+        if (FleetSession.authenticated) {
+            companyFlightLogManager.downloadLogAfterLanding()
+            mainWindow._flightLogDue = true
+            if (!CompanyTelemetry.armed) {
+                finishFlightLogTimer.restart()
+            }
+        }
+    }
+
+    // After a mission the pilot is emailed the .csv and .bin, so the .csv must end with the flight
+    property bool _flightLogDue: false
+
+    function _finishFlightLog() {
+        finishFlightLogTimer.stop()
+        mainWindow._flightLogDue = false
+        CompanyCsvLogger.startNewFile()
+        mainWindow._syncLogsToFleetCloud()
+    }
+
+    Timer {
+        id: finishFlightLogTimer
+        interval: 3000
+        repeat: false
+        onTriggered: mainWindow._finishFlightLog()
     }
 
     Timer {
@@ -668,8 +692,12 @@ ApplicationWindow {
         }
         function onArmedChanged() {
             if (CompanyTelemetry.armed) {
+                finishFlightLogTimer.stop()
                 mainWindow._checkMissionStarted()
             } else {
+                if (mainWindow._flightLogDue) {
+                    finishFlightLogTimer.restart()
+                }
                 if (mainWindow._missionWasRunning) {
                     mainWindow._triggerMissionCompleted(
                         qsTr("UAS #%1 completed its mission and landed safely at Home.").arg(CompanyTelemetry.vehicleId))
@@ -683,6 +711,9 @@ ApplicationWindow {
             if (!CompanyTelemetry.hasVehicle) {
                 mainWindow._missionWasRunning = false
                 mainWindow._pendingVehicleMissionClear = false
+                if (mainWindow._flightLogDue) {
+                    mainWindow._finishFlightLog()
+                }
             }
         }
     }
@@ -1055,6 +1086,12 @@ ApplicationWindow {
         onTriggered: mainWindow._publishLiveFleetTelemetry()
     }
 
+    Binding {
+        target: FleetSyncManager
+        property: "onboardLogDownloading"
+        value: companyFlightLogManager.isDownloading
+    }
+
     function _syncLogsToFleetCloud() {
         if (!FleetSession.authenticated || !FleetSession.accessToken || typeof companyFlightLogManager === "undefined" || !companyFlightLogManager) {
             return
@@ -1123,6 +1160,9 @@ ApplicationWindow {
             if (success && FleetSession.authenticated && FleetSyncManager.pendingAutoUploads === 0) {
                 FleetSession.refreshProfile()
             }
+        }
+        function onUploadRetryDue() {
+            mainWindow._syncLogsToFleetCloud()
         }
     }
 

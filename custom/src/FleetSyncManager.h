@@ -24,6 +24,8 @@ class FleetSyncManager : public QObject
     Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY errorMessageChanged)
     Q_PROPERTY(QVariantList logs READ logs NOTIFY logsChanged)
     Q_PROPERTY(int pendingAutoUploads READ pendingAutoUploads NOTIFY pendingAutoUploadsChanged)
+    Q_PROPERTY(bool onboardLogDownloading READ onboardLogDownloading WRITE setOnboardLogDownloading NOTIFY
+                   onboardLogDownloadingChanged)
     Q_PROPERTY(QString autoSyncStatus READ autoSyncStatus NOTIFY autoSyncStatusChanged)
 
 public:
@@ -34,6 +36,11 @@ public:
     [[nodiscard]] QString errorMessage() const { return _errorMessage; }
     [[nodiscard]] QVariantList logs() const { return _logs; }
     [[nodiscard]] int pendingAutoUploads() const { return static_cast<int>(_uploadQueue.size()); }
+
+    [[nodiscard]] bool onboardLogDownloading() const { return _onboardLogDownloading; }
+
+    /// While set, onboard logs are left out of syncLocalDirectories().
+    void setOnboardLogDownloading(bool downloading);
     [[nodiscard]] QString autoSyncStatus() const { return _autoSyncStatus; }
 
     Q_INVOKABLE void fetchLogs(const QString &accessToken);
@@ -66,6 +73,9 @@ signals:
     void logsChanged();
     void pendingAutoUploadsChanged();
     void autoSyncStatusChanged();
+    void onboardLogDownloadingChanged();
+    /// A log could not be sent because the server was unreachable; syncLocalDirectories() tries it again.
+    void uploadRetryDue();
     void uploadCompleted(bool success, const QString &message);
     void downloadCompleted(bool success, const QString &message);
 
@@ -95,6 +105,7 @@ private:
     bool _missionInFlight = false;
     QJsonArray _pendingSplashes;
     QTimer _splashRetryTimer;
+    QTimer _uploadRetryTimer;
     bool _splashInFlight = false;
     QString _syncAccessToken;
     QStringList _syncDirectories;
@@ -106,5 +117,6 @@ private:
     bool _busy = false;
     bool _pendingAutoSyncAfterFetch = false;
     bool _uploadingFromQueue = false;
+    bool _onboardLogDownloading = false;
     bool _telemetryInFlight = false;
 };

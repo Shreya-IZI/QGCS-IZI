@@ -7,6 +7,7 @@ const DEFAULT_SETTINGS = Object.freeze({
     alertLowBatteryPercent: 20,
     allowRegistration: true,
     emailCriticalAlerts: true,
+    emailFlightLogs: true,
 });
 
 const NUMBER_LIMITS = {
@@ -53,7 +54,7 @@ function createSettingsStore({ SystemSetting = null, onChange = () => {} }) {
                 next[key] = Math.min(max, Math.max(min, value));
             }
         }
-        for (const key of ["allowRegistration", "emailCriticalAlerts"]) {
+        for (const key of ["allowRegistration", "emailCriticalAlerts", "emailFlightLogs"]) {
             if (typeof changes?.[key] === "boolean") {
                 next[key] = changes[key];
             }

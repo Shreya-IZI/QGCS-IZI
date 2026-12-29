@@ -994,6 +994,11 @@ test("every flown mission is listed once, including repeats of the same plan", a
     // A late repeat of the start report must not reopen the mission
     assert.equal((await send("/api/fleet/plan", flight("mission-1", "in_progress", 10))).body.plan.status, "completed");
     assert.equal(FlightPlan.plans.length, 1);
+    // Its logs are emailed once, even when the completion is reported again
+    assert.ok(FlightPlan.plans[0].logsEmailRequestedAt);
+    FlightPlan.plans[0].logsEmailRequestedAt = undefined;
+    await send("/api/fleet/plan", flight("mission-1", "completed", 10));
+    assert.equal(FlightPlan.plans[0].logsEmailRequestedAt, undefined);
 
     await send("/api/fleet/plan", flight("mission-2", "completed", 11));
     assert.equal((await send("/api/fleet/plan", flight("bad id", "completed", 11))).status, 400);

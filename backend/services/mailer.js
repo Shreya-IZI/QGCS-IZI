@@ -2,6 +2,10 @@ const nodemailer = require("nodemailer");
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
 
+function formatUtc(time) {
+    return `${time.toISOString().slice(0, 19).replace("T", " ")} UTC`;
+}
+
 // Returns null when SMTP is not configured, so that registration can be refused instead of
 // creating accounts that can never be verified.
 function createMailer(env = process.env, createTransport = nodemailer.createTransport) {
@@ -29,15 +33,17 @@ function createMailer(env = process.env, createTransport = nodemailer.createTran
         auth: user ? { user, pass } : undefined,
         connectionTimeout: 10000,
         greetingTimeout: 10000,
-        socketTimeout: 15000,
+        // Long enough for the mail server to accept a large attachment
+        socketTimeout: 60000,
     });
 
-    async function send(to, subject, lines) {
+    async function send(to, subject, lines, attachments = []) {
         await transport.sendMail({
             from: sender,
             to: { name: "", address: to },
             subject,
             text: lines.join("\n"),
+            attachments,
         });
     }
 
@@ -55,11 +61,27 @@ function createMailer(env = process.env, createTransport = nodemailer.createTran
             "",
             `Pilot: ${pilot}`,
             `Drone: ${droneName}`,
-            `Time: ${time.toISOString().slice(0, 19).replace("T", " ")} UTC`,
+            `Time: ${formatUtc(time)}`,
             `Location: https://www.google.com/maps?q=${position.lat.toFixed(6)},${position.lng.toFixed(6)}`,
             "",
             "You receive this as an IZI GCS administrator. Alert emails can be turned off in the admin Settings page.",
         ]),
+        sendFlightLogs: ({ to, username, missionName, completedAt, attachments, tooLarge, missingFormats }) => send(to, `Flight logs: ${missionName}`, [
+            `Hello ${username},`,
+            "",
+            `Your mission "${missionName}" was completed on ${formatUtc(completedAt)}.`,
+            ...(attachments.length > 0 ? ["", "Attached flight logs:", ...attachments.map(({ filename }) => `- ${filename}`)] : []),
+            ...(tooLarge.length > 0 ? [
+                "",
+                "Too large to send by email:",
+                ...tooLarge.map(({ name, size }) => `- ${name} (${(size / 1024 / 1024).toFixed(1)} MB)`),
+                "You can download them in IZI GCS after signing in.",
+            ] : []),
+            ...(missingFormats.length > 0 ? [
+                "",
+                `The ${missingFormats.join(" and ")} log has not arrived yet. It is sent in another email if it arrives within 7 days.`,
+            ] : []),
+        ], attachments),
         sendPasswordResetCode: ({ to, username, code, expiresInMinutes }) => send(to, "Reset your IZI GCS password", [
             `Hello ${username},`,
             "",

@@ -31,6 +31,7 @@ constexpr int MAX_PENDING_MISSIONS = 500;
 constexpr int MAX_PENDING_SPLASHES = 500;
 constexpr qint64 MAX_SPLASH_PHOTO_SIZE = 15LL * 1024 * 1024;
 constexpr int REPORT_RETRY_INTERVAL_MS = 30000;
+constexpr int UPLOAD_RETRY_DELAY_MS = 60000;
 constexpr quint64 MIN_TLOG_TIMESTAMP_US = 1500000000000000ULL;
 constexpr quint64 MAX_TLOG_TIMESTAMP_US = 2200000000000000ULL;
 
@@ -160,6 +161,10 @@ FleetSyncManager::FleetSyncManager(QObject *parent)
     _pendingSplashes = loadPendingReports(pendingSplashesPath());
     _splashRetryTimer.setInterval(REPORT_RETRY_INTERVAL_MS);
     (void) connect(&_splashRetryTimer, &QTimer::timeout, this, &FleetSyncManager::_sendPendingSplashes);
+
+    _uploadRetryTimer.setSingleShot(true);
+    _uploadRetryTimer.setInterval(UPLOAD_RETRY_DELAY_MS);
+    (void) connect(&_uploadRetryTimer, &QTimer::timeout, this, &FleetSyncManager::uploadRetryDue);
 }
 
 void FleetSyncManager::_setBusy(bool busy)
@@ -307,30 +312,36 @@ void FleetSyncManager::uploadLogFile(const QString &accessToken, const QString &
     _setErrorMessage(QString());
     QNetworkReply *reply = _networkAccessManager.post(request, multiPart);
     multiPart->setParent(reply);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, accessToken, safeFileName]() {
-        const QByteArray body = reply->readAll();
-        const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        const bool success = reply->error() == QNetworkReply::NoError && statusCode >= 200 && statusCode < 300;
-        const QString message = success
-            ? QStringLiteral("%1 uploaded to Fleet.").arg(safeFileName)
-            : _messageFromReply(body, QStringLiteral("Could not upload the flight log."));
-        const bool wasFromQueue = _uploadingFromQueue;
-        _uploadingFromQueue = false;
-        _setErrorMessage(success ? QString() : message);
-        _setBusy(false);
-        emit uploadCompleted(success, message);
-        reply->deleteLater();
-        if (!_uploadQueue.isEmpty()) {
-            _processNextQueuedUpload();
-        } else if (success) {
-            if (wasFromQueue) {
-                _setAutoSyncStatus(QStringLiteral("Cloud synced"));
-            }
-            fetchLogs(accessToken);
-        } else if (wasFromQueue) {
-            _setAutoSyncStatus(QStringLiteral("Sync completed with errors"));
-        }
-    });
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, accessToken, safeFileName, uploadedPath = fileInfo.absoluteFilePath()]() {
+                const QByteArray body = reply->readAll();
+                const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                const bool success = reply->error() == QNetworkReply::NoError && statusCode >= 200 && statusCode < 300;
+                const QString message =
+                    success ? QStringLiteral("%1 uploaded to Fleet.").arg(safeFileName)
+                            : _messageFromReply(body, QStringLiteral("Could not upload the flight log."));
+                const bool wasFromQueue = _uploadingFromQueue;
+                const bool serverUnreachable = statusCode == 0 || statusCode >= 500;
+                if (wasFromQueue && !success && serverUnreachable) {
+                    _attemptedFiles.remove(uploadedPath);
+                    _uploadRetryTimer.start();
+                }
+                _uploadingFromQueue = false;
+                _setErrorMessage(success ? QString() : message);
+                _setBusy(false);
+                emit uploadCompleted(success, message);
+                reply->deleteLater();
+                if (!_uploadQueue.isEmpty()) {
+                    _processNextQueuedUpload();
+                } else if (success) {
+                    if (wasFromQueue) {
+                        _setAutoSyncStatus(QStringLiteral("Cloud synced"));
+                    }
+                    fetchLogs(accessToken);
+                } else if (wasFromQueue) {
+                    _setAutoSyncStatus(QStringLiteral("Sync completed with errors"));
+                }
+            });
 }
 
 void FleetSyncManager::syncLocalDirectories(const QString &accessToken,
@@ -353,6 +364,14 @@ void FleetSyncManager::syncLocalDirectories(const QString &accessToken,
     _pendingAutoSyncAfterFetch = true;
     _setAutoSyncStatus(QStringLiteral("Checking cloud logs..."));
     fetchLogs(accessToken);
+}
+
+void FleetSyncManager::setOnboardLogDownloading(bool downloading)
+{
+    if (_onboardLogDownloading != downloading) {
+        _onboardLogDownloading = downloading;
+        emit onboardLogDownloadingChanged();
+    }
 }
 
 void FleetSyncManager::_setAutoSyncStatus(const QString &status)
@@ -639,6 +658,10 @@ void FleetSyncManager::_enqueueMissingLocalLogs()
                 continue;
             }
             if (fi.size() <= 0 || fi.size() > MAX_LOG_FILE_SIZE) {
+                continue;
+            }
+            // An unfinished download already has its final name and size
+            if (_onboardLogDownloading && !isTelemetryLog(fi)) {
                 continue;
             }
             if (remoteLogs.contains(remoteLogKey(fi.fileName(), fi.size())) || _attemptedFiles.contains(absPath)

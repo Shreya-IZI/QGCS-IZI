@@ -6,6 +6,7 @@ const path = require("node:path");
 const { RETENTION_DAYS, RETENTION_MS, deleteGridFsSafely } = require("../services/deletedItems");
 const { needsVerification } = require("../services/emailVerification");
 const { readFlights } = require("../services/flightTrack");
+const { inferLogFormat, logTimeRange, missionOverlapsLog } = require("../services/missionLogs");
 const { createReport } = require("../services/reports");
 
 const OBJECT_ID_PATTERN = /^[a-f\d]{24}$/i;
@@ -53,14 +54,6 @@ function safeUser(user, logStats = undefined) {
         result.totalFlightHours = Number((secs / 3600).toFixed(2));
     }
     return result;
-}
-
-function inferLogFormat(log) {
-    if (log.fileFormat && LOG_FORMATS.has(log.fileFormat)) {
-        return log.fileFormat;
-    }
-    const ext = path.extname(log.originalName || "").toLowerCase();
-    return LOG_FORMATS.has(ext) ? ext : "";
 }
 
 function inferLogType(log) {
@@ -244,21 +237,6 @@ function safeMission(doc, owner = undefined) {
         startedAt: toIso(doc.startedAt),
         completedAt: toIso(doc.completedAt),
     };
-}
-
-// Null when the log does not say when the flight took place.
-function logTimeRange(log) {
-    const start = log.recordedAt?.getTime();
-    const end = log.endedAt?.getTime() ?? (typeof log.durationSeconds === "number" ? start + log.durationSeconds * 1000 : NaN);
-    // A .tlog is stamped by the ground station and the other formats by the drone
-    return Number.isFinite(start) && Number.isFinite(end) ? { start, end, droneClock: inferLogFormat(log) !== ".tlog" } : null;
-}
-
-function missionOverlapsLog(mission, recording) {
-    const offset = recording.droneClock ? mission.droneClockOffsetMs || 0 : 0;
-    const start = mission.startedAt.getTime() + offset;
-    const end = mission.completedAt ? mission.completedAt.getTime() + offset : start;
-    return start <= recording.end && end >= recording.start;
 }
 
 async function getUserMissionCounts(FlightPlan, users) {
@@ -1796,7 +1774,7 @@ function createAdminRouter({
             action: "settings.updated",
             details: `Stale=${next.telemetryStaleSeconds}s, MaxLog=${next.maxLogSizeMb}MB, Archive=${next.autoArchiveDays}d, `
                 + `LowBatt=${next.alertLowBatteryPercent}%, Registration=${next.allowRegistration ? "on" : "off"}, `
-                + `AlertEmails=${next.emailCriticalAlerts ? "on" : "off"}`,
+                + `AlertEmails=${next.emailCriticalAlerts ? "on" : "off"}, LogEmails=${next.emailFlightLogs ? "on" : "off"}`,
         });
         return res.json({ settings: next });
     });

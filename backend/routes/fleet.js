@@ -93,6 +93,7 @@ function createFleetRouter({
     settings,
     alertNotifier,
     deletedItems,
+    flightLogEmailer,
 }) {
     const router = express.Router();
     const uploadOptions = {
@@ -219,6 +220,7 @@ function createFleetRouter({
                 lifecycleStatus: "saved",
             });
 
+            flightLogEmailer.check();
             return res.status(201).json({ log: serializeUploadedLog(log) });
         } catch (error) {
             if (gridFsId) {
@@ -307,6 +309,9 @@ function createFleetRouter({
         };
 
         const existing = await FlightPlan.findOne({ owner, missionId: report.missionId });
+        if (completed && existing?.status !== "completed") {
+            fields.logsEmailRequestedAt = new Date();
+        }
         if (existing) {
             Object.assign(existing, fields);
             return existing.save();
@@ -344,6 +349,7 @@ function createFleetRouter({
                 return res.status(400).json({ message: "Invalid mission ID." });
             }
             const mission = await recordFlownMission(req.user._id, req.body, name, waypoints);
+            flightLogEmailer.check();
             return res.json({ plan: serializePlan(mission) });
         }
         const requestedStatus = req.body?.status === "completed" ? "completed" : "planned";

@@ -39,6 +39,10 @@ const systemSettingSchema = new mongoose.Schema({
         type: Boolean,
         default: true,
     },
+    emailFlightLogs: {
+        type: Boolean,
+        default: true,
+    },
 }, {
     timestamps: true,
 });

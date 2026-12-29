@@ -63,6 +63,13 @@ const flightPlanSchema = new mongoose.Schema({
         type: Date,
         default: null,
     },
+    // Set while the pilot still has to be emailed the logs of this mission
+    logsEmailRequestedAt: {
+        type: Date,
+    },
+    logsEmailRetryAt: {
+        type: Date,
+    },
     waypoints: {
         type: [waypointSchema],
         default: [],
@@ -72,6 +79,7 @@ const flightPlanSchema = new mongoose.Schema({
 });
 
 flightPlanSchema.index({ owner: 1, updatedAt: -1 });
+flightPlanSchema.index({ logsEmailRequestedAt: 1 }, { sparse: true });
 flightPlanSchema.index({ owner: 1, missionId: 1 }, {
     unique: true,
     partialFilterExpression: { missionId: { $type: "string" } },
