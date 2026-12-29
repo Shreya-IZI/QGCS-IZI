@@ -2097,6 +2097,32 @@ Item {
                     }
 
                     Rectangle {
+                        // The camera's dual split view shows two pictures; splashes are located in the daylight one
+                        visible: SeaSplashDetector.enabled && root._vioUi && root._payload !== null
+                                 && root._payload.cameraView === "DUAL"
+                        height: 20
+                        implicitWidth: daylightTxt.implicitWidth + 10
+                        radius: 4
+                        color: CompanyTheme.bgCard
+                        border.color: daylightTxt.side === SeaSplashDetector.Unknown ? CompanyTheme.primary : CompanyTheme.borderCard
+                        Text {
+                            id: daylightTxt
+                            anchors.centerIn: parent
+                            readonly property int side: SeaSplashDetector.daylightSide
+                            text: side === SeaSplashDetector.Left ? qsTr("Daylight: Left")
+                                  : (side === SeaSplashDetector.Right ? qsTr("Daylight: Right") : qsTr("Daylight side?"))
+                            color: CompanyTheme.textPrimary
+                            font.pointSize: 6.5
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: SeaSplashDetector.daylightSide = (daylightTxt.side === SeaSplashDetector.Left)
+                                       ? SeaSplashDetector.Right : SeaSplashDetector.Left
+                        }
+                    }
+
+                    Rectangle {
                         height: 20
                         implicitWidth: testSpTxt.implicitWidth + 10
                         radius: 4

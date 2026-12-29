@@ -8,6 +8,7 @@
 #include <QtCore/QApplicationStatic>
 #include <QtCore/QDateTime>
 #include <QtCore/QDir>
+#include <QtCore/QSettings>
 #include <QtCore/QStandardPaths>
 #include <QtCore/QTimeZone>
 #include <QtGui/QImage>
@@ -44,6 +45,56 @@ constexpr qint64 kMaxCandidateGapMs = 250;
 constexpr qint64 kPoseWindowMs = 500;
 constexpr double kMaxRangeM = 3000.0;
 constexpr double kNominalHfovDeg = 67.4;  ///< Same wide-angle default as the telemetry CSV
+constexpr auto kDaylightSideKey = "SeaSplash/daylightSide";
+
+/// Average brightness and the share of black pixels of an area given in fractions of the picture
+struct AreaBrightness
+{
+    double average = 0.0;
+    double blackShare = 0.0;
+};
+
+AreaBrightness measureBrightness(const QImage& gray, const QRectF& area)
+{
+    constexpr int kBlackLuma = 32;  // Video black is 16 in limited range, plus compression noise
+    const int x0 = static_cast<int>(area.left() * gray.width());
+    const int x1 = static_cast<int>(area.right() * gray.width());
+    const int y0 = static_cast<int>(area.top() * gray.height());
+    const int y1 = static_cast<int>(area.bottom() * gray.height());
+    qint64 sum = 0;
+    int black = 0;
+    for (int y = y0; y < y1; ++y) {
+        const uchar* const row = gray.constScanLine(y);
+        for (int x = x0; x < x1; ++x) {
+            sum += row[x];
+            black += (row[x] < kBlackLuma) ? 1 : 0;
+        }
+    }
+    const double count = std::max(1, (x1 - x0) * (y1 - y0));
+    return {static_cast<double>(sum) / count, black / count};
+}
+
+/// True if half of a split frame shows a complete picture of the frame's own shape, with black bars above and below
+bool hasCompletePicture(const QImage& frame, double left)
+{
+    const QImage gray = frame.scaled(320, 180, Qt::IgnoreAspectRatio, Qt::FastTransformation)
+                            .convertToFormat(QImage::Format_Grayscale8);
+    // Strips on both sides of the edges expected at 1/4 and 3/4 of the height
+    constexpr double kWidth = 0.46;
+    left += 0.02;
+    constexpr double kMinBlackShare = 0.95;
+    constexpr double kMinContrast = 12.0;
+    for (const auto& [bar, picture] :
+         {std::pair(QRectF(left, 0.0, kWidth, 0.235), QRectF(left, 0.265, kWidth, 0.06)),
+          std::pair(QRectF(left, 0.765, kWidth, 0.235), QRectF(left, 0.675, kWidth, 0.06))}) {
+        const AreaBrightness barBrightness = measureBrightness(gray, bar);
+        if (barBrightness.blackShare < kMinBlackShare ||
+            measureBrightness(gray, picture).average < barBrightness.average + kMinContrast) {
+            return false;
+        }
+    }
+    return true;
+}
 } // namespace
 
 SeaSplashDetector *SeaSplashDetector::instance()
@@ -66,6 +117,7 @@ SeaSplashDetector::SeaSplashDetector(QObject *parent)
             _vehicle = mvm->activeVehicle();
         }
     }
+    _daylightSide = static_cast<DaylightSide>(std::clamp(QSettings().value(kDaylightSideKey).toInt(), 0, 2));
     _statusText = tr("Sea Splash Watch: OFF");
 }
 
@@ -118,6 +170,51 @@ void SeaSplashDetector::setSensitivity(int level)
     emit configChanged();
 }
 
+void SeaSplashDetector::setDaylightSide(DaylightSide side)
+{
+    if (_daylightSide == side) {
+        return;
+    }
+    _daylightSide = side;
+    QSettings().setValue(kDaylightSideKey, static_cast<int>(side));
+    emit daylightSideChanged();
+}
+
+bool SeaSplashDetector::_updatePictureArea(const QImage& frame)
+{
+    const CompanyPayloadInterface* const payload = CompanyPayloadInterface::instance();
+    PictureArea area;
+    area.split = payload && !payload->isSimulation() && payload->cameraView() == QStringLiteral("DUAL");
+    if (area.split) {
+        area.side = _daylightSide;
+        area.frameSize = frame.size();
+        area.wholePicture = false;
+    }
+    const bool sameLayout = area.split == _area.split && area.side == _area.side && area.frameSize == _area.frameSize;
+    // Once found, the picture keeps its place; at dusk the black bars could no longer be told from the sea
+    if (sameLayout && (_area.wholePicture || area.side == DaylightSide::Unknown)) {
+        return false;
+    }
+    if (area.split && area.side != DaylightSide::Unknown) {
+        const double left = (area.side == DaylightSide::Left) ? 0.0 : 0.5;
+        area.wholePicture = !frame.isNull() && hasCompletePicture(frame, left);
+        area.rect = area.wholePicture ? QRectF(left, 0.25, 0.5, 0.5) : QRectF(left, 0.0, 0.5, 1.0);
+    }
+    const bool changed = !sameLayout || area.wholePicture != _area.wholePicture;
+    _area = area;
+    return changed;
+}
+
+QString SeaSplashDetector::_watchingText() const
+{
+    if (_area.wholePicture) {
+        return tr("Sea Splash Watch: ACTIVE — Scanning sea surface");
+    }
+    return (_area.side == DaylightSide::Unknown)
+               ? tr("Sea Splash Watch: ACTIVE — no locations until you choose the daylight side")
+               : tr("Sea Splash Watch: ACTIVE — no locations, daylight picture not recognised in the split view");
+}
+
 void SeaSplashDetector::clearSplashEvents()
 {
     _splashEvents.clear();
@@ -141,7 +238,10 @@ void SeaSplashDetector::simulateSplashEvent(double normX, double normY)
 {
     const double cx = std::clamp(normX, 0.1, 0.9);
     const double cy = std::clamp(normY, 0.1, 0.9);
-    const QRectF box(std::max(0.0, cx - 0.055), std::max(0.0, cy - 0.065), 0.11, 0.13);
+    (void) _updatePictureArea(_videoSink ? _videoSink->videoFrame().toImage() : QImage());
+    const QRectF& area = _area.rect;
+    const QRectF box(area.x() + std::max(0.0, cx - 0.055) * area.width(),
+                     area.y() + std::max(0.0, cy - 0.065) * area.height(), 0.11 * area.width(), 0.13 * area.height());
     _recordSplashEvent(QImage(), box, 0.0, tr("test"), true);
 }
 
@@ -249,7 +349,7 @@ void SeaSplashDetector::_onVideoFrameChanged(const QVideoFrame &frame)
         _splashActive = false;
         _activeBoxNorm = QRectF();
         emit detectionChanged();
-        _setStatus(_enabled ? tr("Sea Splash Watch: ACTIVE — Scanning sea surface") : tr("Sea Splash Watch: OFF"));
+        _setStatus(_enabled ? _watchingText() : tr("Sea Splash Watch: OFF"));
     }
 
     if (!_enabled || !frame.isValid()) {
@@ -273,7 +373,13 @@ void SeaSplashDetector::_onVideoFrameChanged(const QVideoFrame &frame)
         return;
     }
 
-    const QImage small = fullImg.scaled(kGridW, kGridH, Qt::IgnoreAspectRatio, Qt::FastTransformation)
+    if (_updatePictureArea(fullImg)) {
+        _resetBackground();
+    }
+    const QRectF pixelArea(_area.rect.x() * fullImg.width(), _area.rect.y() * fullImg.height(),
+                           _area.rect.width() * fullImg.width(), _area.rect.height() * fullImg.height());
+    const QImage examined = _area.split ? fullImg.copy(pixelArea.toRect()) : fullImg;
+    const QImage small = examined.scaled(kGridW, kGridH, Qt::IgnoreAspectRatio, Qt::FastTransformation)
                              .convertToFormat(QImage::Format_RGB888);
 
     // Sensitivity thresholds: (deltaLuma, minFoamLuma, maxSat, minBlobPixels)
@@ -327,7 +433,7 @@ void SeaSplashDetector::_onVideoFrameChanged(const QVideoFrame &frame)
     if (_warmupFrames < 8) {
         ++_warmupFrames;
         if (_warmupFrames == 8) {
-            _setStatus(tr("Sea Splash Watch: ACTIVE — Scanning sea surface"));
+            _setStatus(_watchingText());
         }
         return;
     }
@@ -430,13 +536,20 @@ void SeaSplashDetector::_onVideoFrameChanged(const QVideoFrame &frame)
         const QString size = (pictureShare < 0.005)
                                  ? QStringLiteral("small")
                                  : ((pictureShare < 0.02) ? QStringLiteral("medium") : QStringLiteral("large"));
-        _recordSplashEvent(fullImg, QRectF(bx, by, bw, bh), confidence, size, false);
+        const QRectF& area = _area.rect;
+        const QRectF frameBox(area.x() + bx * area.width(), area.y() + by * area.height(), bw * area.width(),
+                              bh * area.height());
+        _recordSplashEvent(fullImg, frameBox, confidence, size, false);
     }
 }
 
-SeaSplashDetector::GeoResult SeaSplashDetector::_geolocateNormalizedPixel(double normX, double normY, int frameW, int frameH) const
+SeaSplashDetector::GeoResult SeaSplashDetector::_geolocateNormalizedPixel(double normX, double normY, double areaW,
+                                                                          double areaH) const
 {
     GeoResult res;
+    if (!_area.wholePicture) {
+        return res;
+    }
     if (!_vehicle || !_vehicle->coordinate().isValid()) {
         return res;
     }
@@ -454,7 +567,7 @@ SeaSplashDetector::GeoResult SeaSplashDetector::_geolocateNormalizedPixel(double
     const double cameraDownRad = -csv->lastGimbalPitch() * kDegToRad;
 
     const CameraFov fov = _cameraFov();
-    const double aspect = (frameW > 0 && frameH > 0) ? (static_cast<double>(frameH) / frameW) : (9.0 / 16.0);
+    const double aspect = (areaW > 0.0 && areaH > 0.0) ? (areaH / areaW) : (9.0 / 16.0);
     const QPointF offset = LensCalibration::instance()->offsetAt(
         std::clamp(normX, 0.0, 1.0), std::clamp(normY, 0.0, 1.0), aspect, fov.hfovDeg, fov.reported);
 
@@ -547,7 +660,10 @@ void SeaSplashDetector::_recordSplashEvent(const QImage &frameImg, const QRectF 
     const QPointF center = boxNorm.center();
     const int fw = frameImg.isNull() ? 1920 : frameImg.width();
     const int fh = frameImg.isNull() ? 1080 : frameImg.height();
-    const GeoResult geo = _geolocateNormalizedPixel(center.x(), center.y(), fw, fh);
+    const QRectF& area = _area.rect;
+    const GeoResult geo =
+        _geolocateNormalizedPixel((center.x() - area.x()) / area.width(), (center.y() - area.y()) / area.height(),
+                                  fw * area.width(), fh * area.height());
 
     const QString evidencePath = _saveAnnotatedEvidence(frameImg, boxNorm, geo, utcMs, utcStr);
 

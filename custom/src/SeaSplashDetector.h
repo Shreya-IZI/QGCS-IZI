@@ -4,6 +4,7 @@
 #include <QtCore/QObject>
 #include <QtCore/QPointer>
 #include <QtCore/QRectF>
+#include <QtCore/QSize>
 #include <QtCore/QString>
 #include <QtCore/QTimer>
 #include <QtCore/QVariantList>
@@ -29,6 +30,7 @@ class SeaSplashDetector : public QObject
     Q_PROPERTY(QVideoSink*  videoSink       READ videoSink       WRITE setVideoSink       NOTIFY videoSinkChanged)
     Q_PROPERTY(bool         enabled         READ enabled         WRITE setEnabled         NOTIFY enabledChanged)
     Q_PROPERTY(int          sensitivity     READ sensitivity     WRITE setSensitivity     NOTIFY configChanged) // 0=Low, 1=Medium, 2=High
+    Q_PROPERTY(DaylightSide daylightSide    READ daylightSide    WRITE setDaylightSide    NOTIFY daylightSideChanged)
     Q_PROPERTY(bool         splashActive    READ splashActive    NOTIFY detectionChanged)
     Q_PROPERTY(QRectF       activeBoxNorm   READ activeBoxNorm   NOTIFY detectionChanged) // normalized [0..1] bounding box
     Q_PROPERTY(QVariantMap  latestSplash    READ latestSplash    NOTIFY detectionChanged)
@@ -36,6 +38,15 @@ class SeaSplashDetector : public QObject
     Q_PROPERTY(QString      statusText      READ statusText      NOTIFY statusTextChanged)
 
 public:
+    /// Which half of the camera's dual split view shows the daylight picture. The maker does not document it.
+    enum class DaylightSide
+    {
+        Unknown,
+        Left,
+        Right
+    };
+    Q_ENUM(DaylightSide)
+
     explicit SeaSplashDetector(QObject *parent = nullptr);
     ~SeaSplashDetector() override;
 
@@ -54,6 +65,10 @@ public:
     void setEnabled(bool enabled);
     void setSensitivity(int level);
 
+    DaylightSide daylightSide() const { return _daylightSide; }
+
+    void setDaylightSide(DaylightSide side);
+
     Q_INVOKABLE void clearSplashEvents();
     Q_INVOKABLE void dismissActiveAlert();
     /// Shows a test event on screen without logging it or sending anything to the drone
@@ -63,6 +78,7 @@ signals:
     void videoSinkChanged();
     void enabledChanged();
     void configChanged();
+    void daylightSideChanged();
     void detectionChanged();
     void splashEventsChanged();
     void statusTextChanged();
@@ -98,13 +114,28 @@ private:
         double hfovDeg = 0.0;
     };
 
+    /// Part of the video that is examined
+    struct PictureArea
+    {
+        bool split = false;  ///< The camera shows its dual split view
+        DaylightSide side = DaylightSide::Unknown;
+        QSize frameSize;
+        QRectF rect = QRectF(0.0, 0.0, 1.0, 1.0);  ///< In fractions of the frame
+        bool wholePicture = true;  ///< The area shows everything the daylight camera sees, so positions can be located
+    };
+
+    /// Finds the daylight picture in the frame. Returns true if the area changed.
+    bool _updatePictureArea(const QImage& frame);
+    /// The text shown while watching, with the reason if splashes cannot be located
+    QString _watchingText() const;
     /// Forgets the current candidate patch
     void _resetCandidate();
     CameraFov _cameraFov() const;
     double _heightAboveSeaM() const;
     /// True while the picture shifts because of the camera, zoom or drone rather than the sea
     bool _cameraMoving(qint64 nowMs);
-    GeoResult _geolocateNormalizedPixel(double normX, double normY, int frameW, int frameH) const;
+    /// @param normX, normY Position in the examined area, whose size in pixels is areaW x areaH
+    GeoResult _geolocateNormalizedPixel(double normX, double normY, double areaW, double areaH) const;
     QString _saveAnnotatedEvidence(const QImage &frameImg, const QRectF &boxNorm, const GeoResult &geo, qint64 utcMs, const QString &utcStr) const;
     void _forwardSplashToVehicle(const GeoResult &geo, const QString &utcStr) const;
     void _logSplashEvent(const GeoResult& geo, const QString& evidencePath, double confidence, const QString& size,
@@ -142,4 +173,6 @@ private:
     double _candNormY = 0.5;
     std::deque<CameraPose> _poseHistory;
     QTimer _videoWatchdog;
+    PictureArea _area;
+    DaylightSide _daylightSide = DaylightSide::Unknown;
 };

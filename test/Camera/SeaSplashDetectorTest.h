@@ -18,6 +18,9 @@ private slots:
     void _locatesSplash();
     void _correctsLensDistortion();
     void _noLocationNearHorizon();
+    void _splitViewFindsAndLocatesSplash_data();
+    void _splitViewFindsAndLocatesSplash();
+    void _splitViewWithoutKnownLayoutGivesNoLocation();
 
 private:
     void _pointGimbal(double pitchDeg, double yawDeg, bool yawFromNose);
@@ -25,4 +28,5 @@ private:
 
     std::unique_ptr<QTemporaryDir> _saveDir;
     QVariant _previousSavePath;
+    QString _previousCameraView;
 };

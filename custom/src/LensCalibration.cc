@@ -7,6 +7,7 @@
 #include <QtCore/QSettings>
 #include <QtCore/QUrl>
 #include <QtCore/QtMath>
+
 #include <cmath>
 
 #include "CompanyPayloadInterface.h"
@@ -108,8 +109,9 @@ QString LensCalibration::_load(const QJsonObject& json)
         usable = model.directionAt(x, y, direction);
     }
     if (!usable) {
-        return tr("This calibration does not describe the whole picture. Take new pictures, some with the board in "
-                  "the corners.");
+        return tr(
+            "This calibration does not describe the whole picture. Take new pictures, some with the board in "
+            "the corners.");
     }
 
     _model = model;

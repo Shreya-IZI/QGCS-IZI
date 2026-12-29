@@ -1,11 +1,18 @@
 #include "SeaSplashDetectorTest.h"
 
+#include <QtCore/QRegularExpression>
 #include <QtCore/QtMath>
+#include <QtGui/QImage>
+#include <QtGui/QPainter>
+#include <QtMultimedia/QVideoFrame>
+#include <QtMultimedia/QVideoSink>
 #include <QtPositioning/QGeoCoordinate>
+
 #include <cmath>
 
 #include "AppSettings.h"
 #include "CompanyCsvLogger.h"
+#include "CompanyPayloadInterface.h"
 #include "LensCalibration.h"
 #include "LensCalibrationTest.h"
 #include "MockLink.h"
@@ -18,6 +25,32 @@ UT_REGISTER_TEST(SeaSplashDetectorTest, TestLabel::Integration, TestLabel::Vehic
 namespace {
 constexpr double kNominalHfovDeg = 67.4;
 constexpr double kAspect = 9.0 / 16.0;
+constexpr QPointF kSplash(0.8, 0.7);         ///< In the daylight picture
+constexpr QPointF kThermalSplash(0.3, 0.3);  ///< In the thermal picture, larger than the real one
+
+/// The camera's split view with each picture 960 x 540, or filling the height if there are no bars
+QImage splitFrame(bool daylightLeft, bool bars, bool splash)
+{
+    QImage frame(1920, 1080, QImage::Format_RGB32);
+    frame.fill(Qt::black);
+    QPainter painter(&frame);
+    const double top = bars ? 270.0 : 0.0;
+    const double height = bars ? 540.0 : 1080.0;
+    const QRectF daylight(daylightLeft ? 0.0 : 960.0, top, 960.0, height);
+    const QRectF thermal(daylightLeft ? 960.0 : 0.0, top, 960.0, height);
+    painter.fillRect(daylight, QColor(40, 70, 90));
+    painter.fillRect(thermal, QColor(70, 70, 70));
+    if (splash) {
+        const auto draw = [&painter](const QRectF& picture, const QPointF& at, double size) {
+            painter.fillRect(QRectF(picture.x() + at.x() * 960.0 - size / 2.0,
+                                    picture.y() + at.y() * picture.height() - size / 2.0, size, size),
+                             Qt::white);
+        };
+        draw(daylight, kSplash, 60.0);
+        draw(thermal, kThermalSplash, 120.0);
+    }
+    return frame;
+}
 }  // namespace
 
 void SeaSplashDetectorTest::init()
@@ -28,6 +61,9 @@ void SeaSplashDetectorTest::init()
     Fact* const savePath = SettingsManager::instance()->appSettings()->savePath();
     _previousSavePath = savePath->rawValue();
     savePath->setRawValue(_saveDir->path());
+    // Frames are converted without a GPU
+    ignoreLogMessage("default", QtWarningMsg, QRegularExpression("No RHI backend"));
+    _previousCameraView = CompanyPayloadInterface::instance()->cameraView();
     // Both follow the active vehicle from the moment they exist
     (void) CompanyCsvLogger::instance();
     (void) SeaSplashDetector::instance();
@@ -40,7 +76,12 @@ void SeaSplashDetectorTest::init()
 void SeaSplashDetectorTest::cleanup()
 {
     LensCalibration::instance()->remove();
-    SeaSplashDetector::instance()->clearSplashEvents();
+    SeaSplashDetector* const detector = SeaSplashDetector::instance();
+    detector->setEnabled(false);
+    detector->setVideoSink(nullptr);
+    detector->setDaylightSide(SeaSplashDetector::DaylightSide::Unknown);
+    detector->clearSplashEvents();
+    CompanyPayloadInterface::instance()->setCameraView(_previousCameraView);
     SettingsManager::instance()->appSettings()->savePath()->setRawValue(_previousSavePath);
     VehicleTestManualConnect::cleanup();
 }
@@ -140,4 +181,71 @@ void SeaSplashDetectorTest::_noLocationNearHorizon()
     _pointGimbal(-10.0, 0.0, false);
     SeaSplashDetector::instance()->simulateSplashEvent(0.5, 0.1);
     QVERIFY(!SeaSplashDetector::instance()->latestSplash().value("hasGeo").toBool());
+}
+
+void SeaSplashDetectorTest::_splitViewFindsAndLocatesSplash_data()
+{
+    QTest::addColumn<bool>("daylightLeft");
+    QTest::newRow("daylight left") << true;
+    QTest::newRow("daylight right") << false;
+}
+
+void SeaSplashDetectorTest::_splitViewFindsAndLocatesSplash()
+{
+    QFETCH(bool, daylightLeft);
+    _pointGimbal(-45.0, 30.0, false);
+    CompanyPayloadInterface::instance()->setCameraView("DUAL");
+    SeaSplashDetector* const detector = SeaSplashDetector::instance();
+    detector->setDaylightSide(daylightLeft ? SeaSplashDetector::DaylightSide::Left
+                                           : SeaSplashDetector::DaylightSide::Right);
+    QVideoSink sink;
+    detector->setVideoSink(&sink);
+    detector->setEnabled(true);
+
+    QTRY_VERIFY_WITH_TIMEOUT(
+        [&]() {
+            sink.setVideoFrame(QVideoFrame(splitFrame(daylightLeft, true, false)));
+            return detector->statusText().contains("ACTIVE");
+        }(),
+        TestTimeout::longMs());
+    QVERIFY(!detector->statusText().contains("no locations"));
+    QTRY_VERIFY_WITH_TIMEOUT(
+        [&]() {
+            sink.setVideoFrame(QVideoFrame(splitFrame(daylightLeft, true, true)));
+            return !detector->splashEvents().isEmpty();
+        }(),
+        TestTimeout::longMs());
+
+    // The box is drawn over the whole frame, on the daylight picture
+    const QPointF centre = detector->activeBoxNorm().center();
+    QCOMPARE_LT(qAbs(centre.x() - ((daylightLeft ? 0.0 : 0.5) + 0.5 * kSplash.x())), 0.01);
+    QCOMPARE_LT(qAbs(centre.y() - (0.25 + 0.5 * kSplash.y())), 0.01);
+
+    const QRectF picture(daylightLeft ? 0.0 : 0.5, 0.25, 0.5, 0.5);
+    const double x = (centre.x() - picture.x()) / picture.width();
+    const double y = (centre.y() - picture.y()) / picture.height();
+    const double tanHalfH = std::tan(qDegreesToRadians(0.5 * kNominalHfovDeg));
+    _compareWithExpected((2.0 * x - 1.0) * tanHalfH, (2.0 * y - 1.0) * tanHalfH * kAspect, -45.0, 30.0);
+}
+
+void SeaSplashDetectorTest::_splitViewWithoutKnownLayoutGivesNoLocation()
+{
+    _pointGimbal(-45.0, 30.0, false);
+    CompanyPayloadInterface::instance()->setCameraView("DUAL");
+    SeaSplashDetector* const detector = SeaSplashDetector::instance();
+    QVideoSink sink;
+    detector->setVideoSink(&sink);
+    const auto located = [&](bool bars) {
+        sink.setVideoFrame(QVideoFrame(splitFrame(true, bars, false)));
+        detector->simulateSplashEvent();
+        return detector->latestSplash().value("hasGeo").toBool();
+    };
+
+    QVERIFY(!located(true));
+    detector->setDaylightSide(SeaSplashDetector::DaylightSide::Left);
+    QVERIFY(!located(false));
+    QVERIFY(located(true));
+    CompanyPayloadInterface::instance()->setCameraView("EO");
+    detector->setDaylightSide(SeaSplashDetector::DaylightSide::Unknown);
+    QVERIFY(located(false));
 }
