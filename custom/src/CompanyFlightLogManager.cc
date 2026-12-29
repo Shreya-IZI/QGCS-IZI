@@ -11,8 +11,6 @@
 #include "MAVLinkProtocol.h"
 #include "QGCFileHelper.h"
 #include "QGCFormat.h"
-#include "MissionItem.h"
-#include "MissionManager.h"
 #include "QGCLoggingCategory.h"
 #include "QmlObjectListModel.h"
 #include "SettingsManager.h"
@@ -33,24 +31,6 @@
 #include <QtNetwork/QNetworkRequest>
 
 QGC_LOGGING_CATEGORY(CompanyFlightLogManagerLog, "Company.FlightLogManager")
-
-namespace {
-
-QString missionCommandName(MAV_CMD command)
-{
-    switch (command) {
-    case MAV_CMD_NAV_TAKEOFF:
-        return QStringLiteral("TAKEOFF");
-    case MAV_CMD_NAV_LAND:
-        return QStringLiteral("LAND");
-    case MAV_CMD_NAV_RETURN_TO_LAUNCH:
-        return QStringLiteral("RTL");
-    default:
-        return QStringLiteral("WAYPOINT");
-    }
-}
-
-}
 
 Q_APPLICATION_STATIC(CompanyFlightLogManager, _companyFlightLogManagerInstance);
 
@@ -469,35 +449,6 @@ void CompanyFlightLogManager::_checkTelemetryFileGrowth()
     }
 
     _monitorDownloadProgress();
-}
-
-QVariantList CompanyFlightLogManager::vehicleMissionWaypoints() const
-{
-    QVariantList waypoints;
-    if (!_vehicle || !_vehicle->missionManager()) {
-        return waypoints;
-    }
-    const QList<MissionItem*> &items = _vehicle->missionManager()->missionItems();
-    for (const MissionItem *item : items) {
-        // ArduPilot keeps the home position as item 0
-        if (!item || (item->sequenceNumber() == 0 && _vehicle->apmFirmware())) {
-            continue;
-        }
-        const QGeoCoordinate coordinate = item->coordinate();
-        if (!coordinate.isValid() || (qFuzzyIsNull(coordinate.latitude()) && qFuzzyIsNull(coordinate.longitude()))) {
-            continue;
-        }
-        waypoints.append(QVariantMap{
-            {QStringLiteral("lat"), coordinate.latitude()},
-            {QStringLiteral("lng"), coordinate.longitude()},
-            {QStringLiteral("alt"), item->param7()},
-            {QStringLiteral("command"), missionCommandName(item->command())},
-        });
-        if (waypoints.size() >= kMaxMissionWaypoints) {
-            break;
-        }
-    }
-    return waypoints;
 }
 
 void CompanyFlightLogManager::refresh()

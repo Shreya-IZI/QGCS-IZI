@@ -67,6 +67,8 @@ signals:
     void splashEventsChanged();
     void statusTextChanged();
     void splashDetected(double latitude, double longitude, double distanceM, const QString &timestampUtc);
+    /// Every real splash, including those without a known location. The location keys are left out in that case.
+    void splashRecorded(const QVariantMap& splash);
 
 private slots:
     void _onVideoFrameChanged(const QVideoFrame &frame);
@@ -105,8 +107,8 @@ private:
     GeoResult _geolocateNormalizedPixel(double normX, double normY, int frameW, int frameH) const;
     QString _saveAnnotatedEvidence(const QImage &frameImg, const QRectF &boxNorm, const GeoResult &geo, qint64 utcMs, const QString &utcStr) const;
     void _forwardSplashToVehicle(const GeoResult &geo, const QString &utcStr) const;
-    void _logSplashEvent(const GeoResult &geo, const QString &evidencePath, double confidence, const QString &size,
-                         qint64 utcMs, const QString &utcStr) const;
+    void _logSplashEvent(const GeoResult& geo, const QString& evidencePath, double confidence, const QString& size,
+                         qint64 utcMs, const QString& utcStr);
     void _recordSplashEvent(const QImage &frameImg, const QRectF &boxNorm, double confidence, const QString &size, bool simulated);
 
     QPointer<QVideoSink> _videoSink;

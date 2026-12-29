@@ -13,6 +13,7 @@
 #include "PpkGpsLogger.h"
 #include "SeaSplashDetector.h"
 #include "SurveyFlightParameters.h"
+#include "VehicleMissionMonitor.h"
 #include "VisionLinkLocalDb.h"
 #include "VisionLinkSyncWorker.h"
 #include "GremsyVioPayloadAdapter.h"
@@ -140,11 +141,16 @@ void CustomPlugin::createRootWindow(QQmlApplicationEngine *qmlEngine)
     CompanyNetworkSettings::instance()->initDroneHostTracking();
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "CompanyDataOutput", CompanyDataOutput::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "CompanyPayloadInterface", CompanyPayloadInterface::instance());
-    qmlRegisterSingletonInstance("Company.UI", 1, 0, "FleetSyncManager", new FleetSyncManager(qGuiApp));
+    auto* fleetSync = new FleetSyncManager(qGuiApp);
+    (void) connect(SeaSplashDetector::instance(), &SeaSplashDetector::splashRecorded, fleetSync,
+                   &FleetSyncManager::reportSplash);
+    qmlRegisterSingletonInstance("Company.UI", 1, 0, "FleetSyncManager", fleetSync);
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "FlightLogAnalyzer", FlightLogAnalyzer::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "ImageAcquisitionManager", ImageAcquisitionManager::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "PpkGpsLogger", PpkGpsLogger::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "SeaSplashDetector", SeaSplashDetector::instance());
+    qmlRegisterSingletonInstance("Company.UI", 1, 0, "VehicleMissionMonitor",
+                                 VehicleMissionMonitor::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "VisionLinkLocalDb", VisionLinkLocalDb::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "VisionLinkSyncWorker", VisionLinkSyncWorker::instance());
     qmlRegisterType<SurveyFlightParameters>("Company.UI", 1, 0, "SurveyFlightParameters");

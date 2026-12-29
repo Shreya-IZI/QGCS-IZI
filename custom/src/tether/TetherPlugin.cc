@@ -12,6 +12,7 @@
 #include "QGCMapEngineManager.h"
 #include "QGCPalette.h"
 #include "SettingsManager.h"
+#include "VehicleMissionMonitor.h"
 #include "VideoSettings.h"
 
 #include <QtCore/QApplicationStatic>
@@ -109,6 +110,8 @@ void TetherPlugin::createRootWindow(QQmlApplicationEngine *qmlEngine)
     // Register Common Singletons
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "CompanyCsvLogger", CompanyCsvLogger::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "CompanyFlightLogManager", CompanyFlightLogManager::instance());
+    qmlRegisterSingletonInstance("Company.UI", 1, 0, "VehicleMissionMonitor",
+                                 VehicleMissionMonitor::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "CompanyNetworkSettings", CompanyNetworkSettings::instance());
     CompanyNetworkSettings::instance()->initDroneHostTracking();
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "FleetSyncManager", new FleetSyncManager(qGuiApp));

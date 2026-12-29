@@ -254,6 +254,8 @@ set(CUSTOM_COMMON_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/PpkGpsLogger.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SurveyFlightParameters.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SurveyFlightParameters.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/VehicleMissionMonitor.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/VehicleMissionMonitor.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/VisionLinkLocalDb.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/VisionLinkLocalDb.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/VisionLinkSyncWorker.cc

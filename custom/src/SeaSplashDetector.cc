@@ -426,7 +426,9 @@ void SeaSplashDetector::_onVideoFrameChanged(const QVideoFrame &frame)
         const double compact = static_cast<double>(bestCount) / ((bestMaxX - bestMinX + 1) * (bestMaxY - bestMinY + 1));
         const double confidence = 0.5 * steady + 0.5 * std::min(1.0, compact / 0.7);
         const double pictureShare = static_cast<double>(bestCount) / (kGridW * kGridH);
-        const QString size = (pictureShare < 0.005) ? tr("small") : ((pictureShare < 0.02) ? tr("medium") : tr("large"));
+        const QString size = (pictureShare < 0.005)
+                                 ? QStringLiteral("small")
+                                 : ((pictureShare < 0.02) ? QStringLiteral("medium") : QStringLiteral("large"));
         _recordSplashEvent(fullImg, QRectF(bx, by, bw, bh), confidence, size, false);
     }
 }
@@ -593,8 +595,8 @@ void SeaSplashDetector::_recordSplashEvent(const QImage &frameImg, const QRectF 
     }
 }
 
-void SeaSplashDetector::_logSplashEvent(const GeoResult &geo, const QString &evidencePath, double confidence,
-                                        const QString &size, qint64 utcMs, const QString &utcStr) const
+void SeaSplashDetector::_logSplashEvent(const GeoResult& geo, const QString& evidencePath, double confidence,
+                                        const QString& size, qint64 utcMs, const QString& utcStr)
 {
     // Forward splash coordinates & trigger event over MAVLink so it is recorded in .tlog and onboard .bin
     _forwardSplashToVehicle(geo, utcStr);
@@ -620,6 +622,21 @@ void SeaSplashDetector::_logSplashEvent(const GeoResult &geo, const QString &evi
             utcMs
         );
     }
+
+    QVariantMap report{
+        {QStringLiteral("detectedAt"),
+         QDateTime::fromMSecsSinceEpoch(utcMs, QTimeZone::UTC).toString(Qt::ISODateWithMs)},
+        {QStringLiteral("size"), size},
+        {QStringLiteral("droneName"), _vehicle ? QStringLiteral("UAS #%1").arg(_vehicle->id()) : QString()},
+        {QStringLiteral("photoPath"), evidencePath},
+    };
+    if (geo.valid) {
+        report.insert(QStringLiteral("lat"), geo.coord.latitude());
+        report.insert(QStringLiteral("lng"), geo.coord.longitude());
+        report.insert(QStringLiteral("distanceM"), geo.groundDistM);
+        report.insert(QStringLiteral("approximate"), geo.approximate);
+    }
+    emit splashRecorded(report);
 
     // Persist AI detection event locally in SQLite and queue for VisionLink cloud sync
     if (VisionLinkLocalDb *localDb = VisionLinkLocalDb::instance()) {

@@ -177,8 +177,6 @@ public:
     [[nodiscard]] QString telemetrySavePath() const;
     [[nodiscard]] QString onboardLogSavePath() const;
 
-    /// Positions of the mission stored on the active vehicle, which is the one actually being flown.
-    Q_INVOKABLE QVariantList vehicleMissionWaypoints() const;
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void downloadSelected();
     Q_INVOKABLE void selectAll(bool select);
@@ -255,6 +253,5 @@ private:
     int       _retryCount = 0;
 
     static constexpr int kMaxDownloadRetries = 3;
-    static constexpr int kMaxMissionWaypoints = 200;
     static constexpr int kPostFlightSyncDelayMs = 2500;
 };

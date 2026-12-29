@@ -303,6 +303,7 @@ ApplicationWindow {
                     }
                     onCloseMissionRequested: mainWindow._openMapView()
                     onMissionUploaded: {
+                        mainWindow._missionFromOtherProgram = false
                         mainWindow._pendingVehicleMissionClear = false
                         dashboardView.enableMissionMapOverlay()
                     }
@@ -568,6 +569,37 @@ ApplicationWindow {
     property bool   _pendingVehicleMissionClear: false
     property string _missionCompleteDetail:      ""
 
+    // True while the vehicle holds a mission that was not uploaded from this app's planner
+    property bool   _missionFromOtherProgram:    false
+
+    function _flownMissionName() {
+        return _missionFromOtherProgram ? qsTr("UAS #%1 Mission (other program)").arg(CompanyTelemetry.vehicleId)
+                                        : missionsView.exportFleetPlanName()
+    }
+
+    Connections {
+        target: VehicleMissionMonitor
+        function onExternalMissionFound(waypoints) {
+            mainWindow._missionFromOtherProgram = true
+            // A mission already being flown is reported by onReloaded instead
+            if (!mainWindow._missionWasRunning) {
+                missionsView.recordMissionPlan(mainWindow._flownMissionName(), waypoints)
+            }
+        }
+        function onReloaded(waypoints) {
+            if (mainWindow._missionWasRunning) {
+                FleetSyncManager.updateMission(mainWindow._flownMissionName(), waypoints)
+            }
+        }
+    }
+
+    Connections {
+        target: QGroundControl.multiVehicleManager
+        function onActiveVehicleChanged() {
+            mainWindow._missionFromOtherProgram = false
+        }
+    }
+
     function _checkMissionStarted() {
         var mode = (CompanyTelemetry.flightMode || "").toUpperCase()
         // "Auto RTL" ends a mission and "Autotune" is not one
@@ -575,10 +607,12 @@ ApplicationWindow {
             && mode.indexOf("RTL") === -1 && mode.indexOf("TUNE") === -1
         if (!CompanyTelemetry.armed || !missionMode) return
         if (!mainWindow._missionWasRunning) {
-            var flown = CompanyFlightLogManager.vehicleMissionWaypoints()
-            FleetSyncManager.startMission(missionsView.exportFleetPlanName(),
+            var flown = VehicleMissionMonitor.waypoints()
+            FleetSyncManager.startMission(mainWindow._flownMissionName(),
                                           flown.length > 0 ? flown : missionsView.exportFleetWaypoints(),
                                           CompanyCsvLogger.currentDroneTimeMs - Date.now())
+            // Another program may have replaced the mission unnoticed; onReloaded corrects the report
+            VehicleMissionMonitor.reload()
         }
         mainWindow._missionWasRunning = true
         dashboardView.enableMissionMapOverlay()

@@ -342,7 +342,10 @@ Item {
         if (waypoints.length === 0) {
             return;
         }
-        var planName = root.exportFleetPlanName();
+        root.recordMissionPlan(root.exportFleetPlanName(), waypoints);
+    }
+
+    function recordMissionPlan(planName, waypoints) {
         var ownerId = (FleetSession.user && FleetSession.user.id) ? String(FleetSession.user.id) : "local-operator";
         var vehicleLabel = root._activeVehicle ? ("UAS #" + root._activeVehicle.id) : "";
 

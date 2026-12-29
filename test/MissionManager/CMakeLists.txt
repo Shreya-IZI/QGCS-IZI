@@ -31,6 +31,7 @@ target_sources(${CMAKE_PROJECT_NAME}
         SurveyFlightParametersTest.cc SurveyFlightParametersTest.h
         TransectStyleComplexItemTestBase.cc TransectStyleComplexItemTestBase.h
         TransectStyleComplexItemTest.cc TransectStyleComplexItemTest.h
+        VehicleMissionMonitorTest.cc VehicleMissionMonitorTest.h
         VisualMissionItemTest.cc VisualMissionItemTest.h
 )
 
@@ -100,4 +101,5 @@ add_qgc_test(SpeedSectionTest LABELS Unit MissionManager)
 add_qgc_test(StructureScanComplexItemTest LABELS Unit MissionManager RESOURCE_LOCK PlanViewSettings)
 add_qgc_test(SurveyComplexItemTest LABELS Unit MissionManager RESOURCE_LOCK PlanViewSettings)
 add_qgc_test(SurveyFlightParametersTest LABELS Unit MissionManager RESOURCE_LOCK PlanViewSettings)
+add_qgc_test(VehicleMissionMonitorTest LABELS Integration MissionManager)
 add_qgc_test(TransectStyleComplexItemTest LABELS Unit MissionManager RESOURCE_LOCK PlanViewSettings)

@@ -28,7 +28,9 @@ constexpr qint64 MAX_LOG_FILE_SIZE = 2048LL * 1024 * 1024;
 constexpr int NETWORK_TRANSFER_TIMEOUT_MS = 300000;
 constexpr int MAX_PILOT_HISTORY = 1000;
 constexpr int MAX_PENDING_MISSIONS = 500;
-constexpr int MISSION_RETRY_INTERVAL_MS = 30000;
+constexpr int MAX_PENDING_SPLASHES = 500;
+constexpr qint64 MAX_SPLASH_PHOTO_SIZE = 15LL * 1024 * 1024;
+constexpr int REPORT_RETRY_INTERVAL_MS = 30000;
 constexpr quint64 MIN_TLOG_TIMESTAMP_US = 1500000000000000ULL;
 constexpr quint64 MAX_TLOG_TIMESTAMP_US = 2200000000000000ULL;
 
@@ -81,9 +83,46 @@ QDateTime onboardLogTime(const QFileInfo &fileInfo)
     return named.isValid() ? named : fileInfo.lastModified();
 }
 
+QString pendingReportsPath(const QString& fileName)
+{
+    return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + u'/' + fileName;
+}
+
 QString pendingMissionsPath()
 {
-    return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/fleet_pending_missions.json");
+    return pendingReportsPath(QStringLiteral("fleet_pending_missions.json"));
+}
+
+QString pendingSplashesPath()
+{
+    return pendingReportsPath(QStringLiteral("fleet_pending_splashes.json"));
+}
+
+QJsonArray loadPendingReports(const QString& path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).array() : QJsonArray();
+}
+
+void savePendingReports(const QString& path, const QJsonArray& reports)
+{
+    (void) QDir().mkpath(QFileInfo(path).absolutePath());
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(QJsonDocument(reports).toJson(QJsonDocument::Compact)) < 0 ||
+        !file.commit()) {
+        qCWarning(FleetSyncManagerLog) << "Could not store pending reports:" << file.errorString();
+    }
+}
+
+/// The first report that belongs to the pilot. Not an object if there is none.
+QJsonValue firstPendingReport(const QJsonArray& reports, const QString& pilotId)
+{
+    for (const QJsonValue& pending : reports) {
+        if (pending.toObject().value(QStringLiteral("owner")).toString() == pilotId) {
+            return pending;
+        }
+    }
+    return QJsonValue();
 }
 
 QString remoteLogKey(const QString &fileName, qint64 size)
@@ -114,12 +153,13 @@ FleetSyncManager::FleetSyncManager(QObject *parent)
 
     _apiBaseUrl = baseUrl;
 
-    QFile pendingFile(pendingMissionsPath());
-    if (pendingFile.open(QIODevice::ReadOnly)) {
-        _pendingMissions = QJsonDocument::fromJson(pendingFile.readAll()).array();
-    }
-    _missionRetryTimer.setInterval(MISSION_RETRY_INTERVAL_MS);
+    _pendingMissions = loadPendingReports(pendingMissionsPath());
+    _missionRetryTimer.setInterval(REPORT_RETRY_INTERVAL_MS);
     (void) connect(&_missionRetryTimer, &QTimer::timeout, this, &FleetSyncManager::_sendPendingMissions);
+
+    _pendingSplashes = loadPendingReports(pendingSplashesPath());
+    _splashRetryTimer.setInterval(REPORT_RETRY_INTERVAL_MS);
+    (void) connect(&_splashRetryTimer, &QTimer::timeout, this, &FleetSyncManager::_sendPendingSplashes);
 }
 
 void FleetSyncManager::_setBusy(bool busy)
@@ -186,6 +226,7 @@ void FleetSyncManager::fetchLogs(const QString &accessToken)
                     }
                 }
                 _logs = logs;
+                _deletedLogs = document.object().value(QStringLiteral("deletedLogs")).toArray().toVariantList();
                 emit logsChanged();
                 _setErrorMessage(QString());
             }
@@ -327,6 +368,7 @@ void FleetSyncManager::setCurrentPilot(const QString &userId, const QString &acc
     _currentPilotId = userId;
     _currentPilotToken = accessToken;
     _sendPendingMissions();
+    _sendPendingSplashes();
 
     // Entries are "<ms since epoch> <user id>", with an empty id while nobody is signed in
     QSettings settings;
@@ -347,10 +389,6 @@ void FleetSyncManager::startMission(const QString &planName, const QVariantList 
     if (_currentPilotId.isEmpty()) {
         return;
     }
-    if (waypoints.isEmpty()) {
-        qCWarning(FleetSyncManagerLog) << "Mission started without any known waypoints; not reported";
-        return;
-    }
 
     _activeMission = QJsonObject{
         {QStringLiteral("missionId"), QUuid::createUuid().toString(QUuid::WithoutBraces)},
@@ -361,12 +399,32 @@ void FleetSyncManager::startMission(const QString &planName, const QVariantList 
         {QStringLiteral("droneClockOffsetMs"), droneClockOffsetMs},
     };
     _activeMissionOwner = _currentPilotId;
+    // Without waypoints the report waits for updateMission()
+    if (!waypoints.isEmpty()) {
+        _queueActiveMission();
+    }
+}
+
+void FleetSyncManager::updateMission(const QString& planName, const QVariantList& waypoints)
+{
+    const QJsonArray updated = QJsonArray::fromVariantList(waypoints);
+    if (_activeMission.isEmpty() || updated.isEmpty() ||
+        _activeMission.value(QStringLiteral("waypoints")).toArray() == updated) {
+        return;
+    }
+    _activeMission[QStringLiteral("name")] = planName;
+    _activeMission[QStringLiteral("waypoints")] = updated;
     _queueActiveMission();
 }
 
 void FleetSyncManager::completeMission()
 {
     if (_activeMission.isEmpty()) {
+        return;
+    }
+    if (_activeMission.value(QStringLiteral("waypoints")).toArray().isEmpty()) {
+        qCWarning(FleetSyncManagerLog) << "Mission flown without any known waypoints; not reported";
+        _activeMission = QJsonObject();
         return;
     }
     _activeMission[QStringLiteral("status")] = QStringLiteral("completed");
@@ -397,13 +455,7 @@ void FleetSyncManager::_queueActiveMission()
 
 void FleetSyncManager::_savePendingMissions() const
 {
-    const QString path = pendingMissionsPath();
-    (void) QDir().mkpath(QFileInfo(path).absolutePath());
-    QSaveFile file(path);
-    if (!file.open(QIODevice::WriteOnly)
-        || file.write(QJsonDocument(_pendingMissions).toJson(QJsonDocument::Compact)) < 0 || !file.commit()) {
-        qCWarning(FleetSyncManagerLog) << "Could not store pending mission reports:" << file.errorString();
-    }
+    savePendingReports(pendingMissionsPath(), _pendingMissions);
 }
 
 void FleetSyncManager::_sendPendingMissions()
@@ -411,13 +463,7 @@ void FleetSyncManager::_sendPendingMissions()
     if (_missionInFlight || _apiBaseUrl.isEmpty() || _currentPilotId.isEmpty() || _currentPilotToken.isEmpty()) {
         return;
     }
-    QJsonValue entry;
-    for (const QJsonValue &pending : std::as_const(_pendingMissions)) {
-        if (pending.toObject().value(QStringLiteral("owner")).toString() == _currentPilotId) {
-            entry = pending;
-            break;
-        }
-    }
+    const QJsonValue entry = firstPendingReport(_pendingMissions, _currentPilotId);
     if (!entry.isObject()) {
         _missionRetryTimer.stop();
         return;
@@ -456,6 +502,90 @@ void FleetSyncManager::_sendPendingMissions()
     });
 }
 
+void FleetSyncManager::reportSplash(const QVariantMap& splash)
+{
+    if (_currentPilotId.isEmpty()) {
+        return;
+    }
+    QJsonObject report = QJsonObject::fromVariantMap(splash);
+    report.insert(QStringLiteral("detectionId"), QUuid::createUuid().toString(QUuid::WithoutBraces));
+    _pendingSplashes.append(QJsonObject{
+        {QStringLiteral("owner"), _currentPilotId},
+        {QStringLiteral("report"), report},
+    });
+    while (_pendingSplashes.size() > MAX_PENDING_SPLASHES) {
+        _pendingSplashes.removeFirst();
+    }
+    savePendingReports(pendingSplashesPath(), _pendingSplashes);
+    _sendPendingSplashes();
+}
+
+void FleetSyncManager::_sendPendingSplashes()
+{
+    if (_splashInFlight || _apiBaseUrl.isEmpty() || _currentPilotId.isEmpty() || _currentPilotToken.isEmpty()) {
+        return;
+    }
+    const QJsonValue entry = firstPendingReport(_pendingSplashes, _currentPilotId);
+    if (!entry.isObject()) {
+        _splashRetryTimer.stop();
+        return;
+    }
+
+    const QJsonObject report = entry.toObject().value(QStringLiteral("report")).toObject();
+    auto* multiPart = new QHttpMultiPart(QHttpMultiPart::FormDataType);
+    for (auto field = report.constBegin(); field != report.constEnd(); ++field) {
+        if (field.key() == QStringLiteral("photoPath")) {
+            continue;
+        }
+        QHttpPart part;
+        part.setHeader(QNetworkRequest::ContentDispositionHeader,
+                       QStringLiteral("form-data; name=\"%1\"").arg(field.key()));
+        part.setBody(field.value().toVariant().toString().toUtf8());
+        multiPart->append(part);
+    }
+
+    // The detection is still reported if its photo is missing or too large
+    auto* photo = new QFile(report.value(QStringLiteral("photoPath")).toString(), multiPart);
+    if (photo->exists() && photo->size() <= MAX_SPLASH_PHOTO_SIZE && photo->open(QIODevice::ReadOnly)) {
+        QHttpPart part;
+        part.setHeader(QNetworkRequest::ContentDispositionHeader,
+                       QStringLiteral("form-data; name=\"photo\"; filename=\"splash.jpg\""));
+        part.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("image/jpeg"));
+        part.setBodyDevice(photo);
+        multiPart->append(part);
+    }
+
+    _splashInFlight = true;
+    _splashRetryTimer.start();
+    QNetworkRequest request(QUrl(_apiBaseUrl + QStringLiteral("/fleet/splashes")));
+    request.setRawHeader("Authorization", QByteArrayLiteral("Bearer ") + _currentPilotToken.toUtf8());
+    request.setTransferTimeout(NETWORK_TRANSFER_TIMEOUT_MS);
+    QNetworkReply* reply = _networkAccessManager.post(request, multiPart);
+    multiPart->setParent(reply);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, entry]() {
+        reply->deleteLater();
+        _splashInFlight = false;
+        const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const bool stored = reply->error() == QNetworkReply::NoError && statusCode >= 200 && statusCode < 300;
+        // Retrying cannot help a report the server calls invalid
+        const bool invalid = statusCode == 400;
+        if (!stored && !invalid) {
+            return;
+        }
+        if (invalid) {
+            qCWarning(FleetSyncManagerLog) << "Splash report rejected:" << reply->readAll();
+        }
+        for (qsizetype i = 0; i < _pendingSplashes.size(); ++i) {
+            if (_pendingSplashes.at(i) == entry) {
+                _pendingSplashes.removeAt(i);
+                savePendingReports(pendingSplashesPath(), _pendingSplashes);
+                break;
+            }
+        }
+        _sendPendingSplashes();
+    });
+}
+
 bool FleetSyncManager::_belongsToCurrentPilot(const QFileInfo &fileInfo) const
 {
     // The pilot of an onboard log is not known, so it belongs to whoever downloaded it
@@ -481,7 +611,7 @@ void FleetSyncManager::_enqueueMissingLocalLogs()
     }
 
     QSet<QString> remoteLogs;
-    for (const QVariant &v : _logs) {
+    for (const QVariant& v : _logs + _deletedLogs) {
         const QVariantMap log = v.toMap();
         remoteLogs.insert(remoteLogKey(log.value(QStringLiteral("originalName")).toString(),
                                        log.value(QStringLiteral("size")).toLongLong()));

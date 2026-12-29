@@ -10,6 +10,7 @@
 #include <QtCore/QStringList>
 #include <QtCore/QTimer>
 #include <QtCore/QVariantList>
+#include <QtCore/QVariantMap>
 #include <QtNetwork/QNetworkAccessManager>
 #include <QtQmlIntegration/QtQmlIntegration>
 
@@ -51,7 +52,13 @@ public:
     /// Reports a flown mission as started. Reports are kept on disk until the server confirms them.
     /// @param droneClockOffsetMs Drone GPS time minus this computer's time, used to match the drone's logs to the mission
     Q_INVOKABLE void startMission(const QString &planName, const QVariantList &waypoints, qint64 droneClockOffsetMs);
+    /// Corrects the mission being flown once it has been read back from the vehicle.
+    Q_INVOKABLE void updateMission(const QString& planName, const QVariantList& waypoints);
     Q_INVOKABLE void completeMission();
+
+public slots:
+    /// Reports a detected splash with its photo. Reports are kept on disk until the server confirms them.
+    void reportSplash(const QVariantMap& splash);
 
 signals:
     void busyChanged();
@@ -71,6 +78,7 @@ private:
     void _queueActiveMission();
     void _savePendingMissions() const;
     void _sendPendingMissions();
+    void _sendPendingSplashes();
     [[nodiscard]] bool _belongsToCurrentPilot(const QFileInfo &fileInfo) const;
     [[nodiscard]] QString _messageFromReply(const QByteArray &body, const QString &fallback) const;
 
@@ -85,12 +93,16 @@ private:
     QJsonArray _pendingMissions;
     QTimer _missionRetryTimer;
     bool _missionInFlight = false;
+    QJsonArray _pendingSplashes;
+    QTimer _splashRetryTimer;
+    bool _splashInFlight = false;
     QString _syncAccessToken;
     QStringList _syncDirectories;
     QString _syncExcludePath;
     QStringList _uploadQueue;
     QSet<QString> _attemptedFiles;
     QVariantList _logs;
+    QVariantList _deletedLogs;  ///< In the server's Deleted Items, so not uploaded again
     bool _busy = false;
     bool _pendingAutoSyncAfterFetch = false;
     bool _uploadingFromQueue = false;
