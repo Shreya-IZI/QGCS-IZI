@@ -5,6 +5,8 @@
 
 target_sources(${CMAKE_PROJECT_NAME}
     PRIVATE
+        ImageAcquisitionManagerTest.cc
+        ImageAcquisitionManagerTest.h
         QGCCameraManagerTest.cc
         QGCCameraManagerTest.h
         VehicleCameraControlTest.cc
@@ -17,6 +19,7 @@ target_sources(${CMAKE_PROJECT_NAME}
 
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
+add_qgc_test(ImageAcquisitionManagerTest LABELS Integration Vehicle)
 add_qgc_test(QGCCameraManagerTest LABELS Integration Vehicle)
 add_qgc_test(VehicleCameraControlTest LABELS Integration Vehicle)
 add_qgc_test(QGCVideoStreamInfoTest LABELS Unit Camera)

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QtCore/QElapsedTimer>
 #include <QtCore/QObject>
 #include <QtCore/QPointer>
 #include <QtCore/QString>
@@ -8,6 +9,8 @@
 #include <QtCore/QVariantMap>
 #include <QtPositioning/QGeoCoordinate>
 
+class QModelIndex;
+class QVideoSink;
 class Vehicle;
 
 /// Manages mission-based image acquisition:
@@ -108,6 +111,8 @@ private slots:
     void _onVehicleCoordinateChanged();
     void _onTimeTriggerTimeout();
     void _onVideoImageFileChanged(const QString &imageFile);
+    void _onDronePhotoReported(const QModelIndex& parent, int first, int last);
+    void _onVideoSinkChanged();
 
 private:
     void _connectVehicle(Vehicle *vehicle);
@@ -117,6 +122,12 @@ private:
     void _sendVehicleTriggerStart();
     void _sendVehicleTriggerStop();
     void _executeCapture();
+    /// Saves the current live video frame into the active mission folder.
+    /// @return the file name, empty without live video
+    QString _saveVideoFrame(const QGeoCoordinate& coord, qint64 utcMs);
+    void _registerMissionImage(const QString& filePath, const QGeoCoordinate& coord, qint64 utcMs);
+    [[nodiscard]] QGeoCoordinate _vehiclePosition() const;
+    void _updateQualitySummary();
 
     QVariantMap _analyzeImageQuality(const QString &filePath) const;
     bool _hasExifGps(const QString &filePath, double *latOut = nullptr, double *lonOut = nullptr, double *altOut = nullptr) const;
@@ -131,6 +142,8 @@ private:
     static double _haversineMeters(double lat1, double lon1, double lat2, double lon2);
 
     QPointer<Vehicle> _vehicle;
+    QPointer<QVideoSink> _videoSink;
+    QElapsedTimer _videoFrameAge;
     QTimer            _intervalTimer;
     bool              _autoTriggerActive = false;
     int               _triggerMode = TriggerDistance;

@@ -206,6 +206,12 @@ qint64 CompanyCsvLogger::snapshotTimeMs()
     return _snapshotTimeMs;
 }
 
+bool CompanyCsvLogger::snapshotTakenRecently() const
+{
+    constexpr qint64 kPhotoReportDelayMs = 2000;
+    return _snapshotTimeAge.isValid() && (_snapshotTimeAge.elapsed() < kPhotoReportDelayMs);
+}
+
 QString CompanyCsvLogger::snapshotFileStamp()
 {
     return QDateTime::fromMSecsSinceEpoch(snapshotTimeMs(), QTimeZone::UTC)

@@ -1,10 +1,5 @@
 #include "ImageAcquisitionManager.h"
 
-#include <algorithm>
-#include <cmath>
-
-#include <cstring>
-
 #include <QtCore/QApplicationStatic>
 #include <QtCore/QDateTime>
 #include <QtCore/QDir>
@@ -21,6 +16,12 @@
 #include <QtGui/QDesktopServices>
 #include <QtGui/QImage>
 #include <QtGui/QQuaternion>
+#include <QtMultimedia/QVideoFrame>
+#include <QtMultimedia/QVideoSink>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
 
 #include "AppSettings.h"
 #include "CompanyCsvLogger.h"
@@ -30,6 +31,9 @@
 #include "GeoTagData.h"
 #include "MultiVehicleManager.h"
 #include "QGCLoggingCategory.h"
+#include "QGCQGeoCoordinate.h"
+#include "QmlObjectListModel.h"
+#include "SeaSplashDetector.h"
 #include "SettingsManager.h"
 #include "Vehicle.h"
 #include "VideoManager.h"
@@ -79,6 +83,10 @@ ImageAcquisitionManager::ImageAcquisitionManager(QObject *parent)
         connect(payload, &CompanyPayloadInterface::snapshotCaptured,
                 this, &ImageAcquisitionManager::_onVideoImageFileChanged);
     }
+
+    (void) connect(SeaSplashDetector::instance(), &SeaSplashDetector::videoSinkChanged, this,
+                   &ImageAcquisitionManager::_onVideoSinkChanged);
+    _onVideoSinkChanged();
 
     refreshMissions();
     if (!_missions.isEmpty()) {
@@ -425,12 +433,15 @@ void ImageAcquisitionManager::_connectVehicle(Vehicle *vehicle)
     _vehicle = vehicle;
     connect(_vehicle, &Vehicle::coordinateChanged,
             this, &ImageAcquisitionManager::_onVehicleCoordinateChanged);
+    (void) connect(_vehicle->cameraTriggerPoints(), &QAbstractItemModel::rowsInserted, this,
+                   &ImageAcquisitionManager::_onDronePhotoReported);
 }
 
 void ImageAcquisitionManager::_disconnectVehicle()
 {
     if (_vehicle) {
         disconnect(_vehicle, nullptr, this, nullptr);
+        (void) disconnect(_vehicle->cameraTriggerPoints(), nullptr, this, nullptr);
         _vehicle = nullptr;
     }
 }
@@ -517,19 +528,16 @@ void ImageAcquisitionManager::_sendVehicleTriggerStop()
 
 void ImageAcquisitionManager::_executeCapture()
 {
-    bool triggered = false;
-    if (VideoManager *vm = VideoManager::instance(); vm && vm->decoding()) {
-        CompanyCsvLogger *csv = CompanyCsvLogger::instance();
-        SettingsManager *settings = SettingsManager::instance();
-        if (csv && settings && settings->appSettings()) {
-            vm->grabImage(QStringLiteral("%1/IZI_SNAP_%2.jpg")
-                              .arg(settings->appSettings()->photoSavePath(), csv->snapshotFileStamp()));
-        } else {
-            vm->grabImage();
-        }
-        triggered = true;
+    CompanyPayloadInterface* payload = CompanyPayloadInterface::instance();
+    CompanyCsvLogger* csv = CompanyCsvLogger::instance();
+    const qint64 utcMs = csv->snapshotTimeMs();
+    const QString savedFile = _saveVideoFrame(_vehiclePosition(), utcMs);
+    bool triggered = !savedFile.isEmpty();
+    // A connected camera logs the photo itself; otherwise the PC copy is the only one
+    if (triggered && (!payload || !payload->cameraConnected())) {
+        csv->logVehicleSnapshot(savedFile, utcMs);
     }
-    if (CompanyPayloadInterface *payload = CompanyPayloadInterface::instance()) {
+    if (payload) {
         payload->triggerSnapshot();
         triggered = true;
     }
@@ -540,7 +548,8 @@ void ImageAcquisitionManager::_executeCapture()
 
     if (triggered) {
         ++_sessionShotCount;
-        _setStatus(tr("Captured shot #%1 in %2").arg(_sessionShotCount).arg(_activeMissionName));
+        _setStatus(savedFile.isEmpty() ? tr("Shot #%1 not saved on this PC: no live video").arg(_sessionShotCount)
+                                       : tr("Captured shot #%1 in %2").arg(_sessionShotCount).arg(_activeMissionName));
         emit triggerStateChanged();
     } else {
         _setStatus(tr("No active camera stream or vehicle connected to capture."));
@@ -563,27 +572,92 @@ void ImageAcquisitionManager::_onVideoImageFileChanged(const QString &imageFile)
         return;
     }
 
-    const qint64 utcMs = CompanyCsvLogger::instance()
-        ? CompanyCsvLogger::instance()->snapshotTimeMs()
-        : QDateTime::currentDateTimeUtc().toMSecsSinceEpoch();
+    _registerMissionImage(destPath, _vehiclePosition(), CompanyCsvLogger::instance()->snapshotTimeMs());
+}
 
-    QGeoCoordinate coord;
-    if (_vehicle && _vehicle->coordinate().isValid()) {
-        coord = _vehicle->coordinate();
-        if (_vehicle->altitudeAMSL()) {
-            coord.setAltitude(_vehicle->altitudeAMSL()->rawValue().toDouble());
-        }
+void ImageAcquisitionManager::_onVideoSinkChanged()
+{
+    if (_videoSink) {
+        (void) disconnect(_videoSink, nullptr, this, nullptr);
     }
+    _videoFrameAge.invalidate();
+    _videoSink = SeaSplashDetector::instance()->videoSink();
+    if (_videoSink) {
+        (void) connect(_videoSink, &QVideoSink::videoFrameChanged, this, [this]() { _videoFrameAge.start(); });
+    }
+}
 
+void ImageAcquisitionManager::_onDronePhotoReported(const QModelIndex& parent, int first, int last)
+{
+    Q_UNUSED(parent);
+    // Photos requested from this app are already saved; this handles the ones a survey mission takes by itself.
+    // They must not be logged as snapshots, because that asks the drone for yet another photo.
+    const bool autoTriggering = _autoTriggerActive && (_triggerMode != TriggerManual);
+    CompanyCsvLogger* csv = CompanyCsvLogger::instance();
+    if (!_vehicle || autoTriggering || csv->snapshotTakenRecently()) {
+        return;
+    }
+    const auto* point = _vehicle->cameraTriggerPoints()->value<QGCQGeoCoordinate*>(last);
+    const QGeoCoordinate coord = point ? point->coordinate() : _vehiclePosition();
+    const QString savedFile = _saveVideoFrame(coord, csv->currentDroneTimeMs());
+    if (savedFile.isEmpty()) {
+        _setStatus(tr("The drone took a photo that is not saved on this PC: no live video"));
+        return;
+    }
+    _sessionShotCount += (last - first) + 1;
+    _setStatus(tr("Drone photo saved as %1 in %2").arg(savedFile, _activeMissionName));
+    emit triggerStateChanged();
+}
+
+QString ImageAcquisitionManager::_saveVideoFrame(const QGeoCoordinate& coord, qint64 utcMs)
+{
+    // The sink keeps its last frame after the stream stops
+    constexpr qint64 kLiveFrameMs = 2000;
+    if (!_videoSink || !_videoFrameAge.isValid() || (_videoFrameAge.elapsed() > kLiveFrameMs)) {
+        return QString();
+    }
+    const QImage image = _videoSink->videoFrame().toImage();
+    if (image.isNull()) {
+        qCWarning(ImageAcquisitionLog) << "Live video frame could not be read";
+        return QString();
+    }
+    _ensureActiveMission();
+    const QString filePath = _nextSequentialImagePath(_activeMissionPath, QStringLiteral("jpg"));
+    if (!image.save(filePath, "JPG", 92)) {
+        qCWarning(ImageAcquisitionLog) << "Failed to save photo:" << filePath;
+        return QString();
+    }
+    _registerMissionImage(filePath, coord, utcMs);
+    return QFileInfo(filePath).fileName();
+}
+
+QGeoCoordinate ImageAcquisitionManager::_vehiclePosition() const
+{
+    if (!_vehicle) {
+        return QGeoCoordinate();
+    }
+    QGeoCoordinate coord = _vehicle->coordinate();
+    if (coord.isValid() && _vehicle->altitudeAMSL()) {
+        coord.setAltitude(_vehicle->altitudeAMSL()->rawValue().toDouble());
+    }
+    return coord;
+}
+
+void ImageAcquisitionManager::_registerMissionImage(const QString& filePath, const QGeoCoordinate& coord, qint64 utcMs)
+{
+    const QString ext = QFileInfo(filePath).suffix().toLower();
     if (_autoGeotagEnabled && coord.isValid() && (ext == QStringLiteral("jpg") || ext == QStringLiteral("jpeg"))) {
-        _writeExifGps(destPath, coord, utcMs, static_cast<uint32_t>(_missionImages.size() + 1));
+        (void) geotagImage(filePath, coord, utcMs);
     }
 
-    const QVariantMap quality = _autoValidateEnabled ? _analyzeImageQuality(destPath) : QVariantMap();
-    _appendGeotagCsvRow(_activeMissionPath, QFileInfo(destPath).fileName(), coord, utcMs, quality);
+    const QVariantMap quality = _analyzeImageQuality(filePath);
+    _appendGeotagCsvRow(_activeMissionPath, QFileInfo(filePath).fileName(), coord, utcMs,
+                        _autoValidateEnabled ? quality : QVariantMap());
 
+    // Only the new image is examined; re-reading the whole folder for every shot would stall the UI on a long survey
+    _missionImages.prepend(quality);
+    _updateQualitySummary();
     refreshMissions();
-    _loadMissionImages();
     _saveMissionManifest();
 }
 
@@ -884,28 +958,38 @@ void ImageAcquisitionManager::_appendGeotagCsvRow(const QString &missionDir, con
 void ImageAcquisitionManager::_loadMissionImages()
 {
     _missionImages.clear();
-    int total = 0;
+    if (!_activeMissionPath.isEmpty()) {
+        const QFileInfoList files =
+            QDir(_activeMissionPath)
+                .entryInfoList(QStringList()
+                                   << QStringLiteral("*.jpg") << QStringLiteral("*.jpeg") << QStringLiteral("*.png"),
+                               QDir::Files, QDir::Time);
+        for (const QFileInfo& fi : files) {
+            _missionImages.append(_analyzeImageQuality(fi.absoluteFilePath()));
+        }
+    }
+    _updateQualitySummary();
+}
+
+void ImageAcquisitionManager::_updateQualitySummary()
+{
     int passed = 0;
     int warnings = 0;
     int failed = 0;
     int geotagged = 0;
-
-    if (!_activeMissionPath.isEmpty()) {
-        QDir dir(_activeMissionPath);
-        const QFileInfoList files = dir.entryInfoList(
-            QStringList() << QStringLiteral("*.jpg") << QStringLiteral("*.jpeg") << QStringLiteral("*.png"),
-            QDir::Files, QDir::Time);
-        for (const QFileInfo &fi : files) {
-            const QVariantMap q = _analyzeImageQuality(fi.absoluteFilePath());
-            _missionImages.append(q);
-            ++total;
-            const QString st = q.value(QStringLiteral("status")).toString();
-            if (st == QStringLiteral("PASS")) ++passed;
-            else if (st == QStringLiteral("WARN")) ++warnings;
-            else ++failed;
-            if (q.value(QStringLiteral("geotagged")).toBool()) ++geotagged;
-        }
+    for (const QVariant& image : std::as_const(_missionImages)) {
+        const QVariantMap q = image.toMap();
+        const QString st = q.value(QStringLiteral("status")).toString();
+        if (st == QStringLiteral("PASS"))
+            ++passed;
+        else if (st == QStringLiteral("WARN"))
+            ++warnings;
+        else
+            ++failed;
+        if (q.value(QStringLiteral("geotagged")).toBool())
+            ++geotagged;
     }
+    const qsizetype total = _missionImages.size();
 
     _qualitySummary.clear();
     _qualitySummary[QStringLiteral("total")] = total;

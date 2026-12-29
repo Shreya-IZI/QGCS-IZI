@@ -82,6 +82,8 @@ public:
     Q_INVOKABLE qint64 liveDroneTimeMs() const { return currentDroneTimeMs(); }
     /// Capture time shared by everything one shutter press produces (file names, CSV, .bin, PPK mark)
     Q_INVOKABLE qint64 snapshotTimeMs();
+    /// True shortly after a photo was requested here, while the drone may still be reporting that same photo
+    [[nodiscard]] bool snapshotTakenRecently() const;
     /// snapshotTimeMs() formatted for photo file names, UTC
     Q_INVOKABLE QString snapshotFileStamp();
     /// Logs a photo using the active vehicle's current position and attitude
