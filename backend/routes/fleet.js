@@ -1,11 +1,13 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { Readable } = require("node:stream");
 const { pipeline } = require("node:stream/promises");
 
 const express = require("express");
 const multer = require("multer");
 
+const { deleteGridFsSafely } = require("../services/deletedItems");
 const { hashFile, readFlightLogTimes } = require("../services/flightLogMetadata");
 const { sanitizePlan } = require("../services/liveTelemetry");
 
@@ -13,6 +15,8 @@ const { sanitizePlan } = require("../services/liveTelemetry");
 const CRITICAL_BATTERY_RATIO = 0.6;
 const MAX_DRONE_CLOCK_OFFSET_MS = 100 * 365 * 24 * 60 * 60 * 1000;
 const MISSION_ID_PATTERN = /^[\w-]{8,64}$/;
+const SPLASH_SIZES = new Set(["small", "medium", "large"]);
+const MAX_SPLASH_PHOTO_BYTES = 15 * 1024 * 1024;
 const ALLOWED_EXTENSIONS = new Set([".bin", ".csv", ".tlog", ".ulg"]);
 
 function serializeUploadedLog(log) {
@@ -82,11 +86,13 @@ function createFleetRouter({
     Drone = null,
     Feedback = null,
     Alert = null,
+    SplashDetection = null,
     gridFsBucket,
     authenticate,
     liveTelemetry,
     settings,
     alertNotifier,
+    deletedItems,
 }) {
     const router = express.Router();
     const uploadOptions = {
@@ -113,6 +119,11 @@ function createFleetRouter({
         });
     }
 
+    const receivePhoto = multer({
+        storage: multer.memoryStorage(),
+        limits: { fileSize: MAX_SPLASH_PHOTO_BYTES, files: 1 },
+    }).single("photo");
+
     async function raiseAlert(user, session, details) {
         const alert = { droneName: session.vehicleName, ...details };
         if (alert.severity === "critical") {
@@ -138,7 +149,10 @@ function createFleetRouter({
     router.use(authenticate);
 
     router.get("/logs", async (req, res) => {
-        const logs = await FlightLog.find({ owner: req.user._id }).sort({ uploadedAt: -1 }).limit(250);
+        const [logs, deletedLogs] = await Promise.all([
+            FlightLog.find({ owner: req.user._id }).sort({ uploadedAt: -1 }).limit(250),
+            deletedItems.findDeletedLogs(req.user._id),
+        ]);
         return res.json({
             logs: logs.map((log) => ({
                 id: log._id.toString(),
@@ -147,6 +161,8 @@ function createFleetRouter({
                 size: log.size,
                 uploadedAt: log.uploadedAt.toISOString(),
             })),
+            // Lets the pilot's app skip these files instead of sending them only to be refused
+            deletedLogs: deletedLogs.map((item) => ({ originalName: item.name, size: item.size })),
         });
     });
 
@@ -165,6 +181,11 @@ function createFleetRouter({
             const existing = await FlightLog.findOne({ owner: req.user._id, sha256 });
             if (existing) {
                 return res.json({ log: serializeUploadedLog(existing), duplicate: true });
+            }
+            if ((await deletedItems.findDeletedLogs(req.user._id, { "document.sha256": sha256 })).length > 0) {
+                return res.status(409).json({
+                    message: "An administrator deleted this flight log. Ask them to restore it from Deleted Items.",
+                });
             }
 
             const uploadStream = gridFsBucket.openUploadStream(originalName, {
@@ -446,6 +467,70 @@ function createFleetRouter({
             status: "open",
         });
         return res.status(201).json({ id: alert._id.toString() });
+    });
+
+    // The app repeats a report until it is confirmed, so the same detection is stored once
+    router.post("/splashes", receivePhoto, async (req, res) => {
+        if (!SplashDetection) {
+            return res.status(503).json({ message: "Splash storage is unavailable." });
+        }
+        const { detectionId, size, droneName } = req.body || {};
+        const detectedAt = new Date(req.body?.detectedAt);
+        if (typeof detectionId !== "string" || !MISSION_ID_PATTERN.test(detectionId)
+            || !SPLASH_SIZES.has(size) || Number.isNaN(detectedAt.getTime())) {
+            return res.status(400).json({ message: "Provide a valid splash ID, time and size." });
+        }
+        const number = (value) => (value === undefined || value === "" ? null : Number(value));
+        const lat = number(req.body.lat);
+        const lng = number(req.body.lng);
+        const distanceM = number(req.body.distanceM);
+        const locationKnown = lat !== null && lng !== null;
+        if ((lat === null) !== (lng === null) || (locationKnown && !(Math.abs(lat) <= 90 && Math.abs(lng) <= 180))
+            || (distanceM !== null && !(distanceM >= 0 && Number.isFinite(distanceM)))) {
+            return res.status(400).json({ message: "Provide a valid splash location." });
+        }
+        const photo = req.file?.buffer;
+        if (photo && photo.subarray(0, 3).toString("hex") !== "ffd8ff") {
+            return res.status(400).json({ message: "The splash photo must be a JPEG image." });
+        }
+
+        const reported = { owner: req.user._id, detectionId };
+        const existing = await SplashDetection.findOne(reported);
+        if (existing) {
+            return res.json({ id: existing._id.toString(), duplicate: true });
+        }
+        let photoGridFsId = null;
+        try {
+            if (photo) {
+                const upload = gridFsBucket.openUploadStream(`splash-${detectionId}.jpg`, {
+                    contentType: "image/jpeg",
+                    metadata: { owner: req.user._id.toString() },
+                });
+                photoGridFsId = upload.id;
+                await pipeline(Readable.from([photo]), upload);
+            }
+            const splash = await SplashDetection.create({
+                ...reported,
+                detectedAt,
+                size,
+                droneName: typeof droneName === "string" ? droneName.trim().slice(0, 80) : "",
+                lat,
+                lng,
+                approximate: locationKnown && req.body.approximate === "true",
+                distanceM: locationKnown ? distanceM : null,
+                photoGridFsId,
+            });
+            return res.status(201).json({ id: splash._id.toString() });
+        } catch (error) {
+            if (photoGridFsId) {
+                await deleteGridFsSafely(gridFsBucket, photoGridFsId);
+            }
+            const stored = error?.code === 11000 ? await SplashDetection.findOne(reported) : null;
+            if (stored) {
+                return res.json({ id: stored._id.toString(), duplicate: true });
+            }
+            throw error;
+        }
     });
 
     router.get("/feedback", async (req, res) => {

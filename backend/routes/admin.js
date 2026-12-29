@@ -3,8 +3,10 @@ const mongoose = require("mongoose");
 const os = require("node:os");
 const path = require("node:path");
 
+const { RETENTION_DAYS, RETENTION_MS, deleteGridFsSafely } = require("../services/deletedItems");
 const { needsVerification } = require("../services/emailVerification");
 const { readFlights } = require("../services/flightTrack");
+const { createReport } = require("../services/reports");
 
 const OBJECT_ID_PATTERN = /^[a-f\d]{24}$/i;
 const ROLES = new Set(["admin", "user"]);
@@ -17,6 +19,8 @@ const DRONE_STATUSES = new Set(["online", "flying", "offline", "maintenance"]);
 const DRONE_FIRMWARES = new Set(["PX4", "ArduPilot", "Other"]);
 const ALERT_SEVERITIES = new Set(["critical", "warning", "info"]);
 const ALERT_STATUSES = new Set(["open", "acknowledged", "resolved"]);
+const DELETED_KINDS = new Set(["log", "mission"]);
+const SPLASH_SIZES = new Set(["small", "medium", "large"]);
 
 function safeUser(user, logStats = undefined) {
     const rpcNumbers = Array.isArray(user.rpcNumbers) && user.rpcNumbers.length > 0
@@ -314,19 +318,6 @@ async function getUserLogStats(FlightLog, ownerId) {
     };
 }
 
-async function deleteGridFsSafely(gridFsBucket, gridFsId) {
-    if (!gridFsBucket || !gridFsId) {
-        return;
-    }
-    try {
-        await gridFsBucket.delete(gridFsId);
-    } catch (error) {
-        if (!/FileNotFound/i.test(error?.message || "")) {
-            throw error;
-        }
-    }
-}
-
 function createAdminRouter({
     User,
     FlightLog,
@@ -335,6 +326,9 @@ function createAdminRouter({
     Feedback = null,
     Alert = null,
     AuditLog = null,
+    DeletedItem = null,
+    SplashDetection = null,
+    deletedItems,
     settings,
     emailVerification,
     gridFsBucket,
@@ -431,6 +425,34 @@ function createAdminRouter({
             pagination: { page, pageSize, total },
             summary: { totalUsers, activeUsers, suspendedUsers, adminUsers },
             currentUserId: req.user._id.toString(),
+        });
+    });
+
+    router.get("/users/:id", async (req, res) => {
+        if (!OBJECT_ID_PATTERN.test(req.params.id)) {
+            return res.status(400).json({ message: "The selected user ID is invalid." });
+        }
+        const user = await User.findById(req.params.id);
+        if (!user) {
+            return res.status(404).json({ message: "User not found." });
+        }
+        const owner = { owner: user._id };
+        const [logCounts, missionCounts, droneCount, openAlertCount, splashCount] = await Promise.all([
+            getUserLogCounts(FlightLog, [user]),
+            getUserMissionCounts(FlightPlan, [user]),
+            Drone ? Drone.countDocuments(owner) : 0,
+            Alert ? Alert.countDocuments({ ...owner, status: "open" }) : 0,
+            SplashDetection ? SplashDetection.countDocuments(owner) : 0,
+        ]);
+        const id = user._id.toString();
+        return res.json({
+            user: {
+                ...safeUser(user, logCounts.get(id) || { count: 0, totalDurationSeconds: 0 }),
+                missionCount: missionCounts.get(id) || 0,
+                droneCount,
+                openAlertCount,
+                splashCount,
+            },
         });
     });
 
@@ -739,6 +761,14 @@ function createAdminRouter({
         }
 
         await FlightLog.deleteMany({ owner: user._id });
+        await deletedItems.purgeOwner(user._id);
+        if (SplashDetection) {
+            const splashes = await SplashDetection.find({ owner: user._id }).select("photoGridFsId").lean();
+            for (const splash of splashes) {
+                await deleteGridFsSafely(gridFsBucket, splash.photoGridFsId);
+            }
+            await SplashDetection.deleteMany({ owner: user._id });
+        }
         if (Drone) await Drone.deleteMany({ owner: user._id });
         if (FlightPlan) await FlightPlan.deleteMany({ owner: user._id });
         if (Alert) await Alert.deleteMany({ owner: user._id });
@@ -887,21 +917,17 @@ function createAdminRouter({
             return res.status(400).json({ message: "The selected user or flight log ID is invalid." });
         }
 
-        const log = await FlightLog.findOne({ _id: req.params.logId, owner: req.params.id });
+        const [log] = await FlightLog.find({ _id: req.params.logId, owner: req.params.id }).lean();
         if (!log) {
             return res.status(404).json({ message: "Flight log not found." });
         }
-        if (!gridFsBucket) {
-            return res.status(503).json({ message: "Flight-log storage is unavailable; the log was not deleted." });
-        }
 
-        await deleteGridFsSafely(gridFsBucket, log.gridFsId);
-        await FlightLog.deleteMany({ _id: log._id, owner: req.params.id });
+        await deletedItems.moveToBin("log", [log], req.user);
         await recordAudit({
             actor: req.user,
             targetUserId: log.owner,
             action: "log.deleted",
-            details: `Deleted flight log ${log.originalName}`,
+            details: `Moved flight log ${log.originalName} to Deleted Items`,
         });
         return res.json({ deleted: true });
     });
@@ -915,25 +941,18 @@ function createAdminRouter({
         if (logIds.length === 0) {
             return res.status(400).json({ message: "Select at least one flight log to delete." });
         }
-        if (!gridFsBucket) {
-            return res.status(503).json({ message: "Flight-log storage is unavailable." });
-        }
 
         const logs = await FlightLog.find({ _id: { $in: logIds }, owner: req.params.id }).lean();
-        for (const log of logs) {
-            await deleteGridFsSafely(gridFsBucket, log.gridFsId);
-        }
-        const matchedIds = logs.map((log) => log._id);
-        if (matchedIds.length > 0) {
-            await FlightLog.deleteMany({ _id: { $in: matchedIds }, owner: req.params.id });
+        const deletedCount = await deletedItems.moveToBin("log", logs, req.user);
+        if (deletedCount > 0) {
             await recordAudit({
                 actor: req.user,
                 targetUserId: req.params.id,
                 action: "log.bulk_deleted",
-                details: `Deleted ${matchedIds.length} flight log(s)`,
+                details: `Moved ${deletedCount} flight log(s) to Deleted Items`,
             });
         }
-        return res.json({ deletedCount: matchedIds.length });
+        return res.json({ deletedCount });
     });
 
     router.get("/logs", async (req, res) => {
@@ -980,24 +999,17 @@ function createAdminRouter({
         if (logIds.length === 0) {
             return res.status(400).json({ message: "Select at least one flight log to delete." });
         }
-        if (!gridFsBucket) {
-            return res.status(503).json({ message: "Flight-log storage is unavailable." });
-        }
 
         const logs = await FlightLog.find({ _id: { $in: logIds } }).lean();
-        for (const log of logs) {
-            await deleteGridFsSafely(gridFsBucket, log.gridFsId);
-        }
-        const matchedIds = logs.map((log) => log._id);
-        if (matchedIds.length > 0) {
-            await FlightLog.deleteMany({ _id: { $in: matchedIds } });
+        const deletedCount = await deletedItems.moveToBin("log", logs, req.user);
+        if (deletedCount > 0) {
             await recordAudit({
                 actor: req.user,
                 action: "log.bulk_deleted",
-                details: `Deleted ${matchedIds.length} flight log(s) globally`,
+                details: `Moved ${deletedCount} flight log(s) to Deleted Items`,
             });
         }
-        return res.json({ deletedCount: matchedIds.length });
+        return res.json({ deletedCount });
     });
 
     router.get("/live-flights", async (req, res) => {
@@ -1382,21 +1394,158 @@ function createAdminRouter({
         if (!FlightPlan || !OBJECT_ID_PATTERN.test(req.params.missionId)) {
             return res.status(400).json({ message: "Invalid mission ID." });
         }
-        const deletedDoc = await FlightPlan.findByIdAndDelete(req.params.missionId);
-        let deletedCount = deletedDoc ? 1 : 0;
-        let targetUserId = deletedDoc?.owner?.toString() || req.params.missionId;
-        if (!deletedDoc) {
-            // Backwards compatibility if a caller passes userId
-            const result = await FlightPlan.deleteMany({ owner: req.params.missionId });
-            deletedCount = result.deletedCount || 0;
-        }
+        const [mission] = await FlightPlan.find({ _id: req.params.missionId }).lean();
+        // Backwards compatibility if a caller passes userId
+        const missions = mission ? [mission] : await FlightPlan.find({ owner: req.params.missionId }).lean();
+        const deletedCount = await deletedItems.moveToBin("mission", missions, req.user);
         await recordAudit({
             actor: req.user,
-            targetUserId,
+            targetUserId: mission?.owner?.toString() || req.params.missionId,
             action: "mission.deleted",
-            details: deletedDoc ? `Removed saved mission plan (${deletedDoc.name})` : "Removed saved mission plan",
+            details: `Moved ${mission ? `mission ${mission.name}` : `${deletedCount} mission(s)`} to Deleted Items`,
         });
         return res.json({ deletedCount });
+    });
+
+    /* 6. Deleted Items */
+    router.get("/deleted-items", async (req, res) => {
+        const page = Number(req.query.page ?? 1);
+        const pageSize = Number(req.query.pageSize ?? 25);
+        const { kind = "all" } = req.query;
+        if (!Number.isSafeInteger(page) || page < 1 || page > 100000 || !ALLOWED_LOG_PAGE_SIZES.has(pageSize)) {
+            return res.status(400).json({ message: "Choose a valid page and page size." });
+        }
+        if (kind !== "all" && !DELETED_KINDS.has(kind)) {
+            return res.status(400).json({ message: "Choose flight logs or missions." });
+        }
+        if (!DeletedItem) {
+            return res.json({ items: [], retentionDays: RETENTION_DAYS, pagination: { page, pageSize, total: 0 } });
+        }
+        const filter = kind === "all" ? {} : { kind };
+        const [items, total] = await Promise.all([
+            DeletedItem.find(filter).select("-document").sort({ deletedAt: -1 }).skip((page - 1) * pageSize).limit(pageSize).lean(),
+            DeletedItem.countDocuments(filter),
+        ]);
+        const owners = await User.find({ _id: { $in: [...new Set(items.map((item) => item.owner.toString()))] } })
+            .select("username email").lean();
+        const ownerMap = new Map(owners.map((user) => [user._id.toString(), user]));
+        return res.json({
+            retentionDays: RETENTION_DAYS,
+            pagination: { page, pageSize, total },
+            items: items.map((item) => ({
+                id: item._id.toString(),
+                kind: item.kind,
+                name: item.name,
+                size: item.size ?? null,
+                username: ownerMap.get(item.owner.toString())?.username || "Unknown",
+                deletedBy: item.deletedBy,
+                deletedAt: item.deletedAt.toISOString(),
+                expiresAt: new Date(item.deletedAt.getTime() + RETENTION_MS).toISOString(),
+            })),
+        });
+    });
+
+    router.post("/deleted-items/:id/restore", async (req, res) => {
+        if (!OBJECT_ID_PATTERN.test(req.params.id)) {
+            return res.status(400).json({ message: "Invalid deleted item ID." });
+        }
+        const item = await deletedItems.restore(req.params.id);
+        await recordAudit({
+            actor: req.user,
+            targetUserId: item.owner,
+            action: `${item.kind}.restored`,
+            details: `Restored ${item.name}`,
+        });
+        return res.json({ restored: true });
+    });
+
+    router.delete("/deleted-items/:id", async (req, res) => {
+        if (!OBJECT_ID_PATTERN.test(req.params.id)) {
+            return res.status(400).json({ message: "Invalid deleted item ID." });
+        }
+        const item = await deletedItems.purgeOne(req.params.id);
+        await recordAudit({
+            actor: req.user,
+            targetUserId: item.owner,
+            action: `${item.kind}.permanently_deleted`,
+            details: `Permanently deleted ${item.name}`,
+        });
+        return res.json({ deleted: true });
+    });
+
+    /* Splash Detections */
+    router.get("/splashes", async (req, res) => {
+        const page = Number(req.query.page ?? 1);
+        const pageSize = Number(req.query.pageSize ?? 25);
+        const { userId = "all", size = "all" } = req.query;
+        if (!Number.isSafeInteger(page) || page < 1 || page > 100000 || !ALLOWED_LOG_PAGE_SIZES.has(pageSize)) {
+            return res.status(400).json({ message: "Choose a valid page and page size." });
+        }
+        if ((userId !== "all" && !OBJECT_ID_PATTERN.test(userId)) || (size !== "all" && !SPLASH_SIZES.has(size))) {
+            return res.status(400).json({ message: "Choose a valid user and splash size." });
+        }
+        if (!SplashDetection) {
+            return res.json({ splashes: [], pagination: { page, pageSize, total: 0 } });
+        }
+        const filter = { ...(userId !== "all" && { owner: userId }), ...(size !== "all" && { size }) };
+        const [splashes, total] = await Promise.all([
+            SplashDetection.find(filter).sort({ detectedAt: -1 }).skip((page - 1) * pageSize).limit(pageSize).lean(),
+            SplashDetection.countDocuments(filter),
+        ]);
+        const owners = await User.find({ _id: { $in: [...new Set(splashes.map((splash) => splash.owner.toString()))] } })
+            .select("username email").lean();
+        const ownerMap = new Map(owners.map((user) => [user._id.toString(), user]));
+        return res.json({
+            pagination: { page, pageSize, total },
+            splashes: splashes.map((splash) => ({
+                id: splash._id.toString(),
+                username: ownerMap.get(splash.owner.toString())?.username || "Unknown",
+                droneName: splash.droneName || "",
+                detectedAt: splash.detectedAt.toISOString(),
+                size: splash.size,
+                lat: splash.lat ?? null,
+                lng: splash.lng ?? null,
+                approximate: Boolean(splash.approximate),
+                distanceM: splash.distanceM ?? null,
+                hasPhoto: Boolean(splash.photoGridFsId),
+            })),
+        });
+    });
+
+    router.get("/splashes/:id/photo", async (req, res, next) => {
+        if (!SplashDetection || !OBJECT_ID_PATTERN.test(req.params.id)) {
+            return res.status(400).json({ message: "Invalid splash ID." });
+        }
+        const splash = await SplashDetection.findById(req.params.id);
+        if (!splash?.photoGridFsId || !gridFsBucket) {
+            return res.status(404).json({ message: "This splash has no photo." });
+        }
+        res.setHeader("Content-Type", "image/jpeg");
+        res.setHeader("Cache-Control", "private, max-age=86400");
+        const photo = gridFsBucket.openDownloadStream(splash.photoGridFsId);
+        photo.on("error", (error) => (res.headersSent ? res.destroy(error) : next(error)));
+        return photo.pipe(res);
+    });
+
+    /* Reports */
+    router.get("/reports/:type", async (req, res) => {
+        const { format, from, to, timeZone } = req.query;
+        const userId = req.query.userId === undefined || req.query.userId === "all" ? null : req.query.userId;
+        if (userId && !OBJECT_ID_PATTERN.test(userId)) {
+            return res.status(400).json({ message: "The selected user ID is invalid." });
+        }
+        const report = await createReport({ User, FlightLog, FlightPlan }, {
+            type: req.params.type, format, userId, from, to, timeZone,
+        });
+        await recordAudit({
+            actor: req.user,
+            targetUserId: userId,
+            action: "report.exported",
+            details: `Exported ${report.name}`,
+        });
+        res.setHeader("Content-Type", report.contentType);
+        res.setHeader("Content-Disposition", `attachment; filename="${report.name}"`);
+        return res.send(report.body);
     });
 
     /* 7. Alerts */

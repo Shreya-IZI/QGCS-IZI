@@ -5,16 +5,18 @@ const mongoose = require("mongoose");
 const { createApp } = require("./app");
 const Alert = require("./models/Alert");
 const AuditLog = require("./models/AuditLog");
+const DeletedItem = require("./models/DeletedItem");
 const Drone = require("./models/Drone");
 const Feedback = require("./models/Feedback");
 const FlightLog = require("./models/FlightLog");
 const FlightPlan = require("./models/FlightPlan");
+const SplashDetection = require("./models/SplashDetection");
 const SystemSetting = require("./models/SystemSetting");
 const User = require("./models/User");
 const { createMailer } = require("./services/mailer");
 const { archiveOldLogs } = require("./services/systemSettings");
 
-const ARCHIVE_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const CLEANUP_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 const {
     MONGODB_URI: mongoUri,
@@ -70,14 +72,20 @@ async function start() {
         Alert,
         AuditLog,
         SystemSetting,
+        DeletedItem,
+        SplashDetection,
         gridFsBucket,
         jwtSecret,
         mailer,
     });
-    const runArchive = () => archiveOldLogs(FlightLog, app.locals.settings)
-        .catch((error) => console.error(`Old flight logs could not be archived (${error?.name || "UnknownError"}).`));
-    runArchive();
-    setInterval(runArchive, ARCHIVE_INTERVAL_MS).unref();
+    const runCleanup = () => {
+        archiveOldLogs(FlightLog, app.locals.settings)
+            .catch((error) => console.error(`Old flight logs could not be archived (${error?.name || "UnknownError"}).`));
+        app.locals.deletedItems.purgeExpired()
+            .catch((error) => console.error(`Old deleted items could not be removed (${error?.name || "UnknownError"}).`));
+    };
+    runCleanup();
+    setInterval(runCleanup, CLEANUP_INTERVAL_MS).unref();
     const host = process.env.HOST || "127.0.0.1";
     const server = app.listen(port, host, () => {
         console.log(`IZI Fleet API listening on http://${host}:${port}`);

@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { Readable, Writable } = require("node:stream");
 const test = require("node:test");
+const { strFromU8, unzipSync } = require("fflate");
 const request = require("supertest");
 
 const { createApp } = require("../app");
@@ -22,10 +23,39 @@ async function registerVerified(app, credentials) {
     });
 }
 
-function createTestApp({ mailer, FlightPlan, SystemSetting, openDownloadStream } = {}) {
+function createMemoryModel() {
+    const items = [];
+    const read = (item, path) => path.split(".").reduce((value, key) => value?.[key], item);
+    const matches = (filter) => items.filter((item) => Object.entries(filter).every(([key, value]) => (
+        value?.$lt ? item[key] < value.$lt : String(read(item, key)) === String(value))));
+    const query = (results) => ({
+        select() { return this; },
+        sort() { return this; },
+        skip(count) { results = results.slice(count); return this; },
+        limit(count) { results = results.slice(0, count); return this; },
+        lean: async () => results,
+    });
+    return {
+        items,
+        find: (filter) => query(matches(filter)),
+        findOne: async (filter) => matches(filter)[0] || null,
+        findById: async (id) => matches({ _id: id })[0] || null,
+        countDocuments: async (filter) => matches(filter).length,
+        create: async (fields) => {
+            const item = { _id: (items.length + 1).toString(16).padStart(24, "d"), ...fields };
+            items.push(item);
+            return item;
+        },
+        deleteOne: async (filter) => { items.splice(items.indexOf(matches(filter)[0]), 1); },
+        deleteMany: async (filter) => { matches(filter).forEach((item) => items.splice(items.indexOf(item), 1)); },
+    };
+}
+
+function createTestApp({ mailer, FlightPlan, SystemSetting, SplashDetection, openDownloadStream } = {}) {
     const users = [];
     const logs = [];
     const deletedGridFsIds = [];
+    const DeletedItem = createMemoryModel();
     let nextUserId = 1;
     const matchesFilter = (user, filter) => Object.entries(filter).every(([key, value]) => {
         if (key === "$or") {
@@ -202,6 +232,14 @@ function createTestApp({ mailer, FlightPlan, SystemSetting, openDownloadStream }
             }
             return { deletedCount: matchingLogs.length };
         },
+        collection: {
+            insertOne: async (log) => {
+                if (logs.some((stored) => stored._id === log._id || (log.sha256 && stored.sha256 === log.sha256))) {
+                    throw Object.assign(new Error("Duplicate key"), { code: 11000 });
+                }
+                logs.push(log);
+            },
+        },
     };
 
     const app = createApp({
@@ -209,6 +247,8 @@ function createTestApp({ mailer, FlightPlan, SystemSetting, openDownloadStream }
         FlightPlan,
         FlightLog,
         SystemSetting,
+        DeletedItem,
+        SplashDetection,
         Alert: {
             findOne: async () => null,
             _items: [],
@@ -260,7 +300,7 @@ function createTestApp({ mailer, FlightPlan, SystemSetting, openDownloadStream }
             }
             : mailer,
     });
-    return { app, users, logs, deletedGridFsIds };
+    return { app, users, logs, deletedGridFsIds, DeletedItem };
 }
 
 test("registration hashes the password and allows username or email login", async () => {
@@ -643,7 +683,7 @@ test("user-wise and global flight log filtering, pagination, and bulk delete wor
         .send({ logIds: ["333333333333333333333331"] });
     assert.equal(bulkDelete.status, 200);
     assert.equal(bulkDelete.body.deletedCount, 1);
-    assert.ok(deletedGridFsIds.includes("gfs-1"));
+    assert.deepEqual(deletedGridFsIds, []);
     assert.equal(logs.length, 1);
 });
 
@@ -1294,4 +1334,150 @@ test("a second disarmed flight controller with the same ID does not end a flight
     assert.equal(flights.length, 1);
     assert.deepEqual([flights[0].startedAt, flights[0].durationSeconds, flights[0].maxAltitudeM], ["2026-12-10T08:00:05.000Z", 6.5, 10]);
     assert.ok(flights[0].points.every((point) => point[1] === 20.78 && point[3] === 10));
+});
+
+test("deleted logs can be restored for 30 days before their files are removed", async () => {
+    const { app, users, logs, deletedGridFsIds, DeletedItem } = createTestApp();
+    const as = await registerAdmin(app, users);
+    const owner = users[0]._id;
+    const log = {
+        _id: "444444444444444444444441", owner, gridFsId: "gfs-1", originalName: "flight.tlog", size: 10, sha256: "abc",
+        recordedAt: new Date("2026-12-08T10:00:00Z"), uploadedAt: new Date("2026-12-08T11:00:00Z"),
+    };
+    const remove = async () => assert.equal((await as("delete", `/api/admin/users/${owner}/logs/${log._id}`)).status, 200);
+    const listed = async () => (await as("get", "/api/admin/deleted-items")).body.items;
+    logs.push(log);
+
+    await remove();
+    assert.equal(logs.length, 0);
+    assert.deepEqual(deletedGridFsIds, []);
+    let [item] = await listed();
+    assert.equal(item.name, "flight.tlog");
+    assert.equal(new Date(item.expiresAt) - new Date(item.deletedAt), 30 * 24 * 60 * 60 * 1000);
+
+    assert.equal((await as("post", `/api/admin/deleted-items/${item.id}/restore`)).status, 200);
+    assert.deepEqual(logs, [log]);
+    assert.equal((await listed()).length, 0);
+
+    // A file that was uploaded again cannot be restored over the new copy
+    await remove();
+    logs.push({ ...log, _id: "444444444444444444444442", gridFsId: "gfs-2" });
+    [item] = await listed();
+    assert.equal((await as("post", `/api/admin/deleted-items/${item.id}/restore`)).status, 409);
+    assert.equal((await listed()).length, 1);
+
+    assert.equal(await app.locals.deletedItems.purgeExpired(), 0);
+    DeletedItem.items[0].deletedAt = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000);
+    assert.equal(await app.locals.deletedItems.purgeExpired(), 1);
+    assert.deepEqual(deletedGridFsIds, ["gfs-1"]);
+
+    logs.pop();
+    logs.push(log);
+    await remove();
+    [item] = await listed();
+    assert.equal((await as("delete", `/api/admin/deleted-items/${item.id}`)).status, 200);
+    assert.deepEqual(deletedGridFsIds, ["gfs-1", "gfs-1"]);
+    assert.equal((await as("post", `/api/admin/deleted-items/${item.id}/restore`)).status, 404);
+});
+
+test("a log cannot be uploaded again while it is in Deleted Items", async () => {
+    const { app, users, logs } = createTestApp();
+    const pilot = (await registerVerified(app, PILOT)).body;
+    const pilotId = users[0]._id;
+    const as = await registerAdmin(app, users);
+    const bearer = `Bearer ${pilot.token}`;
+    const upload = (name, text) => request(app).post("/api/fleet/logs").set("Authorization", bearer)
+        .attach("file", Buffer.from(text), name);
+    const list = async () => (await request(app).get("/api/fleet/logs").set("Authorization", bearer)).body;
+
+    assert.equal((await upload("other.tlog", "flight two")).status, 201);
+    assert.equal((await upload("flight.tlog", "flight one")).status, 201);
+    assert.equal((await as("delete", `/api/admin/users/${pilotId}/logs/${logs[1]._id}`)).status, 200);
+
+    const refused = await upload("renamed.tlog", "flight one");
+    assert.equal(refused.status, 409);
+    assert.match(refused.body.message, /Deleted Items/);
+    assert.equal(logs.length, 1);
+    assert.deepEqual((await list()).deletedLogs, [{ originalName: "flight.tlog", size: 10 }]);
+
+    const [item] = (await as("get", "/api/admin/deleted-items")).body.items;
+    assert.equal((await as("post", `/api/admin/deleted-items/${item.id}/restore`)).status, 200);
+    assert.equal((await upload("flight.tlog", "flight one")).body.duplicate, true);
+
+    const restored = logs.find((log) => log.originalName === "flight.tlog");
+    await as("delete", `/api/admin/users/${pilotId}/logs/${restored._id}`);
+    const [again] = (await as("get", "/api/admin/deleted-items")).body.items;
+    assert.equal((await as("delete", `/api/admin/deleted-items/${again.id}`)).status, 200);
+    assert.equal((await upload("flight.tlog", "flight one")).status, 201);
+});
+
+test("splash reports are stored once and shown to administrators with their photo", async () => {
+    const SplashDetection = createMemoryModel();
+    const { app, users } = createTestApp({ SplashDetection });
+    const pilot = (await registerVerified(app, PILOT)).body;
+    const as = await registerAdmin(app, users);
+    const jpeg = Buffer.from("ffd8ffe000", "hex");
+    const report = (fields, photo) => {
+        const post = request(app).post("/api/fleet/splashes").set("Authorization", `Bearer ${pilot.token}`);
+        Object.entries(fields).forEach(([key, value]) => post.field(key, value));
+        return photo ? post.attach("photo", photo, "splash.jpg") : post;
+    };
+    const splash = { detectionId: "splash-1", detectedAt: "2026-12-10T08:00:00.000Z", size: "medium" };
+    const located = { ...splash, lat: "20.78", lng: "86.95", distanceM: "142.5", approximate: "true" };
+
+    assert.equal((await report(located, jpeg)).status, 201);
+    assert.equal((await report(located, jpeg)).body.duplicate, true);
+    assert.equal((await report({ ...splash, detectionId: "splash-2" })).status, 201);
+    assert.equal((await report({ ...splash, detectionId: "splash-3", lat: "20.78" })).status, 400);
+    assert.equal((await report({ ...located, detectionId: "splash-3", lat: "120" })).status, 400);
+    assert.equal((await report({ ...splash, detectionId: "splash-3", size: "huge" })).status, 400);
+    assert.equal((await report({ ...splash, detectionId: "splash-3" }, Buffer.from("<svg/>"))).status, 400);
+
+    const { splashes } = (await as("get", "/api/admin/splashes")).body;
+    assert.equal(splashes.length, 2);
+    const [first, second] = splashes;
+    assert.deepEqual([first.lat, first.lng, first.distanceM, first.approximate, first.size], [20.78, 86.95, 142.5, true, "medium"]);
+    assert.equal(first.username, PILOT.username);
+    assert.equal(second.lat, null);
+    assert.equal((await as("get", `/api/admin/splashes/${first.id}/photo`)).headers["content-type"], "image/jpeg");
+    assert.equal((await as("get", `/api/admin/splashes/${second.id}/photo`)).status, 404);
+    assert.equal((await as("get", "/api/admin/splashes?size=huge")).status, 400);
+});
+
+test("reports are exported to Excel and PDF", async () => {
+    const { app, users, logs } = createTestApp();
+    const as = await registerAdmin(app, users);
+    const owner = users[0]._id;
+    const recordedAt = new Date("2026-12-08T20:00:00Z");
+    logs.push(
+        { _id: "555555555555555555555551", owner, originalName: "=1+1 <a>.tlog", fileFormat: ".tlog", durationSeconds: 5400, recordedAt },
+        { _id: "555555555555555555555552", owner, originalName: "same.csv", fileFormat: ".csv", durationSeconds: 5400, recordedAt },
+    );
+    const download = (path) => as("get", `/api/admin/reports/${path}`).buffer(true).parse((res, done) => {
+        const chunks = [];
+        res.on("data", (chunk) => chunks.push(chunk));
+        res.on("end", () => done(null, Buffer.concat(chunks)));
+    });
+    const sheet = async (path) => {
+        const { status, body } = await download(path);
+        assert.equal(status, 200);
+        return strFromU8(unzipSync(body)["xl/worksheets/sheet1.xml"]);
+    };
+
+    // The .csv covers the same flight as the .tlog
+    assert.match(await sheet("flight-hours?format=xlsx"), /<v>1\.5<\/v>/);
+    assert.match(await sheet("flight-hours?format=xlsx&from=2026-12-09T00:00:00Z"), /<v>0<\/v>/);
+    const logSheet = await sheet("logs?format=xlsx&timeZone=Asia/Kolkata");
+    assert.match(logSheet, /=1\+1 &lt;a&gt;\.tlog/);
+    assert.doesNotMatch(logSheet, /<f>/);
+    assert.match(logSheet, /2026-12-09 01:30/);
+
+    const pdf = await download("logs?format=pdf");
+    assert.equal(pdf.headers["content-type"], "application/pdf");
+    assert.equal(pdf.body.subarray(0, 5).toString(), "%PDF-");
+
+    for (const path of ["logs?format=doc", "unknown?format=pdf", "logs?format=pdf&timeZone=Mars", "logs?format=pdf&from=x"]) {
+        assert.equal((await as("get", `/api/admin/reports/${path}`)).status, 400);
+    }
+    assert.equal((await as("get", `/api/admin/reports/logs?format=pdf&userId=${"9".repeat(24)}`)).status, 404);
 });

@@ -9,6 +9,7 @@ const { createAdminRouter } = require("./routes/admin");
 const { createAuthRouter } = require("./routes/auth");
 const { createFleetRouter } = require("./routes/fleet");
 const { createAlertNotifier } = require("./services/alertNotifier");
+const { createDeletedItems } = require("./services/deletedItems");
 const { createEmailVerification } = require("./services/emailVerification");
 const { createLiveTelemetryStore } = require("./services/liveTelemetry");
 const { createSettingsStore } = require("./services/systemSettings");
@@ -22,6 +23,8 @@ function createApp({
     Alert = null,
     AuditLog = null,
     SystemSetting = null,
+    DeletedItem = null,
+    SplashDetection = null,
     gridFsBucket,
     jwtSecret,
     mailer = null,
@@ -34,6 +37,8 @@ function createApp({
         onChange: ({ telemetryStaleSeconds }) => liveTelemetry.setStaleSeconds(telemetryStaleSeconds),
     });
     app.locals.settings = settings;
+    const deletedItems = createDeletedItems({ DeletedItem, FlightLog, FlightPlan, gridFsBucket });
+    app.locals.deletedItems = deletedItems;
     const authLimiter = rateLimit({
         windowMs: 15 * 60 * 1000,
         limit: 20,
@@ -96,10 +101,12 @@ function createApp({
         Drone,
         Feedback,
         Alert,
+        SplashDetection,
         authenticate,
         liveTelemetry,
         settings,
         alertNotifier: createAlertNotifier({ User, mailer, settings }),
+        deletedItems,
         gridFsBucket,
     }));
     app.use("/api/admin", createAdminRouter({
@@ -110,6 +117,9 @@ function createApp({
         Feedback,
         Alert,
         AuditLog,
+        DeletedItem,
+        SplashDetection,
+        deletedItems,
         settings,
         emailVerification: createEmailVerification({ User, mailer, secret: jwtSecret }),
         gridFsBucket,

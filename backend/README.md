@@ -35,7 +35,8 @@ before launching QGC when the API is hosted elsewhere. Non-loopback API URLs mus
 
 Open `http://127.0.0.1:5001/admin/` and sign in with an administrator account. The page supports
 searching and filtering accounts, changing user/admin roles, suspending or reactivating accounts, and
-deleting accounts. Deleting an account also permanently removes its GridFS flight logs. The signed-in
+deleting accounts. Deleting an account also permanently removes its flight logs, missions, splash
+detections and deleted items. The signed-in
 administrator cannot change or delete their own account, and at least one active administrator must
 remain.
 
@@ -60,13 +61,22 @@ Keep the backend credentials private and run the command only on a trusted machi
 - `POST /api/auth/reset-password` — `{ "identifier", "code", "password" }`; sets the password, signs in, and
   ends all earlier sessions.
 - `POST /api/auth/login` — `{ "identifier", "password" }`; `identifier` accepts a username or email.
-- `GET /api/fleet/logs` — list the signed-in user's log metadata.
+- `GET /api/fleet/logs` — list the signed-in user's log metadata, and the name and size of logs in Deleted Items.
 - `POST /api/fleet/logs` — multipart field `file`, accepting `.tlog`, `.ulg`, `.bin`, or IZI telemetry
   `.csv` files up to the size set in the admin Settings page (500 MB by default). The same file is stored once per account; a repeat returns the existing log.
+  A file that is in Deleted Items is refused with status 409 until it is restored or permanently removed.
 - `GET /api/fleet/logs/:id/download` — download an owned log.
+- `POST /api/fleet/splashes` — multipart report of a detected splash: `detectionId`, `detectedAt`, `size`, optional
+  `lat`, `lng`, `distanceM`, `approximate`, `droneName`, and an optional JPEG `photo` up to 15 MB.
 - `POST /api/fleet/plan` — save an uploaded plan, or a flown mission when `missionId`, `startedAt` and
   `completedAt` are given; every `missionId` is one record in the admin Mission Management page.
 - `GET /api/admin/users` — administrator-only user directory with mission and flight-log counts, filters, and account summary.
+- `GET /api/admin/users/:id` — administrator-only; one account with its flight hours, certification and record counts.
+- `GET /api/admin/splashes`, `GET /api/admin/splashes/:id/photo` — administrator-only splash detections and photos.
+- `GET /api/admin/reports/:type` — administrator-only export of `missions`, `logs` or `flight-hours`. Takes `format`
+  (`xlsx` or `pdf`) and optional `userId`, `from`, `to` and `timeZone`.
+- `GET /api/admin/deleted-items` — administrator-only; deleted flight logs and missions, kept for 30 days.
+  `POST .../:id/restore` puts one back and `DELETE .../:id` removes it permanently.
 - `POST /api/admin/users/:id/resend-code` — administrator-only; emails an unverified account a new code.
 - `GET /api/admin/users/:id/logs/:logId/missions` — administrator-only; the missions flown while a log was
   recording. A mission's `droneClockOffsetMs` corrects for a ground station clock that differs from GPS time.
