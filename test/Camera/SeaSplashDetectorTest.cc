@@ -1,5 +1,8 @@
 #include "SeaSplashDetectorTest.h"
 
+#include <QtCore/QDir>
+#include <QtCore/QFile>
+#include <QtCore/QFileInfo>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QtMath>
 #include <QtGui/QImage>
@@ -215,6 +218,27 @@ void SeaSplashDetectorTest::_splitViewFindsAndLocatesSplash()
             return !detector->splashEvents().isEmpty();
         }(),
         TestTimeout::longMs());
+
+    // The dataset gets the daylight picture alone, without marks, and a box that fits the 60 pixel splash
+    const QDir dataset(_saveDir->filePath("Sea Splash Detector"));
+    const QStringList photos = QDir(dataset.filePath("images")).entryList(QDir::Files);
+    QCOMPARE(photos.size(), 1);
+    const QImage photo(dataset.filePath("images/" + photos.first()));
+    QCOMPARE(photo.size(), QSize(960, 540));
+    QCOMPARE_LT(qAbs(qRed(photo.pixel(photo.rect().center())) - 40), 6);
+    QFile label(dataset.filePath("labels/" + QFileInfo(photos.first()).baseName() + ".txt"));
+    QVERIFY(label.open(QIODevice::ReadOnly));
+    const QStringList box = QString::fromUtf8(label.readAll()).simplified().split(' ');
+    QCOMPARE(box.size(), 5);
+    QCOMPARE_LT(qAbs(box[1].toDouble() - kSplash.x()), 0.01);
+    QCOMPARE_LT(qAbs(box[2].toDouble() - kSplash.y()), 0.01);
+    QCOMPARE_LT(qAbs(box[3].toDouble() - 60.0 / 960.0), 0.015);
+    QFile datasheet(dataset.filePath("datasheet.csv"));
+    QVERIFY(datasheet.open(QIODevice::ReadOnly));
+    const QStringList rows = QString::fromUtf8(datasheet.readAll()).trimmed().split('\n');
+    QCOMPARE(rows.size(), 2);
+    QCOMPARE(rows[1].count(','), rows[0].count(','));
+    QVERIFY(rows[1].startsWith(photos.first() + ",,"));  // Not checked by a person yet
 
     // The box is drawn over the whole frame, on the daylight picture
     const QPointF centre = detector->activeBoxNorm().center();

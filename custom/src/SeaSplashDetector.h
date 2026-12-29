@@ -16,6 +16,8 @@
 #include <deque>
 #include <vector>
 
+#include "SmallSplashFinder.h"
+
 class Vehicle;
 
 /// Real-time sea-surface splash detector & off-center pixel geolocator.
@@ -128,6 +130,20 @@ private:
     bool _updatePictureArea(const QImage& frame);
     /// The text shown while watching, with the reason if splashes cannot be located
     QString _watchingText() const;
+    enum class Search
+    {
+        Large,
+        Small
+    };
+
+    /// Reports a splash unless one was reported moments ago, or the other search already reported this one.
+    /// @param box Drawn around the splash, in fractions of the examined area
+    /// @param splash The same without a margin
+    /// @return false if it was left out
+    bool _confirmSplash(Search search, const QImage& frame, const QRectF& box, const QRectF& splash, double confidence,
+                        const QString& size, qint64 nowMs);
+    /// Saves the unmarked daylight picture of the latest splash for training an AI model
+    void _addToDataset(const QImage& frame, const QRectF& splash, double confidence);
     /// Forgets the current candidate patch
     void _resetCandidate();
     CameraFov _cameraFov() const;
@@ -174,5 +190,8 @@ private:
     std::deque<CameraPose> _poseHistory;
     QTimer _videoWatchdog;
     PictureArea _area;
+    SmallSplashFinder _smallSplashFinder;
+    QPointF _lastConfirmedPos;
+    Search _lastConfirmedSearch = Search::Large;
     DaylightSide _daylightSide = DaylightSide::Unknown;
 };

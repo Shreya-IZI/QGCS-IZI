@@ -668,11 +668,15 @@ Item {
 
             // Live Sea Splash Bounding Box & Crosshair Overlay
             Rectangle {
-                visible: typeof SeaSplashDetector !== "undefined" && SeaSplashDetector && SeaSplashDetector.splashActive && SeaSplashDetector.activeBoxNorm.width > 0
-                x: (typeof SeaSplashDetector !== "undefined" && SeaSplashDetector) ? SeaSplashDetector.activeBoxNorm.x * rgbVideoOutput.width : 0
-                y: (typeof SeaSplashDetector !== "undefined" && SeaSplashDetector) ? SeaSplashDetector.activeBoxNorm.y * rgbVideoOutput.height : 0
-                width: (typeof SeaSplashDetector !== "undefined" && SeaSplashDetector) ? SeaSplashDetector.activeBoxNorm.width * rgbVideoOutput.width : 0
-                height: (typeof SeaSplashDetector !== "undefined" && SeaSplashDetector) ? SeaSplashDetector.activeBoxNorm.height * rgbVideoOutput.height : 0
+                // Follows the picture inside the video item, which may have black bars and digital zoom
+                readonly property rect _picture: rgbVideoOutput.contentRect
+                readonly property rect _box: SeaSplashDetector.activeBoxNorm
+                readonly property real _zoom: rgbVideoOutput.scale
+                visible: SeaSplashDetector.splashActive && _box.width > 0
+                x: rgbVideoOutput.width / 2 + (_picture.x + _box.x * _picture.width - rgbVideoOutput.width / 2) * _zoom
+                y: rgbVideoOutput.height / 2 + (_picture.y + _box.y * _picture.height - rgbVideoOutput.height / 2) * _zoom
+                width: _box.width * _picture.width * _zoom
+                height: _box.height * _picture.height * _zoom
                 color: Qt.rgba(0.94, 0.27, 0.27, 0.16)
                 border.color: "#EF4444"
                 border.width: 2.5

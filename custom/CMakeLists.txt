@@ -252,6 +252,10 @@ set(CUSTOM_COMMON_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/LensCalibration.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SeaSplashDetector.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SeaSplashDetector.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SmallSplashFinder.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SmallSplashFinder.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SplashDataset.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SplashDataset.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/PpkGpsLogger.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/PpkGpsLogger.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SurveyFlightParameters.cc

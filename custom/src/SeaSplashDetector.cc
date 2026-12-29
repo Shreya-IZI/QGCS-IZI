@@ -1,10 +1,5 @@
 #include "SeaSplashDetector.h"
 
-#include <algorithm>
-#include <cmath>
-#include <cstring>
-#include <queue>
-
 #include <QtCore/QApplicationStatic>
 #include <QtCore/QDateTime>
 #include <QtCore/QDir>
@@ -14,6 +9,12 @@
 #include <QtGui/QImage>
 #include <QtGui/QPainter>
 #include <QtGui/QPen>
+#include <queue>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <tuple>
 
 #include "AppSettings.h"
 #include "CompanyCsvLogger.h"
@@ -24,6 +25,7 @@
 #include "MultiVehicleManager.h"
 #include "QGCLoggingCategory.h"
 #include "SettingsManager.h"
+#include "SplashDataset.h"
 #include "Vehicle.h"
 #include "VehicleLinkManager.h"
 #include "VideoManager.h"
@@ -44,8 +46,17 @@ constexpr qint64 kMaxCandidateGapMs = 250;
 
 constexpr qint64 kPoseWindowMs = 500;
 constexpr double kMaxRangeM = 3000.0;
+constexpr qint64 kMinReportGapMs = 2500;
+constexpr qint64 kSameSplashMs = 10000;
+constexpr double kSameSplashDistance = 0.14;  ///< In fractions of the picture
 constexpr double kNominalHfovDeg = 67.4;  ///< Same wide-angle default as the telemetry CSV
 constexpr auto kDaylightSideKey = "SeaSplash/daylightSide";
+
+qint64 droneTimeMs()
+{
+    const CompanyCsvLogger* const logger = CompanyCsvLogger::instance();
+    return logger ? logger->currentDroneTimeMs() : QDateTime::currentMSecsSinceEpoch();
+}
 
 /// Average brightness and the share of black pixels of an area given in fractions of the picture
 struct AreaBrightness
@@ -208,7 +219,9 @@ bool SeaSplashDetector::_updatePictureArea(const QImage& frame)
 QString SeaSplashDetector::_watchingText() const
 {
     if (_area.wholePicture) {
-        return tr("Sea Splash Watch: ACTIVE — Scanning sea surface");
+        return _smallSplashFinder.seaTooRough()
+                   ? tr("Sea Splash Watch: ACTIVE — rough sea, only large splashes are reported")
+                   : tr("Sea Splash Watch: ACTIVE — Scanning sea surface");
     }
     return (_area.side == DaylightSide::Unknown)
                ? tr("Sea Splash Watch: ACTIVE — no locations until you choose the daylight side")
@@ -264,6 +277,7 @@ void SeaSplashDetector::_resetBackground()
     std::fill(_bgLuma.begin(), _bgLuma.end(), 0.0f);
     _bgInitialized = false;
     _warmupFrames = 0;
+    _smallSplashFinder.reset();
     _resetCandidate();
 }
 
@@ -388,6 +402,24 @@ void SeaSplashDetector::_onVideoFrameChanged(const QVideoFrame &frame)
     const int maxFoamSat    = (_sensitivity == 2) ? 75    : (_sensitivity == 1 ? 65    : 55);
     const int minBlobPx     = (_sensitivity == 2) ? 10    : (_sensitivity == 1 ? 16    : 24);
     const int maxBlobPx     = (kGridW * kGridH) / 3; // Ignore full-frame exposure jumps
+
+    // The coarse grid below misses splashes seen from high up or far away
+    const int minSmallPx = (_sensitivity == 2) ? 5 : (_sensitivity == 1 ? 8 : 14);
+    _smallSplashFinder.setThresholds({static_cast<int>(deltaThresh), minFoamLuma, maxFoamSat, minSmallPx});
+    const std::optional<QRectF> smallSplash = _smallSplashFinder.process(examined, nowMs);
+    if (_warmupFrames >= 8 && !_splashActive) {
+        _setStatus(_watchingText());
+    }
+    if (smallSplash) {
+        constexpr double kSmallSplashConfidence = 0.5;  // Its shape is too small to judge
+        // Leaves room around it, so that the box does not cover the splash; equal on all sides to keep the centre
+        const QPointF centre = smallSplash->center();
+        const double halfWidth = std::min({0.5 * smallSplash->width() + 0.02, centre.x(), 1.0 - centre.x()});
+        const double halfHeight = std::min({0.5 * smallSplash->height() + 0.03, centre.y(), 1.0 - centre.y()});
+        const QRectF box(centre.x() - halfWidth, centre.y() - halfHeight, 2.0 * halfWidth, 2.0 * halfHeight);
+        (void) _confirmSplash(Search::Small, fullImg, box, *smallSplash, kSmallSplashConfidence,
+                              QStringLiteral("small"), nowMs);
+    }
 
     if (!_bgInitialized) {
         for (int y = 0; y < kGridH; ++y) {
@@ -518,9 +550,8 @@ void SeaSplashDetector::_onVideoFrameChanged(const QVideoFrame &frame)
     _candNormX = normX;
     _candNormY = normY;
 
-    if (!_candidateReported && _candidateHits >= kConfirmHits && (nowMs - _candidateStartMs) >= kConfirmMs
-        && (nowMs - _lastConfirmedMs) >= 2500) {
-        _lastConfirmedMs = nowMs;
+    if (!_candidateReported && _candidateHits >= kConfirmHits && (nowMs - _candidateStartMs) >= kConfirmMs &&
+        (nowMs - _lastConfirmedMs) >= kMinReportGapMs) {
         _candidateReported = true;
         const double pad = 0.02;
         const double bx = std::max(0.0, static_cast<double>(bestMinX) / kGridW - pad);
@@ -536,10 +567,68 @@ void SeaSplashDetector::_onVideoFrameChanged(const QVideoFrame &frame)
         const QString size = (pictureShare < 0.005)
                                  ? QStringLiteral("small")
                                  : ((pictureShare < 0.02) ? QStringLiteral("medium") : QStringLiteral("large"));
-        const QRectF& area = _area.rect;
-        const QRectF frameBox(area.x() + bx * area.width(), area.y() + by * area.height(), bw * area.width(),
-                              bh * area.height());
-        _recordSplashEvent(fullImg, frameBox, confidence, size, false);
+        const QRectF splash(static_cast<double>(bestMinX) / kGridW, static_cast<double>(bestMinY) / kGridH,
+                            static_cast<double>(bestMaxX - bestMinX + 1) / kGridW,
+                            static_cast<double>(bestMaxY - bestMinY + 1) / kGridH);
+        (void) _confirmSplash(Search::Large, fullImg, QRectF(bx, by, bw, bh), splash, confidence, size, nowMs);
+    }
+}
+
+bool SeaSplashDetector::_confirmSplash(Search search, const QImage& frame, const QRectF& box, const QRectF& splash,
+                                       double confidence, const QString& size, qint64 nowMs)
+{
+    const qint64 sinceLastMs = nowMs - _lastConfirmedMs;
+    const QPointF offset = box.center() - _lastConfirmedPos;
+    if (sinceLastMs < kMinReportGapMs || (search != _lastConfirmedSearch && sinceLastMs < kSameSplashMs &&
+                                          std::hypot(offset.x(), offset.y()) < kSameSplashDistance)) {
+        return false;
+    }
+    _lastConfirmedMs = nowMs;
+    _lastConfirmedPos = box.center();
+    _lastConfirmedSearch = search;
+    const QRectF& area = _area.rect;
+    const QRectF frameBox(area.x() + box.x() * area.width(), area.y() + box.y() * area.height(),
+                          box.width() * area.width(), box.height() * area.height());
+    _recordSplashEvent(frame, frameBox, confidence, size, false);
+    _addToDataset(frame, splash, confidence);
+    return true;
+}
+
+void SeaSplashDetector::_addToDataset(const QImage& frame, const QRectF& splash, double confidence)
+{
+    const QRectF& area = _area.rect;
+    const QImage picture = frame.copy(QRectF(area.x() * frame.width(), area.y() * frame.height(),
+                                             area.width() * frame.width(), area.height() * frame.height())
+                                          .toRect());
+    const QDateTime time = QDateTime::fromMSecsSinceEpoch(droneTimeMs(), QTimeZone::UTC);
+    const QString name = QStringLiteral("SPLASH_") + time.toString(QStringLiteral("yyyyMMdd_HHmmss_zzz"));
+    QVariantMap details{
+        {QStringLiteral("event"), name},
+        {QStringLiteral("source"), QStringLiteral("app")},
+        {QStringLiteral("time_utc"), time.toString(Qt::ISODateWithMs)},
+        {QStringLiteral("size"), _latestSplash.value(QStringLiteral("size"))},
+        {QStringLiteral("confidence"), QString::number(confidence, 'f', 2)},
+    };
+    if (_latestSplash.value(QStringLiteral("hasGeo")).toBool()) {
+        for (const auto& [column, key, decimals] :
+             {std::tuple("latitude", "latitude", 7), std::tuple("longitude", "longitude", 7),
+              std::tuple("distance_m", "distanceM", 1)}) {
+            details.insert(QLatin1String(column),
+                           QString::number(_latestSplash.value(QLatin1String(key)).toDouble(), 'f', decimals));
+        }
+        details.insert(
+            QStringLiteral("location_approximate"),
+            _latestSplash.value(QStringLiteral("approximate")).toBool() ? QStringLiteral("yes") : QStringLiteral("no"));
+    }
+    if (_vehicle) {
+        details.insert(QStringLiteral("drone_altitude_m"),
+                       QString::number(_vehicle->altitudeRelative()->rawValue().toDouble(), 'f', 1));
+    }
+    const QString folder = SettingsManager::instance()->appSettings()->savePath()->rawValue().toString() +
+                           QStringLiteral("/Sea Splash Detector");
+    if (!SplashDataset::add(folder, name, picture, splash, details)) {
+        qCWarning(SeaSplashDetectorLog) << "Could not save the splash in" << folder;
+        _setStatus(tr("%1 (not saved in the AI dataset)").arg(_statusText));
     }
 }
 
@@ -625,8 +714,12 @@ QString SeaSplashDetector::_saveAnnotatedEvidence(const QImage &frameImg, const 
     painter.drawRect(pxBox);
 
     const QPointF ctr = pxBox.center();
-    painter.drawLine(QPointF(ctr.x() - 12, ctr.y()), QPointF(ctr.x() + 12, ctr.y()));
-    painter.drawLine(QPointF(ctr.x(), ctr.y() - 12), QPointF(ctr.x(), ctr.y() + 12));
+    // Outside the box, so that they do not cover a small splash
+    constexpr double kTickPx = 12.0;
+    painter.drawLine(QPointF(pxBox.left() - kTickPx, ctr.y()), QPointF(pxBox.left(), ctr.y()));
+    painter.drawLine(QPointF(pxBox.right(), ctr.y()), QPointF(pxBox.right() + kTickPx, ctr.y()));
+    painter.drawLine(QPointF(ctr.x(), pxBox.top() - kTickPx), QPointF(ctr.x(), pxBox.top()));
+    painter.drawLine(QPointF(ctr.x(), pxBox.bottom()), QPointF(ctr.x(), pxBox.bottom() + kTickPx));
 
     const QString label = geo.valid
         ? QStringLiteral("SPLASH  %1, %2  (%3 m%5)  %4")
@@ -651,9 +744,7 @@ QString SeaSplashDetector::_saveAnnotatedEvidence(const QImage &frameImg, const 
 
 void SeaSplashDetector::_recordSplashEvent(const QImage &frameImg, const QRectF &boxNorm, double confidence, const QString &size, bool simulated)
 {
-    const qint64 utcMs = CompanyCsvLogger::instance()
-        ? CompanyCsvLogger::instance()->currentDroneTimeMs()
-        : QDateTime::currentDateTimeUtc().toMSecsSinceEpoch();
+    const qint64 utcMs = droneTimeMs();
     const QString utcStr = QDateTime::fromMSecsSinceEpoch(utcMs, QTimeZone::UTC)
                                .toString(QStringLiteral("HH:mm:ss.zzz 'UTC'"));
 
