@@ -1,67 +1,49 @@
-import React, { useCallback, useEffect, useState } from "react";
-import { apiRequest, capitalize, formatBytes, formatDuration } from "../api";
+import React from "react";
+import { capitalize, formatBytes, formatDuration } from "../api";
+import ListState from "../components/ListState";
+import PageHeader from "../components/PageHeader";
+import { useData } from "../hooks";
 
 export default function SystemHealthView({ token }) {
-    const [health, setHealth] = useState(null);
-
-    const load = useCallback(async () => {
-        const res = await apiRequest("/api/admin/health", token);
-        setHealth(res);
-    }, [token]);
-
-    useEffect(() => {
-        load();
-    }, [load]);
+    const { data: health, error, loading, reload } = useData("/api/admin/health", token);
+    const isDatabaseReady = health?.databaseState === "connected";
+    const checks = health && [
+        { label: "Server", ok: health.status === "healthy", good: "Running", bad: capitalize(health.status), text: `Running for ${formatDuration(health.uptimeSeconds)}.` },
+        { label: "Database", ok: isDatabaseReady, good: "Connected", bad: capitalize(health.databaseState), text: "Keeps users, missions and alerts." },
+        { label: "File storage", ok: health.gridFsReady, good: "Ready", bad: "Not available", text: "Keeps flight logs and photos." },
+    ];
+    const isHealthy = checks?.every((check) => check.ok);
 
     return (
         <div>
-            <div className="page-heading">
-                <div className="heading-title-wrap">
-                    <span className="heading-icon" aria-hidden="true">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                            <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
-                        </svg>
-                    </span>
-                    <div>
-                        <h1>System Health</h1>
-                        <p className="muted">Live backend diagnostics, database connectivity, memory usage, and telemetry status.</p>
+            <PageHeader section="health" title="System Status" description="Shows whether the IZI GCS server is working." onRefresh={reload} refreshing={loading} />
+            <ListState loading={loading} error={error} isEmpty={!health} onRetry={reload} />
+            {health && (
+                <>
+                    <div className={`status-line ${isHealthy ? "is-ok" : "is-bad"}`} role="status">
+                        <strong>{isHealthy ? "✓ Everything is working" : "! Something needs attention"}</strong>
                     </div>
-                </div>
-                <div className="heading-actions">
-                    <button className="button button-secondary" type="button" onClick={load}>Refresh</button>
-                </div>
-            </div>
-
-            <div className="info-grid">
-                <article className="card info-card">
-                    <h3>API &amp; Database</h3>
-                    <p className="muted">
-                        {health
-                            ? `API: ${capitalize(health.status)} · Database: ${capitalize(health.databaseState)} · GridFS: ${health.gridFsReady ? "Ready" : "Unavailable"}`
-                            : "Checking…"}
-                    </p>
-                </article>
-                <article className="card info-card">
-                    <h3>Server Uptime &amp; Runtime</h3>
-                    <p className="muted">
-                        {health ? `Uptime: ${formatDuration(health.uptimeSeconds)} · ${health.nodeVersion} (${health.platform})` : "Checking…"}
-                    </p>
-                </article>
-                <article className="card info-card">
-                    <h3>Memory Usage</h3>
-                    <p className="muted">
-                        {health
-                            ? `RSS: ${formatBytes(health.memory?.rssBytes)} · Heap Used: ${formatBytes(health.memory?.heapUsedBytes)} / ${formatBytes(health.memory?.heapTotalBytes)}`
-                            : "Checking…"}
-                    </p>
-                </article>
-                <article className="card info-card">
-                    <h3>Telemetry &amp; Tile Cache</h3>
-                    <p className="muted">
-                        {health ? `Active Streams: ${health.activeTelemetrySessions} · Cached Map Tiles: ${health.tileCacheSize}` : "Checking…"}
-                    </p>
-                </article>
-            </div>
+                    <div className="info-grid status-grid">
+                        {checks.map((check) => (
+                            <article key={check.label} className="card info-card">
+                                <h2>{check.label}</h2>
+                                <span className={`pill-badge ${check.ok ? "is-green" : "is-red"}`}>{check.ok ? check.good : check.bad}</span>
+                                <p className="muted">{check.text}</p>
+                            </article>
+                        ))}
+                    </div>
+                    <details className="card technical">
+                        <summary>Technical details</summary>
+                        <div className="details-grid">
+                            <div className="detail-item"><span>Drones connected now</span><strong>{health.activeTelemetrySessions}</strong></div>
+                            <div className="detail-item"><span>Memory used</span><strong>{formatBytes(health.memory?.rssBytes)}</strong></div>
+                            <div className="detail-item"><span>Heap memory</span><strong>{`${formatBytes(health.memory?.heapUsedBytes)} of ${formatBytes(health.memory?.heapTotalBytes)}`}</strong></div>
+                            <div className="detail-item"><span>Map tiles stored</span><strong>{health.tileCacheSize}</strong></div>
+                            <div className="detail-item"><span>Node.js</span><strong>{`${health.nodeVersion} (${health.platform})`}</strong></div>
+                        </div>
+                    </details>
+                </>
+            )}
         </div>
     );
 }

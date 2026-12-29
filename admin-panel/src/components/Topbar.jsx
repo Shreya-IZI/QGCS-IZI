@@ -3,61 +3,44 @@ import React from "react";
 export default function Topbar({
     isAuthenticated,
     adminName,
-    activeTab,
-    liveFlightCount,
     theme,
     onToggleTheme,
-    onSelectTab,
+    isMenuOpen,
+    onToggleMenu,
     onSignOut,
 }) {
     const isLight = theme === "light";
-    const isMap = activeTab === "map";
 
     return (
         <header className="topbar">
             <div className="topbar-inner">
-                <a className="brand" href="/admin/" aria-label="IZI GCS Admin Console home">
-                    <span className="brand-mark" aria-hidden="true">
-                        <svg viewBox="0 0 24 24" fill="currentColor">
-                            <path d="M21.4 3.2a1 1 0 0 0-1.05-.16l-17 7.5a1 1 0 0 0 .06 1.86l6.72 2.4 2.4 6.72a1 1 0 0 0 .93.66h.03a1 1 0 0 0 .92-.61l7.5-17a1 1 0 0 0-.51-1.37Z" />
-                        </svg>
-                    </span>
-                    <span className="brand-text">
-                        <strong>IZI GCS</strong>
-                        <small>Admin Console</small>
-                    </span>
-                </a>
-
-                {isAuthenticated && (
-                    <nav className="topbar-nav" aria-label="Primary console views">
+                <div className="topbar-start">
+                    {isAuthenticated && (
                         <button
-                            className={`nav-tab ${!isMap ? "is-active" : ""}`}
+                            className="button button-ghost menu-toggle"
                             type="button"
-                            onClick={() => onSelectTab("accounts")}
+                            aria-label="Menu"
+                            aria-expanded={isMenuOpen}
+                            aria-controls="console-menu"
+                            onClick={onToggleMenu}
                         >
-                            <svg className="tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-                                <circle cx="9" cy="7" r="4" />
-                                <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
-                                <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+                            <svg className="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                                <path d="M4 6h16M4 12h16M4 18h16" />
                             </svg>
-                            <span>Accounts</span>
                         </button>
-                        <button
-                            className={`nav-tab ${isMap ? "is-active" : ""}`}
-                            type="button"
-                            onClick={() => onSelectTab("map")}
-                        >
-                            <span>Live Flight Map</span>
-                            <span className="map-pin-badge" aria-hidden="true">
-                                <svg viewBox="0 0 24 24" fill="currentColor">
-                                    <path d="M12 2a7 7 0 0 0-7 7c0 5.25 7 13 7 13s7-7.75 7-13a7 7 0 0 0-7-7Zm0 9.5a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5Z" />
-                                </svg>
-                            </span>
-                            {liveFlightCount > 0 && <span className="nav-badge">{liveFlightCount}</span>}
-                        </button>
-                    </nav>
-                )}
+                    )}
+                    <a className="brand" href="#/dashboard" aria-label="IZI GCS Admin Panel home">
+                        <span className="brand-mark" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" fill="currentColor">
+                                <path d="M21.4 3.2a1 1 0 0 0-1.05-.16l-17 7.5a1 1 0 0 0 .06 1.86l6.72 2.4 2.4 6.72a1 1 0 0 0 .93.66h.03a1 1 0 0 0 .92-.61l7.5-17a1 1 0 0 0-.51-1.37Z" />
+                            </svg>
+                        </span>
+                        <span className="brand-text">
+                            <strong>IZI GCS</strong>
+                            <small>Admin Panel</small>
+                        </span>
+                    </a>
+                </div>
 
                 <div className="topbar-actions">
                     <button
@@ -84,7 +67,7 @@ export default function Topbar({
                                 <line x1="18.36" y1="5.64" x2="19.78" y2="4.22" />
                             </svg>
                         )}
-                        <span>{isLight ? "Dark" : "Light"}</span>
+                        <span>{isLight ? "Dark mode" : "Light mode"}</span>
                     </button>
 
                     {isAuthenticated && (

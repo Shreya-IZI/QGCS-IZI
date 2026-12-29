@@ -1,185 +1,113 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useState } from "react";
 import { apiRequest, capitalize, formatDateTime } from "../api";
+import Banner from "../components/Banner";
+import ListState from "../components/ListState";
+import Modal from "../components/Modal";
+import PageHeader from "../components/PageHeader";
+import UserSelect from "../components/UserSelect";
+import { useData, useDebounced } from "../hooks";
 
-export default function FeedbackView({ token, users }) {
-    const [items, setItems] = useState([]);
-    const [search, setSearch] = useState("");
-    const [userId, setUserId] = useState("all");
-    const [status, setStatus] = useState("all");
-    const [replyTarget, setReplyTarget] = useState(null);
-    const [replyText, setReplyText] = useState("");
-    const [submitting, setSubmitting] = useState(false);
+const STATUS_FILTERS = [
+    { id: "all", label: "All" },
+    { id: "open", label: "Waiting for a reply" },
+    { id: "replied", label: "Replied" },
+];
 
-    const load = useCallback(async () => {
-        const query = new URLSearchParams({ search: search.trim(), userId, status });
-        const res = await apiRequest(`/api/admin/feedback?${query}`, token);
-        setItems(res.feedback || []);
-    }, [token, search, userId, status]);
+function ReplyForm({ token, item, onClose, onSent }) {
+    const [reply, setReply] = useState(item.adminReply || "");
+    const [error, setError] = useState("");
+    const [sending, setSending] = useState(false);
 
-    useEffect(() => {
-        load();
-    }, [load]);
-
-    async function handleSendReply(e) {
+    async function handleSubmit(e) {
         e.preventDefault();
-        if (!replyTarget || !replyText.trim()) return;
-        setSubmitting(true);
+        setSending(true);
         try {
-            await apiRequest(`/api/admin/feedback/${encodeURIComponent(replyTarget.id)}/reply`, token, {
-                method: "POST",
-                body: JSON.stringify({ reply: replyText.trim() }),
-            });
-            setReplyTarget(null);
-            setReplyText("");
-            load();
-        } finally {
-            setSubmitting(false);
+            await apiRequest(`/api/admin/feedback/${encodeURIComponent(item.id)}/reply`, token, { method: "POST", body: JSON.stringify({ reply: reply.trim() }) });
+            onSent();
+        } catch (err) {
+            setError(err.message);
+            setSending(false);
         }
     }
 
     return (
+        <Modal label={`Reply to ${item.username}`} onClose={onClose}>
+            <h2>{`Reply to ${item.username}`}</h2>
+            <blockquote className="quote"><strong>{item.subject}</strong><p>{item.message}</p></blockquote>
+            <form className="login-form" onSubmit={handleSubmit}>
+                <div className="field-group">
+                    <label htmlFor="fb-reply-input">Your reply</label>
+                    <textarea id="fb-reply-input" rows={4} maxLength={1000} required value={reply} onChange={(e) => setReply(e.target.value)} />
+                    <span className="muted hint">{`${item.username} gets it as a notification in IZI GCS.`}</span>
+                </div>
+                {error && <p className="message error" role="alert">{error}</p>}
+                <div className="modal-actions">
+                    <button className="button button-secondary" type="button" onClick={onClose}>Cancel</button>
+                    <button className="button button-primary" type="submit" disabled={sending}>{sending ? "Sending…" : "Send reply"}</button>
+                </div>
+            </form>
+        </Modal>
+    );
+}
+
+export default function FeedbackView({ token, users }) {
+    const [search, setSearch] = useState("");
+    const [userId, setUserId] = useState("all");
+    const [status, setStatus] = useState("all");
+    const [replyTarget, setReplyTarget] = useState(null);
+    const [banner, setBanner] = useState(null);
+    const query = new URLSearchParams({ search: useDebounced(search.trim()), userId, status });
+    const { data, error, loading, reload } = useData(`/api/admin/feedback?${query}`, token);
+    const items = data?.feedback || [];
+    const isFiltered = search.trim() !== "" || userId !== "all" || status !== "all";
+
+    return (
         <div>
-            <div className="page-heading">
-                <div className="heading-title-wrap">
-                    <span className="heading-icon" aria-hidden="true">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-                        </svg>
-                    </span>
-                    <div>
-                        <h1>Feedback</h1>
-                        <p className="muted">Review operator feedback and send replies directly to users as notifications.</p>
-                    </div>
-                </div>
-                <div className="heading-actions">
-                    <button className="button button-secondary" type="button" onClick={load}>Refresh</button>
-                </div>
-            </div>
-
+            <PageHeader section="feedback" title="Feedback" description="Messages from pilots. Your replies reach them in IZI GCS." onRefresh={reload} refreshing={loading} />
+            <Banner banner={banner} onClose={() => setBanner(null)} />
             <section className="users-panel card">
-                <form className="filters" onSubmit={(e) => { e.preventDefault(); load(); }}>
-                    <input
-                        type="search"
-                        maxLength={80}
-                        placeholder="Search subject, message, or reply…"
-                        value={search}
-                        onChange={(e) => setSearch(e.target.value)}
-                    />
-                    <label className="select-wrap">
-                        <select value={userId} onChange={(e) => setUserId(e.target.value)}>
-                            <option value="all">All Users</option>
-                            {users.map((u) => <option key={u.id} value={u.id}>{u.username} ({u.email})</option>)}
-                        </select>
-                    </label>
-                    <label className="select-wrap">
-                        <select value={status} onChange={(e) => setStatus(e.target.value)}>
-                            <option value="all">All Statuses</option>
-                            <option value="open">Open</option>
-                            <option value="replied">Replied</option>
-                        </select>
-                    </label>
-                    <button className="button button-primary" type="submit">Search</button>
-                </form>
-
-                <div className="table-wrap">
-                    <table>
-                        <thead>
-                            <tr>
-                                <th scope="col">Operator</th>
-                                <th scope="col">Category</th>
-                                <th scope="col">Feedback</th>
-                                <th scope="col">Admin Reply</th>
-                                <th scope="col">Status</th>
-                                <th scope="col">Submitted</th>
-                                <th scope="col" className="col-actions">Actions</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {items.map((item) => (
-                                <tr key={item.id}>
-                                    <td>
-                                        <span className="user-name">{item.username}</span>
-                                        <span className="user-email">{item.email}</span>
-                                    </td>
-                                    <td>{capitalize(item.category)}</td>
-                                    <td>
-                                        <span className="user-name">{item.subject}</span>
-                                        <span className="user-email">{item.message}</span>
-                                    </td>
-                                    <td>
-                                        {item.adminReply ? (
-                                            <>
-                                                <span className="user-name">{item.adminReply}</span>
-                                                <span className="user-email">By {item.repliedBy || "Admin"}</span>
-                                            </>
-                                        ) : (
-                                            <span className="muted">—</span>
-                                        )}
-                                    </td>
-                                    <td>
-                                        <span className={`status-badge ${item.status === "replied" ? "is-downloaded" : "is-saved"}`}>
-                                            {capitalize(item.status)}
-                                        </span>
-                                    </td>
-                                    <td>{formatDateTime(item.createdAt)}</td>
-                                    <td>
-                                        <button
-                                            className="button button-primary button-sm"
-                                            type="button"
-                                            onClick={() => {
-                                                setReplyTarget(item);
-                                                setReplyText(item.adminReply || "");
-                                            }}
-                                        >
-                                            {item.adminReply ? "Edit Reply" : "Reply"}
-                                        </button>
-                                    </td>
-                                </tr>
-                            ))}
-                        </tbody>
-                    </table>
-                    {items.length === 0 && (
-                        <div className="empty-state">
-                            <p className="empty-title">No feedback submitted</p>
-                            <p className="muted">Operator feedback sent from QGroundControl will appear here.</p>
-                        </div>
-                    )}
+                <div className="filter-bar">
+                    <div className="chips" role="group" aria-label="Show">
+                        {STATUS_FILTERS.map((item) => (
+                            <button key={item.id} className={`chip ${status === item.id ? "is-selected" : ""}`} type="button" aria-pressed={status === item.id} onClick={() => setStatus(item.id)}>{item.label}</button>
+                        ))}
+                    </div>
+                    <input type="search" maxLength={80} aria-label="Search feedback" placeholder="Search messages and replies" value={search} onChange={(e) => setSearch(e.target.value)} />
+                    <UserSelect users={users} value={userId} onChange={setUserId} />
                 </div>
-            </section>
-
-            {replyTarget && (
-                <div className="modal-backdrop" role="dialog" aria-modal="true" onClick={(e) => { if (e.target === e.currentTarget) setReplyTarget(null); }}>
-                    <div className="modal card">
-                        <div className="logs-modal-header">
-                            <div>
-                                <div className="eyebrow">REPLY TO {replyTarget.username.toUpperCase()}</div>
-                                <h2>{replyTarget.subject}</h2>
-                            </div>
-                            <button className="button button-ghost button-sm" type="button" onClick={() => setReplyTarget(null)}>Close</button>
-                        </div>
-                        <p className="muted" style={{ marginBottom: 12 }}>{replyTarget.message}</p>
-                        <form className="login-form" style={{ marginTop: 8 }} onSubmit={handleSendReply}>
-                            <div className="field-group">
-                                <label htmlFor="fb-reply-input">Reply (sent as notification to user)</label>
-                                <textarea
-                                    id="fb-reply-input"
-                                    rows={4}
-                                    maxLength={1000}
-                                    required
-                                    placeholder="Write your response to the operator…"
-                                    value={replyText}
-                                    onChange={(e) => setReplyText(e.target.value)}
-                                />
-                            </div>
-                            <div className="modal-actions">
-                                <button className="button button-secondary" type="button" onClick={() => setReplyTarget(null)}>Cancel</button>
-                                <button className="button button-primary" type="submit" disabled={submitting}>
-                                    {submitting ? "Sending…" : "Send Reply"}
+                <div className="message-list">
+                    {items.map((item) => (
+                        <article key={item.id} className="message-card">
+                            <div className="panel-heading">
+                                <div>
+                                    <strong>{item.subject}</strong>
+                                    <span className="user-email">{[item.username, capitalize(item.category), formatDateTime(item.createdAt)].join(" · ")}</span>
+                                </div>
+                                <button
+                                    className={`button button-sm ${item.adminReply ? "button-secondary" : "button-primary"}`}
+                                    type="button"
+                                    aria-label={`${item.adminReply ? "Edit the reply to" : "Reply to"} ${item.username}: ${item.subject}`}
+                                    onClick={() => setReplyTarget(item)}
+                                >
+                                    {item.adminReply ? "Edit reply" : "Reply"}
                                 </button>
                             </div>
-                        </form>
-                    </div>
+                            <p>{item.message}</p>
+                            {item.adminReply && (
+                                <div className="quote"><span className="muted">{`Reply from ${item.repliedBy || "an administrator"}`}</span><p>{item.adminReply}</p></div>
+                            )}
+                        </article>
+                    ))}
                 </div>
+                <ListState loading={loading} error={error} isEmpty={items.length === 0} onRetry={reload} title={isFiltered ? "No messages match" : "No feedback yet"} text={isFiltered ? "Try a different search or filter." : "Messages sent from IZI GCS appear here."} />
+            </section>
+            {replyTarget && (
+                <ReplyForm
+                    token={token}
+                    item={replyTarget}
+                    onClose={() => setReplyTarget(null)}
+                    onSent={() => { setBanner({ tone: "success", text: `Your reply was sent to ${replyTarget.username}.` }); setReplyTarget(null); reload(); }}
+                />
             )}
         </div>
     );

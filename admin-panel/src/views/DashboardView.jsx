@@ -1,139 +1,121 @@
-import React, { useCallback, useEffect, useState } from "react";
-import { apiRequest, formatDateTime } from "../api";
+import React, { useEffect } from "react";
+import { formatDateTime, formatRelative } from "../api";
+import ListState from "../components/ListState";
+import PageHeader from "../components/PageHeader";
+import SectionIcon from "../components/SectionIcon";
+import { useData } from "../hooks";
+import { describeActivity } from "./AuditLogsView";
 
-export default function DashboardView({ token, onJumpSection, onOpenAlertsCount }) {
-    const [data, setData] = useState(null);
+const MAX_USERS_LISTED = 5;
 
-    const load = useCallback(async () => {
-        try {
-            const res = await apiRequest("/api/admin/dashboard", token);
-            setData(res);
-            onOpenAlertsCount?.(res.alerts?.open ?? 0);
-        } catch {
-            // Handled by global auth if 401
-        }
-    }, [token, onOpenAlertsCount]);
+function plural(count, one, many = `${one}s`) {
+    return `${count} ${count === 1 ? one : many}`;
+}
+
+function listTasks({ users, dashboard, feedback, onOpenSection, onViewUser }) {
+    const waiting = users.filter((user) => user.certificationStatus === "pending" || user.editRequestStatus === "pending");
+    const { critical = 0, open = 0 } = dashboard?.alerts || {};
+    const unanswered = feedback?.feedback?.length ?? 0;
+    return [
+        critical > 0 && {
+            id: "critical", tone: "danger", section: "alerts", title: plural(critical, "critical alert"),
+            text: "Check these first.", action: "See alerts", onOpen: () => onOpenSection("alerts"),
+        },
+        ...waiting.slice(0, MAX_USERS_LISTED).map((user) => ({
+            id: user.id,
+            section: "accounts",
+            title: user.username,
+            text: user.certificationStatus === "pending" ? "Sent a pilot certificate to check." : "Asks to change their certificate details.",
+            action: "Review",
+            onOpen: () => onViewUser(user),
+        })),
+        waiting.length > MAX_USERS_LISTED && {
+            id: "more", section: "accounts", title: plural(waiting.length - MAX_USERS_LISTED, "more user"),
+            text: "Also waiting for a certificate review.", action: "See users", onOpen: () => onOpenSection("accounts"),
+        },
+        unanswered > 0 && {
+            id: "feedback", section: "feedback", title: plural(unanswered, "message", "messages"),
+            text: "Feedback without a reply.", action: "Reply", onOpen: () => onOpenSection("feedback"),
+        },
+        open > critical && {
+            id: "alerts", section: "alerts", title: plural(open - critical, "other open alert"),
+            text: "Warnings and notices.", action: "See alerts", onOpen: () => onOpenSection("alerts"),
+        },
+    ].filter(Boolean);
+}
+
+export default function DashboardView({ token, users, onOpenSection, onViewUser, onOpenAlertsCount }) {
+    const { data, error, loading, reload } = useData("/api/admin/dashboard", token);
+    const { data: feedback, reload: reloadFeedback } = useData("/api/admin/feedback?status=open", token);
 
     useEffect(() => {
-        load();
-    }, [load]);
+        if (data) onOpenAlertsCount(data.alerts?.open ?? 0);
+    }, [data, onOpenAlertsCount]);
+
+    const tasks = listTasks({ users, dashboard: data, feedback, onOpenSection, onViewUser });
+    const numbers = [
+        { section: "map", tone: "green", value: data?.activeFlights, label: "Flying now" },
+        { section: "accounts", tone: "blue", value: data?.users?.total, label: "Users" },
+        { section: "drones", tone: "purple", value: data?.drones?.total, label: "Drones" },
+        { section: "alerts", tone: "red", value: data?.alerts?.open, label: "Open alerts" },
+    ];
 
     return (
         <div>
-            <div className="page-heading">
-                <div className="heading-title-wrap">
-                    <span className="heading-icon" aria-hidden="true">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                            <rect x="3" y="3" width="7" height="9" rx="1" />
-                            <rect x="14" y="3" width="7" height="5" rx="1" />
-                            <rect x="14" y="12" width="7" height="9" rx="1" />
-                            <rect x="3" y="16" width="7" height="5" rx="1" />
-                        </svg>
-                    </span>
-                    <div>
-                        <h1>Dashboard</h1>
-                        <p className="muted">Fleet-wide overview across all operators, drones, missions, flight logs, and alerts.</p>
-                    </div>
-                </div>
-                <div className="heading-actions">
-                    <button className="button button-secondary" type="button" onClick={load}>Refresh</button>
-                </div>
-            </div>
-
-            <div className="summary-grid">
-                <button className="summary-card card" type="button" onClick={() => onJumpSection("accounts")}>
-                    <span className="summary-icon summary-icon-blue" aria-hidden="true">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-                            <circle cx="9" cy="7" r="4" />
-                        </svg>
-                    </span>
-                    <div className="summary-meta">
-                        <strong className="summary-value">{data?.users?.total ?? 0}</strong>
-                        <span className="summary-label">Total Users</span>
-                    </div>
-                </button>
-
-                <button className="summary-card card" type="button" onClick={() => onJumpSection("drones")}>
-                    <span className="summary-icon summary-icon-green" aria-hidden="true">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                            <circle cx="6" cy="6" r="3" /><circle cx="18" cy="6" r="3" />
-                            <circle cx="6" cy="18" r="3" /><circle cx="18" cy="18" r="3" />
-                            <path d="M8.5 8.5 15.5 15.5M15.5 8.5 8.5 15.5" />
-                        </svg>
-                    </span>
-                    <div className="summary-meta">
-                        <strong className="summary-value">{data?.drones?.total ?? 0}</strong>
-                        <span className="summary-label">Registered Drones</span>
-                    </div>
-                </button>
-
-                <button className="summary-card card" type="button" onClick={() => onJumpSection("map")}>
-                    <span className="summary-icon summary-icon-purple" aria-hidden="true">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" />
-                            <circle cx="12" cy="10" r="3" />
-                        </svg>
-                    </span>
-                    <div className="summary-meta">
-                        <strong className="summary-value">{data?.activeFlights ?? 0}</strong>
-                        <span className="summary-label">Active Flights</span>
-                    </div>
-                </button>
-
-                <button className="summary-card card" type="button" onClick={() => onJumpSection("alerts")}>
-                    <span className="summary-icon summary-icon-red" aria-hidden="true">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
-                            <path d="M13.73 21a2 2 0 0 1-3.46 0" />
-                        </svg>
-                    </span>
-                    <div className="summary-meta">
-                        <strong className="summary-value">{data?.alerts?.open ?? 0}</strong>
-                        <span className="summary-label">Open Alerts</span>
-                    </div>
-                </button>
-            </div>
-
-            <div className="dash-sub-grid">
-                <article className="card info-card">
-                    <div className="panel-heading">
-                        <h2>Recent Alerts</h2>
-                        <button className="button button-ghost button-sm" type="button" onClick={() => onJumpSection("alerts")}>View all</button>
-                    </div>
-                    <div className="dash-list">
-                        {(!data?.recentAlerts || data.recentAlerts.length === 0) ? (
-                            <p className="muted">No open alerts.</p>
-                        ) : (
-                            data.recentAlerts.map((a) => (
-                                <div key={a.id} className="dash-list-item">
-                                    <span>{a.title}</span>
-                                    <span className={`severity-badge severity-${a.severity}`}>{a.severity}</span>
+            <PageHeader
+                section="dashboard"
+                title="Dashboard"
+                description="What is happening now and what needs your attention."
+                onRefresh={() => { reload(); reloadFeedback(); }}
+                refreshing={loading}
+            />
+            {error ? <ListState error={error} onRetry={reload} /> : (
+                <>
+                    <div className="summary-grid">
+                        {numbers.map((item) => (
+                            <button key={item.section} className="summary-card card" type="button" onClick={() => onOpenSection(item.section)}>
+                                <span className={`summary-icon summary-icon-${item.tone}`} aria-hidden="true"><SectionIcon id={item.section} /></span>
+                                <div className="summary-meta">
+                                    <strong className="summary-value">{item.value ?? "–"}</strong>
+                                    <span className="summary-label">{item.label}</span>
                                 </div>
-                            ))
-                        )}
+                            </button>
+                        ))}
                     </div>
-                </article>
 
-                <article className="card info-card">
-                    <div className="panel-heading">
-                        <h2>Recent Audit Activity</h2>
-                        <button className="button button-ghost button-sm" type="button" onClick={() => onJumpSection("audit")}>View all</button>
+                    <div className="dash-sub-grid">
+                        <section className="card info-card">
+                            <h2>Needs your attention</h2>
+                            <div className="task-list">
+                                {tasks.map((task) => (
+                                    <div key={task.id} className={`task ${task.tone ? `is-${task.tone}` : ""}`}>
+                                        <span className="task-icon" aria-hidden="true"><SectionIcon id={task.section} /></span>
+                                        <div className="task-text"><strong>{task.title}</strong><span className="muted">{task.text}</span></div>
+                                        <button className="button button-secondary button-sm" type="button" aria-label={`${task.action}: ${task.title}`} onClick={task.onOpen}>{task.action}</button>
+                                    </div>
+                                ))}
+                            </div>
+                            <ListState loading={loading} isEmpty={tasks.length === 0} title="All done" text="Nothing needs your attention right now." />
+                        </section>
+
+                        <section className="card info-card">
+                            <div className="panel-heading">
+                                <h2>Recent activity</h2>
+                                <button className="button button-ghost button-sm" type="button" onClick={() => onOpenSection("audit")}>See all</button>
+                            </div>
+                            <ul className="activity-list">
+                                {(data?.recentAuditLogs || []).map((item) => (
+                                    <li key={item.id}>
+                                        <div><strong>{item.actorUsername}</strong> {describeActivity(item.action).toLowerCase()}{item.targetUsername && <span className="muted">{` – ${item.targetUsername}`}</span>}</div>
+                                        <time className="muted" dateTime={item.createdAt} title={formatDateTime(item.createdAt)}>{formatRelative(item.createdAt)}</time>
+                                    </li>
+                                ))}
+                            </ul>
+                            <ListState loading={loading} isEmpty={!data?.recentAuditLogs?.length} title="No activity yet" text="Changes made by administrators appear here." />
+                        </section>
                     </div>
-                    <div className="dash-list">
-                        {(!data?.recentAuditLogs || data.recentAuditLogs.length === 0) ? (
-                            <p className="muted">No audit activity yet.</p>
-                        ) : (
-                            data.recentAuditLogs.map((item) => (
-                                <div key={item.id} className="dash-list-item">
-                                    <span>{item.actorUsername}: {item.details || item.action}</span>
-                                    <span className="muted">{formatDateTime(item.createdAt)}</span>
-                                </div>
-                            ))
-                        )}
-                    </div>
-                </article>
-            </div>
+                </>
+            )}
         </div>
     );
 }

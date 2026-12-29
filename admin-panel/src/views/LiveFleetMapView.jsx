@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { apiRequest, missionStatusLabel } from "../api";
+import PageHeader from "../components/PageHeader";
 import { TILE_SIZE, latLngToWorld, worldToLatLng } from "../mapMath";
 
 const MAPPLS_API_KEY = import.meta.env.VITE_MAPPLS_API_KEY || "";
@@ -545,47 +546,30 @@ export default function LiveFleetMapView({
 
     return (
         <div>
-            <div className="page-heading">
-                <div className="heading-title-wrap">
-                    <span className="heading-icon heading-icon-glow" aria-hidden="true">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                            <polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6" />
-                            <line x1="8" y1="2" x2="8" y2="18" /><line x1="16" y1="6" x2="16" y2="22" />
-                        </svg>
-                    </span>
-                    <div>
-                        <h1>Live Flight Map</h1>
-                        <p className="muted">Monitor active pilots in real time with their flight path and mission status.</p>
-                    </div>
-                </div>
-                <div className="heading-actions">
-                    <span className="live-status-pill"><span className="identity-dot" aria-hidden="true" /><span>Live · 3s</span></span>
-                    <button className="button button-secondary" type="button" onClick={() => fitAll()}>Fit All</button>
-                    <button
-                        className={`button ${simulating ? "button-primary" : "button-secondary"}`}
-                        type="button"
-                        onClick={() => {
-                            if (simulating) {
-                                setSimulating(false);
-                                apiRequest("/api/admin/live-flights/demo", token, {
-                                    method: "POST",
-                                    body: JSON.stringify({
-                                        active: false,
-                                        missionId: simulatingMissionId || selectedPlanId || undefined,
-                                    }),
-                                }).then(() => loadLiveFlights()).catch(() => {});
-                                setSimulatingMissionId("");
-                            } else {
-                                demoStepRef.current = 0;
-                                setSimulating(true);
-                            }
-                        }}
-                    >
-                        {simulating ? "Stop Simulation" : "Simulate Flight"}
-                    </button>
-                    <button className="button button-secondary" type="button" onClick={loadLiveFlights}>Refresh</button>
-                </div>
-            </div>
+            <PageHeader section="map" title="Live Map" description="Drones flying now and their planned routes. The map updates by itself every 3 seconds.">
+                <button
+                    className={`button ${simulating ? "button-primary" : "button-secondary"}`}
+                    type="button"
+                    onClick={() => {
+                        if (simulating) {
+                            setSimulating(false);
+                            apiRequest("/api/admin/live-flights/demo", token, {
+                                method: "POST",
+                                body: JSON.stringify({
+                                    active: false,
+                                    missionId: simulatingMissionId || selectedPlanId || undefined,
+                                }),
+                            }).then(() => loadLiveFlights()).catch(() => {});
+                            setSimulatingMissionId("");
+                        } else {
+                            demoStepRef.current = 0;
+                            setSimulating(true);
+                        }
+                    }}
+                >
+                    {simulating ? "Stop simulation" : "Simulate a flight"}
+                </button>
+            </PageHeader>
 
             <div className="map-layout">
                 <aside className="map-sidebar-stack">
@@ -595,16 +579,16 @@ export default function LiveFleetMapView({
                                 <span className="side-icon side-icon-blue" aria-hidden="true">
                                     <svg viewBox="0 0 24 24" fill="currentColor"><path d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5Z" /></svg>
                                 </span>
-                                <h2>Active Pilots</h2>
+                                <h2>Flying now</h2>
                             </div>
-                            <span className="count-pill">{flights.length} flying</span>
+                            <span className="count-pill">{flights.length}</span>
                         </div>
 
                         {flights.length === 0 ? (
                             <div className="side-card-summary">
                                 <div className="side-card-stat">
                                     <strong className="side-stat-value">0</strong>
-                                    <span className="muted">No active flights</span>
+                                    <span className="muted">Nobody is flying</span>
                                 </div>
                             </div>
                         ) : (
@@ -623,9 +607,9 @@ export default function LiveFleetMapView({
                                         <div className="flight-item-top">
                                             <span className="flight-item-name"><span className="identity-dot" /><span>{f.username}</span></span>
                                             {f.geofence?.breached ? (
-                                                <span className="pill pill-suspended">FENCE BREACHED</span>
+                                                <span className="pill pill-suspended">Left the geofence</span>
                                             ) : f.airspace?.breached ? (
-                                                <span className="pill pill-suspended">AIRSPACE ALERT</span>
+                                                <span className="pill pill-suspended">Restricted airspace</span>
                                             ) : (
                                                 <span className="count-pill">{f.vehicleName || "Vehicle"}</span>
                                             )}
@@ -642,7 +626,7 @@ export default function LiveFleetMapView({
                                                     {f.airspace.zoneType}
                                                 </span>
                                             ) : (
-                                                <span>{(f.plan || []).length} WP</span>
+                                                <span>{(f.plan || []).length} points</span>
                                             )}
                                         </div>
                                     </button>
@@ -655,9 +639,9 @@ export default function LiveFleetMapView({
                                 <div className="telemetry-header">
                                     <strong>{selectedFlight.username}</strong>
                                     {selectedFlight.geofence?.breached ? (
-                                        <span className="pill pill-suspended">FENCE BREACHED</span>
+                                        <span className="pill pill-suspended">Left the geofence</span>
                                     ) : selectedFlight.airspace?.breached ? (
-                                        <span className="pill pill-suspended">AIRSPACE ALERT</span>
+                                        <span className="pill pill-suspended">Restricted airspace</span>
                                     ) : (
                                         <span className="count-pill">{selectedFlight.vehicleName || "Vehicle"}</span>
                                     )}
@@ -693,15 +677,15 @@ export default function LiveFleetMapView({
                                 <span className="side-icon side-icon-green" aria-hidden="true">
                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" /><polyline points="22 4 12 14.01 9 11.01" /></svg>
                                 </span>
-                                <h2>Saved Flight Plans</h2>
+                                <h2>Planned routes</h2>
                             </div>
-                            <span className="count-pill">{savedPlans.length} saved</span>
+                            <span className="count-pill">{savedPlans.length}</span>
                         </div>
                         {savedPlans.length === 0 ? (
                             <div className="side-card-summary">
                                 <div className="side-card-stat">
                                     <strong className="side-stat-value">0</strong>
-                                    <span className="muted">No saved mission plans yet.</span>
+                                    <span className="muted">No planned routes yet.</span>
                                 </div>
                             </div>
                         ) : (
@@ -718,7 +702,7 @@ export default function LiveFleetMapView({
                                     >
                                         <div className="flight-item-top">
                                             <span className="flight-item-name">{s.username}</span>
-                                            <span className="count-pill">{(s.waypoints || []).length} WP</span>
+                                            <span className="count-pill">{(s.waypoints || []).length} points</span>
                                         </div>
                                         <div className="flight-item-stats">
                                             <span>{s.name || "Saved Mission Plan"}</span>
@@ -731,11 +715,11 @@ export default function LiveFleetMapView({
                     </section>
 
                     <section className="map-side-card card map-legend-card">
-                        <div className="side-card-title"><h2>Map Legend</h2></div>
+                        <div className="side-card-title"><h2>What the map shows</h2></div>
                         <div className="legend-list">
-                            <div className="legend-row"><span className="legend-dot" /><span>Live Location</span></div>
-                            <div className="legend-row"><span className="legend-line legend-trail" /><span>Current Flight Path</span></div>
-                            <div className="legend-row"><span className="legend-line legend-plan" /><span>Mission Plan</span></div>
+                            <div className="legend-row"><span className="legend-dot" /><span>Drone now</span></div>
+                            <div className="legend-row"><span className="legend-line legend-trail" /><span>Path flown</span></div>
+                            <div className="legend-row"><span className="legend-line legend-plan" /><span>Planned route</span></div>
                         </div>
                     </section>
                 </aside>
@@ -768,18 +752,18 @@ export default function LiveFleetMapView({
                             onMouseLeave={() => { dragRef.current.active = false; }}
                         />
                     )}
+                    <label className="select-wrap map-layer">
+                        <select aria-label="Map type" value={layer} onChange={(e) => setLayer(e.target.value)}>
+                            <option value="satellite">Satellite</option>
+                            <option value="osm">Street map</option>
+                            <option value="airspace">India airspace</option>
+                        </select>
+                    </label>
                     <div className="map-controls">
-                        <button className="button button-secondary button-sm map-ctrl-btn" type="button" onClick={() => setZoom((z) => Math.min(18, z + 1))}>+</button>
-                        <button className="button button-secondary button-sm map-ctrl-btn" type="button" onClick={() => setZoom((z) => Math.max(2, z - 1))}>−</button>
-                        <button className="button button-secondary button-sm map-ctrl-btn" type="button" title="Fit all flights & plans" onClick={() => fitAll()}>⌖</button>
-                        <button className="button button-secondary button-sm map-ctrl-btn" type="button" title="Center on current location" onClick={() => centerOnCurrentLocation(true)}>◎</button>
-                        <button
-                            className="button button-secondary button-sm map-layer-btn"
-                            type="button"
-                            onClick={() => setLayer((l) => (l === "satellite" ? "osm" : l === "osm" ? "airspace" : "satellite"))}
-                        >
-                            {layer === "satellite" ? "Satellite" : layer === "osm" ? "OSM" : "India Airspace"}
-                        </button>
+                        <button className="button button-secondary button-sm map-ctrl-btn" type="button" aria-label="Zoom in" title="Zoom in" onClick={() => setZoom((z) => Math.min(18, z + 1))}>+</button>
+                        <button className="button button-secondary button-sm map-ctrl-btn" type="button" aria-label="Zoom out" title="Zoom out" onClick={() => setZoom((z) => Math.max(2, z - 1))}>−</button>
+                        <button className="button button-secondary button-sm map-ctrl-btn" type="button" aria-label="Show everything" title="Show everything" onClick={() => fitAll()}>⌖</button>
+                        <button className="button button-secondary button-sm map-ctrl-btn" type="button" aria-label="Go to my location" title="Go to my location" onClick={() => centerOnCurrentLocation(true)}>◎</button>
                     </div>
                     <div className="map-scale-bar">
                         <span>{scaleLabel}</span>
@@ -788,8 +772,8 @@ export default function LiveFleetMapView({
                     {flights.length === 0 && savedPlans.length === 0 && (
                         <div className="map-empty-overlay">
                             <div className="map-empty-box">
-                                <p className="empty-title">No Active Flight</p>
-                                <p className="muted">When a user is actively flying, their live path and mission plan will be drawn on this map.</p>
+                                <p className="empty-title">Nobody is flying</p>
+                                <p className="muted">Flights appear here as soon as a signed-in pilot takes off.</p>
                             </div>
                         </div>
                     )}

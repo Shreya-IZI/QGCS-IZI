@@ -63,11 +63,10 @@ export default function LoginView({ onLogin, onSignedIn, statusMessage, isError 
                             <path d="M7 11V7a5 5 0 0 1 10 0v4" />
                         </svg>
                     </span>
-                    <div className="eyebrow">SECURE ADMINISTRATION</div>
-                    <h1>{step === "signIn" ? "Administrator sign in" : "Reset your password"}</h1>
+                    <h1>{step === "signIn" ? "Admin sign in" : "Reset your password"}</h1>
                     <p className="muted">
                         {{
-                            signIn: "Authenticate with an IZI GCS administrator account to manage fleet users and access.",
+                            signIn: "Use your IZI GCS administrator account.",
                             requestCode: "We will send a 6-digit code to the email address of your account.",
                             enterCode: "Enter the code from the email and choose a new password.",
                         }[step]}
@@ -81,7 +80,7 @@ export default function LoginView({ onLogin, onSignedIn, statusMessage, isError 
                             id="identifier"
                             name="identifier"
                             autoComplete="username"
-                            placeholder="admin@izigcs.io"
+                            autoFocus
                             value={identifier}
                             onChange={(e) => setIdentifier(e.target.value)}
                             disabled={step === "enterCode"}
@@ -135,7 +134,7 @@ export default function LoginView({ onLogin, onSignedIn, statusMessage, isError 
                         </div>
                     )}
                     <button className="button button-primary button-full" type="submit" disabled={submitting}>
-                        {submitting ? "Please wait…" : { signIn: "Sign in to console", requestCode: "Send code", enterCode: "Set new password" }[step]}
+                        {submitting ? "Please wait…" : { signIn: "Sign in", requestCode: "Send code", enterCode: "Set new password" }[step]}
                     </button>
                     <button
                         className="button button-ghost button-full"

@@ -1,210 +1,201 @@
-import React, { useCallback, useEffect, useState } from "react";
-import { apiRequest } from "../api";
+import React, { useState } from "react";
+import { apiRequest, capitalize } from "../api";
+import ActionMenu from "../components/ActionMenu";
+import Banner from "../components/Banner";
+import ListState from "../components/ListState";
+import Modal from "../components/Modal";
+import PageHeader from "../components/PageHeader";
+import Pagination from "../components/Pagination";
+import UserSelect from "../components/UserSelect";
+import { useData, useDebounced } from "../hooks";
 
-export default function DroneManagementView({ token, users, user = null, tabs = null, onBack, onConfirm }) {
-    const [drones, setDrones] = useState([]);
+const PAGE_SIZE = 25;
+const LOW_BATTERY_PERCENT = 20;
+const STATUSES = ["flying", "online", "offline", "maintenance"];
+const STATUS_TONES = { flying: "is-green", online: "is-blue", maintenance: "is-amber" };
+const FIRMWARES = ["PX4", "ArduPilot", "Other"];
+
+function AddDroneForm({ token, users, user, onClose, onAdded }) {
+    const [userId, setUserId] = useState(user?.id || "");
+    const [name, setName] = useState("");
+    const [serialNumber, setSerialNumber] = useState("");
+    const [firmware, setFirmware] = useState("PX4");
+    const [error, setError] = useState("");
+    const [saving, setSaving] = useState(false);
+
+    async function handleSubmit(e) {
+        e.preventDefault();
+        setSaving(true);
+        try {
+            await apiRequest("/api/admin/drones", token, {
+                method: "POST",
+                body: JSON.stringify({ userId, name: name.trim(), serialNumber: serialNumber.trim(), firmware }),
+            });
+            onAdded(name.trim());
+        } catch (err) {
+            setError(err.message);
+            setSaving(false);
+        }
+    }
+
+    return (
+        <Modal label="Add a drone" onClose={onClose}>
+            <h2>Add a drone</h2>
+            <form className="login-form" onSubmit={handleSubmit}>
+                <div className="field-group">
+                    <label htmlFor="rd-name">Drone name</label>
+                    <input id="rd-name" required placeholder="For example IZI-Quad-01" value={name} onChange={(e) => setName(e.target.value)} />
+                </div>
+                <div className="field-group">
+                    <label htmlFor="rd-user">Who flies it</label>
+                    <select id="rd-user" value={userId} onChange={(e) => setUserId(e.target.value)} disabled={Boolean(user)} required>
+                        <option value="" disabled>Choose a user</option>
+                        {(user ? [user] : users).map((u) => <option key={u.id} value={u.id}>{`${u.username} (${u.email})`}</option>)}
+                    </select>
+                </div>
+                <div className="field-group">
+                    <label htmlFor="rd-serial">Serial number (optional)</label>
+                    <input id="rd-serial" placeholder="For example SN-2026-001" value={serialNumber} onChange={(e) => setSerialNumber(e.target.value)} />
+                </div>
+                <div className="field-group">
+                    <label htmlFor="rd-fw">Autopilot software</label>
+                    <select id="rd-fw" value={firmware} onChange={(e) => setFirmware(e.target.value)}>
+                        {FIRMWARES.map((item) => <option key={item} value={item}>{item}</option>)}
+                    </select>
+                </div>
+                {error && <p className="message error" role="alert">{error}</p>}
+                <div className="modal-actions">
+                    <button className="button button-secondary" type="button" onClick={onClose}>Cancel</button>
+                    <button className="button button-primary" type="submit" disabled={saving}>{saving ? "Adding…" : "Add drone"}</button>
+                </div>
+            </form>
+        </Modal>
+    );
+}
+
+export default function DroneManagementView({ token, users, user = null, onConfirm }) {
     const [search, setSearch] = useState("");
     const [userId, setUserId] = useState(user?.id || "all");
     const [status, setStatus] = useState("all");
     const [firmware, setFirmware] = useState("all");
-    const [showRegister, setShowRegister] = useState(false);
-    const [formUserId, setFormUserId] = useState(user?.id || "");
-    const [formName, setFormName] = useState("");
-    const [formSerial, setFormSerial] = useState("");
-    const [formFirmware, setFormFirmware] = useState("PX4");
+    const [page, setPage] = useState(1);
+    const [isAdding, setIsAdding] = useState(false);
+    const [banner, setBanner] = useState(null);
+    const query = new URLSearchParams({ search: useDebounced(search.trim()), userId, status, firmware, page: String(page), pageSize: String(PAGE_SIZE) });
+    const { data, error, loading, reload } = useData(`/api/admin/drones?${query}`, token);
+    const drones = data?.drones || [];
+    const isFiltered = search.trim() !== "" || status !== "all" || firmware !== "all" || (!user && userId !== "all");
 
-    const load = useCallback(async () => {
-        const query = new URLSearchParams({ search: search.trim(), userId, status, firmware });
-        const res = await apiRequest(`/api/admin/drones?${query}`, token);
-        setDrones(res.drones || []);
-    }, [token, search, userId, status, firmware]);
-
-    useEffect(() => {
-        load();
-    }, [load]);
-
-    useEffect(() => {
-        if (!formUserId && users.length > 0) {
-            setFormUserId(users[0].id);
+    async function change(drone, options, successText) {
+        try {
+            await apiRequest(`/api/admin/drones/${encodeURIComponent(drone.id)}`, token, options);
+            setBanner({ tone: "success", text: successText });
+        } catch (err) {
+            setBanner({ tone: "error", text: err.message });
         }
-    }, [users, formUserId]);
-
-    async function handleRegister(e) {
-        e.preventDefault();
-        await apiRequest("/api/admin/drones", token, {
-            method: "POST",
-            body: JSON.stringify({ userId: formUserId, name: formName.trim(), serialNumber: formSerial.trim(), firmware: formFirmware }),
-        });
-        setShowRegister(false);
-        setFormName("");
-        setFormSerial("");
-        load();
+        reload();
     }
 
     async function handleDelete(drone) {
         const ok = await onConfirm({
             title: `Delete ${drone.name}?`,
-            description: "Remove this drone from the operator's fleet.",
+            description: `It is removed from ${drone.username}'s drones. Flight logs and missions are kept.`,
             confirmLabel: "Delete drone",
             tone: "danger",
         });
-        if (!ok) return;
-        await apiRequest(`/api/admin/drones/${encodeURIComponent(drone.id)}`, token, { method: "DELETE" });
-        load();
+        if (ok) change(drone, { method: "DELETE" }, `${drone.name} was deleted.`);
     }
 
     return (
         <div>
-            <div className="page-heading">
-                <div className="heading-title-wrap">
-                    <span className="heading-icon" aria-hidden="true">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                            <circle cx="6" cy="6" r="3" /><circle cx="18" cy="6" r="3" />
-                            <circle cx="6" cy="18" r="3" /><circle cx="18" cy="18" r="3" />
-                            <path d="M8.5 8.5 15.5 15.5M15.5 8.5 8.5 15.5" />
-                        </svg>
-                    </span>
-                    <div>
-                        <h1>Drone Management</h1>
-                        <p className="muted">{user ? `Drones registered to ${user.username} (${user.email}).` : "Manage registered aircraft, firmware profiles, and status for every operator."}</p>
-                    </div>
-                </div>
-                <div className="heading-actions">
-                    {user && <button className="button button-secondary" type="button" onClick={onBack}>Back to Users</button>}
-                    <button className="button button-primary" type="button" onClick={() => setShowRegister(true)}>+ Register Drone</button>
-                    <button className="button button-secondary" type="button" onClick={load}>Refresh</button>
-                </div>
-            </div>
-
-            {tabs}
+            <PageHeader section="drones" title="Drones" description={user ? "" : "All registered drones and who flies them."} isNested={Boolean(user)} onRefresh={reload} refreshing={loading}>
+                <button className="button button-primary" type="button" onClick={() => setIsAdding(true)}>+ Add drone</button>
+            </PageHeader>
+            <Banner banner={banner} onClose={() => setBanner(null)} />
 
             <section className="users-panel card">
-                <form className="filters-5" onSubmit={(e) => { e.preventDefault(); load(); }}>
-                    <input type="search" maxLength={80} placeholder="Search drone name, UIN, serial, or model…" value={search} onChange={(e) => setSearch(e.target.value)} />
-                    {!user && (
-                        <label className="select-wrap">
-                            <select value={userId} onChange={(e) => setUserId(e.target.value)}>
-                                <option value="all">All Users</option>
-                                {users.map((u) => <option key={u.id} value={u.id}>{u.username} ({u.email})</option>)}
-                            </select>
-                        </label>
-                    )}
+                <div className="filter-bar">
+                    <input type="search" maxLength={80} aria-label="Search drones" placeholder="Search by name, model or number" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
+                    {!user && <UserSelect users={users} value={userId} onChange={(id) => { setUserId(id); setPage(1); }} />}
                     <label className="select-wrap">
-                        <select value={status} onChange={(e) => setStatus(e.target.value)}>
-                            <option value="all">All Statuses</option>
-                            <option value="online">Online</option>
-                            <option value="flying">Flying</option>
-                            <option value="offline">Offline</option>
-                            <option value="maintenance">Maintenance</option>
+                        <select aria-label="Status" value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }}>
+                            <option value="all">Any status</option>
+                            {STATUSES.map((item) => <option key={item} value={item}>{capitalize(item)}</option>)}
                         </select>
                     </label>
                     <label className="select-wrap">
-                        <select value={firmware} onChange={(e) => setFirmware(e.target.value)}>
-                            <option value="all">All Firmware</option>
-                            <option value="PX4">PX4</option>
-                            <option value="ArduPilot">ArduPilot</option>
-                            <option value="Other">Other</option>
+                        <select aria-label="Autopilot software" value={firmware} onChange={(e) => { setFirmware(e.target.value); setPage(1); }}>
+                            <option value="all">Any autopilot</option>
+                            {FIRMWARES.map((item) => <option key={item} value={item}>{item}</option>)}
                         </select>
                     </label>
-                    <button className="button button-primary" type="submit">Search</button>
-                </form>
-
-                <div className="table-wrap">
-                    <table>
-                        <thead>
-                            <tr>
-                                <th scope="col">Drone</th>
-                                <th scope="col">UIN Number</th>
-                                <th scope="col">Operator</th>
-                                <th scope="col">Firmware</th>
-                                <th scope="col">Status</th>
-                                <th scope="col">Battery</th>
-                                <th scope="col" className="col-actions">Actions</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {drones.map((d) => (
-                                <tr key={d.id}>
-                                    <td>
-                                        <span className="user-name">{d.name}</span>
-                                        <span className="user-email">{[d.model, d.serialNumber].filter(Boolean).join(" · ") || "—"}</span>
-                                    </td>
-                                    <td>{d.uinNumber ? <span className="count-pill">{d.uinNumber}</span> : "—"}</td>
-                                    <td>{d.username}</td>
-                                    <td>{d.firmware}</td>
-                                    <td>
-                                        <div className={`select-wrap table-select-wrap ${d.status === "online" || d.status === "flying" ? "is-active" : ""}`}>
-                                            <select
-                                                value={d.status}
-                                                onChange={async (e) => {
-                                                    await apiRequest(`/api/admin/drones/${encodeURIComponent(d.id)}`, token, {
-                                                        method: "PATCH",
-                                                        body: JSON.stringify({ status: e.target.value }),
-                                                    });
-                                                    load();
-                                                }}
-                                            >
-                                                <option value="online">Online</option>
-                                                <option value="flying">Flying</option>
-                                                <option value="offline">Offline</option>
-                                                <option value="maintenance">Maintenance</option>
-                                            </select>
-                                        </div>
-                                    </td>
-                                    <td>{d.batteryPercent === null ? "—" : `${Math.round(d.batteryPercent)}%`}</td>
-                                    <td>
-                                        <button className="button button-danger button-sm" type="button" onClick={() => handleDelete(d)}>Delete</button>
-                                    </td>
-                                </tr>
-                            ))}
-                        </tbody>
-                    </table>
-                    {drones.length === 0 && (
-                        <div className="empty-state">
-                            <p className="empty-title">No drones registered</p>
-                            <p className="muted">Register a drone or stream telemetry from QGroundControl.</p>
-                        </div>
-                    )}
                 </div>
+
+                {drones.length > 0 && (
+                    <div className="table-wrap">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th scope="col">Drone</th>
+                                    {!user && <th scope="col">User</th>}
+                                    <th scope="col">Status</th>
+                                    <th scope="col">Battery</th>
+                                    <th scope="col">Number (UIN)</th>
+                                    <th scope="col" className="hide-narrow">Autopilot</th>
+                                    <th scope="col" className="col-actions"><span className="visually-hidden">Actions</span></th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {drones.map((d) => (
+                                    <tr key={d.id}>
+                                        <td>
+                                            <span className="user-name">{d.name}</span>
+                                            <span className="user-email">{[d.model, d.serialNumber].filter(Boolean).join(" · ")}</span>
+                                        </td>
+                                        {!user && <td>{d.username}</td>}
+                                        <td><span className={`pill-badge ${STATUS_TONES[d.status] || ""}`}>{capitalize(d.status)}</span></td>
+                                        <td className={d.batteryPercent !== null && d.batteryPercent <= LOW_BATTERY_PERCENT ? "is-low" : ""}>{d.batteryPercent === null ? "—" : `${Math.round(d.batteryPercent)}%`}</td>
+                                        <td>{d.uinNumber || "—"}</td>
+                                        <td className="hide-narrow">{d.firmware}</td>
+                                        <td>
+                                            <div className="row-actions">
+                                                <ActionMenu
+                                                    label={d.name}
+                                                    items={[
+                                                        ...STATUSES.filter((item) => item !== d.status).map((item) => ({
+                                                            label: `Mark as ${item === "maintenance" ? "in maintenance" : item}`,
+                                                            onSelect: () => change(d, { method: "PATCH", body: JSON.stringify({ status: item }) }, `${d.name} is marked as ${item === "maintenance" ? "in maintenance" : item}.`),
+                                                        })),
+                                                        { label: "Delete drone", danger: true, onSelect: () => handleDelete(d) },
+                                                    ]}
+                                                />
+                                            </div>
+                                        </td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
+                <ListState
+                    loading={loading}
+                    error={error}
+                    isEmpty={drones.length === 0}
+                    onRetry={reload}
+                    title={isFiltered ? "No drones match" : "No drones yet"}
+                    text={isFiltered ? "Try a different search or filter." : "Add one here, or connect a drone in IZI GCS."}
+                />
+                <Pagination page={page} pageSize={PAGE_SIZE} total={data?.pagination?.total ?? 0} onPage={setPage} />
             </section>
 
-            {showRegister && (
-                <div className="modal-backdrop" role="dialog" aria-modal="true" onClick={(e) => { if (e.target === e.currentTarget) setShowRegister(false); }}>
-                    <div className="modal card">
-                        <div className="logs-modal-header">
-                            <div><div className="eyebrow">FLEET REGISTRATION</div><h2>Register Drone</h2></div>
-                            <button className="button button-ghost button-sm" type="button" onClick={() => setShowRegister(false)}>Close</button>
-                        </div>
-                        <form className="login-form" onSubmit={handleRegister}>
-                            <div className="field-group">
-                                <label htmlFor="rd-user">Operator</label>
-                                <select id="rd-user" value={formUserId} onChange={(e) => setFormUserId(e.target.value)} required>
-                                    {(user ? [user] : users).map((u) => <option key={u.id} value={u.id}>{u.username} ({u.email})</option>)}
-                                </select>
-                            </div>
-                            <div className="field-group">
-                                <label htmlFor="rd-name">Drone name</label>
-                                <input id="rd-name" required placeholder="IZI-Quad-01" value={formName} onChange={(e) => setFormName(e.target.value)} />
-                            </div>
-                            <div className="field-group">
-                                <label htmlFor="rd-serial">Serial number</label>
-                                <input id="rd-serial" placeholder="SN-2026-001" value={formSerial} onChange={(e) => setFormSerial(e.target.value)} />
-                            </div>
-                            <div className="field-group">
-                                <label htmlFor="rd-fw">Firmware</label>
-                                <select id="rd-fw" value={formFirmware} onChange={(e) => setFormFirmware(e.target.value)}>
-                                    <option value="PX4">PX4</option>
-                                    <option value="ArduPilot">ArduPilot</option>
-                                    <option value="Other">Other</option>
-                                </select>
-                            </div>
-                            <div className="modal-actions">
-                                <button className="button button-secondary" type="button" onClick={() => setShowRegister(false)}>Cancel</button>
-                                <button className="button button-primary" type="submit">Register</button>
-                            </div>
-                        </form>
-                    </div>
-                </div>
+            {isAdding && (
+                <AddDroneForm
+                    token={token}
+                    users={users}
+                    user={user}
+                    onClose={() => setIsAdding(false)}
+                    onAdded={(name) => { setIsAdding(false); setBanner({ tone: "success", text: `${name} was added.` }); reload(); }}
+                />
             )}
         </div>
     );

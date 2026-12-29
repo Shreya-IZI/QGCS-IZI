@@ -1,89 +1,122 @@
 import React, { useEffect, useState } from "react";
 import { apiRequest } from "../api";
+import Banner from "../components/Banner";
+import ListState from "../components/ListState";
+import PageHeader from "../components/PageHeader";
+import { useData } from "../hooks";
+
+const GROUPS = [
+    {
+        title: "Accounts",
+        fields: [
+            { key: "allowRegistration", label: "Let new users create an account", help: "Turn this off to stop new sign-ups. Current users are not affected." },
+        ],
+    },
+    {
+        title: "Alerts",
+        fields: [
+            { key: "alertLowBatteryPercent", label: "Warn about a low battery at", unit: "%", min: 5, max: 50, help: "An alert is raised when a drone's battery drops to this level." },
+            { key: "emailCriticalAlerts", label: "Email administrators about critical alerts", help: "Sent for geofence and red zone breaches, and a very low battery." },
+        ],
+    },
+    {
+        title: "Flights and logs",
+        fields: [
+            { key: "telemetryStaleSeconds", label: "Remove a drone from the live map after", unit: "seconds without contact", min: 10, max: 3600 },
+            { key: "maxLogSizeMb", label: "Largest flight log a user can upload", unit: "MB", min: 10, max: 2048 },
+            { key: "autoArchiveDays", label: "Mark flight logs as archived after", unit: "days", min: 1, max: 3650, help: "Only the label changes. The files are kept." },
+        ],
+    },
+];
+const FIELDS = GROUPS.flatMap((group) => group.fields);
+
+function pick(settings) {
+    return Object.fromEntries(FIELDS.map(({ key, unit }) => [key, unit ? String(settings[key]) : Boolean(settings[key])]));
+}
 
 export default function SettingsView({ token }) {
-    const [stale, setStale] = useState(120);
-    const [maxLog, setMaxLog] = useState(500);
-    const [archiveDays, setArchiveDays] = useState(90);
-    const [lowBattery, setLowBattery] = useState(20);
-    const [allowReg, setAllowReg] = useState(true);
-    const [emailAlerts, setEmailAlerts] = useState(true);
-    const [loaded, setLoaded] = useState(false);
-    const [msg, setMsg] = useState(null);
+    const { data, error, loading, reload } = useData("/api/admin/settings", token);
+    const [saved, setSaved] = useState(null);
+    const [values, setValues] = useState(null);
+    const [banner, setBanner] = useState(null);
+    const [saving, setSaving] = useState(false);
+    const hasChanges = values !== null && FIELDS.some(({ key }) => values[key] !== saved[key]);
 
     useEffect(() => {
-        apiRequest("/api/admin/settings", token).then((res) => {
-            const s = res.settings;
-            setStale(s.telemetryStaleSeconds);
-            setMaxLog(s.maxLogSizeMb);
-            setArchiveDays(s.autoArchiveDays);
-            setLowBattery(s.alertLowBatteryPercent);
-            setAllowReg(Boolean(s.allowRegistration));
-            setEmailAlerts(Boolean(s.emailCriticalAlerts));
-            setLoaded(true);
-        }).catch((err) => setMsg({ error: true, text: err.message }));
-    }, [token]);
+        if (!data) return;
+        setSaved(pick(data.settings));
+        setValues(pick(data.settings));
+    }, [data]);
 
     async function handleSubmit(e) {
         e.preventDefault();
+        setSaving(true);
         try {
             await apiRequest("/api/admin/settings", token, {
                 method: "PATCH",
-                body: JSON.stringify({
-                    telemetryStaleSeconds: Number(stale),
-                    maxLogSizeMb: Number(maxLog),
-                    autoArchiveDays: Number(archiveDays),
-                    alertLowBatteryPercent: Number(lowBattery),
-                    allowRegistration: allowReg,
-                    emailCriticalAlerts: emailAlerts,
-                }),
+                body: JSON.stringify(Object.fromEntries(FIELDS.map(({ key, unit }) => [key, unit ? Number(values[key]) : values[key]]))),
             });
-            setMsg({ error: false, text: "Settings saved." });
+            setSaved(values);
+            setBanner({ tone: "success", text: "Your changes were saved." });
         } catch (err) {
-            setMsg({ error: true, text: err.message });
+            setBanner({ tone: "error", text: err.message });
+        } finally {
+            setSaving(false);
         }
     }
 
     return (
         <div>
-            <div className="page-heading">
-                <div className="heading-title-wrap">
-                    <span className="heading-icon" aria-hidden="true">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                            <circle cx="12" cy="12" r="3" />
-                            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-                        </svg>
-                    </span>
-                    <div>
-                        <h1>Settings</h1>
-                        <p className="muted">Configure global telemetry thresholds, log limits, and account policies.</p>
-                    </div>
-                </div>
-            </div>
-
-            <section className="users-panel card">
-                <form className="settings-form" onSubmit={handleSubmit}>
-                    <div className="settings-grid">
-                        <div className="field-group"><label htmlFor="set-stale">Telemetry stale timeout (seconds)</label><input id="set-stale" type="number" min={10} max={3600} value={stale} onChange={(e) => setStale(e.target.value)} required /></div>
-                        <div className="field-group"><label htmlFor="set-max-log">Max flight log size (MB)</label><input id="set-max-log" type="number" min={10} max={2048} value={maxLog} onChange={(e) => setMaxLog(e.target.value)} required /></div>
-                        <div className="field-group"><label htmlFor="set-archive">Auto-archive logs after (days)</label><input id="set-archive" type="number" min={1} max={3650} value={archiveDays} onChange={(e) => setArchiveDays(e.target.value)} required /></div>
-                        <div className="field-group"><label htmlFor="set-battery">Low battery alert threshold (%)</label><input id="set-battery" type="number" min={5} max={50} value={lowBattery} onChange={(e) => setLowBattery(e.target.value)} required /></div>
-                    </div>
-                    <p className="muted">Archived logs are only relabelled. Their files are kept.</p>
-                    <label className="checkbox-row">
-                        <input type="checkbox" checked={allowReg} onChange={(e) => setAllowReg(e.target.checked)} />
-                        <span>Allow new operator registrations</span>
-                    </label>
-                    <label className="checkbox-row">
-                        <input type="checkbox" checked={emailAlerts} onChange={(e) => setEmailAlerts(e.target.checked)} />
-                        <span>Email administrators about critical alerts (geofence, red zone, very low battery)</span>
-                    </label>
-                    <div className="modal-actions">
-                        <button className="button button-primary" type="submit" disabled={!loaded}>Save Settings</button>
+            <PageHeader section="settings" title="Settings" description="These apply to everyone who uses IZI GCS." />
+            <Banner banner={banner} onClose={() => setBanner(null)} />
+            <ListState loading={loading} error={error} isEmpty={!values} onRetry={reload} />
+            {values && !error && (
+                <form onSubmit={handleSubmit}>
+                    {GROUPS.map((group) => (
+                        <section key={group.title} className="card settings-group">
+                            <h2>{group.title}</h2>
+                            {group.fields.map((field) => (
+                                <div key={field.key} className="setting">
+                                    <div>
+                                        <label htmlFor={`set-${field.key}`}>{field.label}</label>
+                                        {field.help && <p id={`help-${field.key}`} className="muted">{field.help}</p>}
+                                    </div>
+                                    {field.unit ? (
+                                        <div className="setting-number">
+                                            <input
+                                                id={`set-${field.key}`}
+                                                type="number"
+                                                min={field.min}
+                                                max={field.max}
+                                                required
+                                                aria-describedby={field.help ? `help-${field.key}` : undefined}
+                                                value={values[field.key]}
+                                                onChange={(e) => setValues({ ...values, [field.key]: e.target.value })}
+                                            />
+                                            <span className="muted">{field.unit}</span>
+                                        </div>
+                                    ) : (
+                                        <input
+                                            id={`set-${field.key}`}
+                                            className="switch"
+                                            type="checkbox"
+                                            role="switch"
+                                            aria-describedby={field.help ? `help-${field.key}` : undefined}
+                                            checked={values[field.key]}
+                                            onChange={(e) => setValues({ ...values, [field.key]: e.target.checked })}
+                                        />
+                                    )}
+                                </div>
+                            ))}
+                        </section>
+                    ))}
+                    <div className={`save-bar ${hasChanges ? "has-changes" : ""}`}>
+                        <span className="muted">{hasChanges ? "You have unsaved changes." : "No unsaved changes."}</span>
+                        <button className="button button-ghost" type="button" disabled={!hasChanges || saving} onClick={() => setValues(saved)}>Undo</button>
+                        <button className="button button-primary" type="submit" disabled={!hasChanges || saving}>{saving ? "Saving…" : "Save changes"}</button>
                     </div>
                 </form>
-                {msg && <p className={`message ${msg.error ? "error" : ""}`} role="status" aria-live="polite">{msg.text}</p>}
-            </section>
+            )}
         </div>
     );
 }

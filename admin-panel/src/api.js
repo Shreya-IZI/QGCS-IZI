@@ -1,6 +1,8 @@
 export const TOKEN_KEY = "izi-gcs-admin-token";
 export const THEME_KEY = "izi-gcs-admin-theme";
 
+export const SESSION_ENDED_EVENT = "izi-gcs-session-ended";
+
 export class ApiError extends Error {
     constructor(message, status) {
         super(message);
@@ -17,8 +19,13 @@ export async function apiRequest(path, token, options = {}) {
         headers.set("Content-Type", "application/json");
     }
 
-    const response = await fetch(path, { ...options, headers });
+    const response = await fetch(path, { ...options, headers }).catch(() => {
+        throw new ApiError("The server cannot be reached. Check the network connection.", 0);
+    });
     const body = await response.json().catch(() => ({}));
+    if (response.status === 401 && token) {
+        window.dispatchEvent(new Event(SESSION_ENDED_EVENT));
+    }
     if (!response.ok) {
         throw new ApiError(body.message || "The request could not be completed.", response.status);
     }
@@ -105,6 +112,20 @@ export function formatDateOnly(iso) {
         return "—";
     }
     return new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(date);
+}
+
+/** A short time that is easy to compare, such as "5 minutes ago". The full date follows after a week. */
+export function formatRelative(iso) {
+    const seconds = (Date.now() - new Date(iso).getTime()) / 1000;
+    if (!iso || !Number.isFinite(seconds)) {
+        return "Unavailable";
+    }
+    if (seconds < 60) return "Just now";
+    const relative = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+    if (seconds < 3600) return relative.format(-Math.floor(seconds / 60), "minute");
+    if (seconds < 86400) return relative.format(-Math.floor(seconds / 3600), "hour");
+    if (seconds < 7 * 86400) return relative.format(-Math.floor(seconds / 86400), "day");
+    return formatDateOnly(iso);
 }
 
 export function capitalize(value) {

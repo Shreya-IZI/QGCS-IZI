@@ -1,6 +1,11 @@
-import React, { useCallback, useEffect, useState } from "react";
-import { apiRequest, capitalize, fetchFile, formatDateTime } from "../api";
+import React, { useEffect, useState } from "react";
+import { capitalize, fetchFile, formatDateTime } from "../api";
+import ListState from "../components/ListState";
+import Modal from "../components/Modal";
+import PageHeader from "../components/PageHeader";
 import Pagination from "../components/Pagination";
+import UserSelect from "../components/UserSelect";
+import { useData } from "../hooks";
 
 const PAGE_SIZE = 10;
 
@@ -49,70 +54,33 @@ function SplashLocation({ splash }) {
 }
 
 export default function SplashDetectionsView({ token, users }) {
-    const [splashes, setSplashes] = useState([]);
     const [userId, setUserId] = useState("all");
     const [size, setSize] = useState("all");
     const [page, setPage] = useState(1);
-    const [total, setTotal] = useState(0);
-    const [error, setError] = useState("");
     const [openPhoto, setOpenPhoto] = useState("");
+    const query = new URLSearchParams({ userId, size, page: String(page), pageSize: String(PAGE_SIZE) });
+    const { data, error, loading, reload } = useData(`/api/admin/splashes?${query}`, token);
+    const splashes = data?.splashes || [];
+    const isFiltered = userId !== "all" || size !== "all";
 
-    const load = useCallback(async () => {
-        const query = new URLSearchParams({ userId, size, page: String(page), pageSize: String(PAGE_SIZE) });
-        try {
-            const res = await apiRequest(`/api/admin/splashes?${query}`, token);
-            setOpenPhoto("");
-            setSplashes(res.splashes);
-            setTotal(res.pagination.total);
-            setError("");
-        } catch (err) {
-            setError(err.message);
-        }
-    }, [token, userId, size, page]);
-
-    useEffect(() => {
-        load();
-    }, [load]);
-
-    useEffect(() => {
-        if (!openPhoto) return undefined;
-        const onKeyDown = (e) => e.key === "Escape" && setOpenPhoto("");
-        document.addEventListener("keydown", onKeyDown);
-        return () => document.removeEventListener("keydown", onKeyDown);
-    }, [openPhoto]);
+    // The photo's address stops working when its card goes away
+    useEffect(() => setOpenPhoto(""), [data]);
 
     return (
         <div>
-            <div className="page-heading">
-                <div>
-                    <h1>Splash Detections</h1>
-                    <p className="muted">Splashes found by the drone cameras. Size is how much of the picture the splash fills.</p>
-                </div>
-                <div className="heading-actions">
-                    <button className="button button-secondary" type="button" onClick={load}>Refresh</button>
-                </div>
-            </div>
-
+            <PageHeader section="splashes" title="Sea Splashes" description="Splashes seen by the drone cameras. Click a photo to enlarge it." onRefresh={reload} refreshing={loading} />
             <section className="users-panel card">
-                <div className="report-form">
+                <div className="filter-bar">
+                    <UserSelect users={users} value={userId} onChange={(id) => { setUserId(id); setPage(1); }} />
                     <label className="select-wrap">
-                        <select aria-label="User" value={userId} onChange={(e) => { setUserId(e.target.value); setPage(1); }}>
-                            <option value="all">All Users</option>
-                            {users.map((u) => <option key={u.id} value={u.id}>{u.username} ({u.email})</option>)}
-                        </select>
-                    </label>
-                    <label className="select-wrap">
-                        <select aria-label="Size" value={size} onChange={(e) => { setSize(e.target.value); setPage(1); }}>
-                            <option value="all">All Sizes</option>
-                            <option value="small">Small</option>
-                            <option value="medium">Medium</option>
-                            <option value="large">Large</option>
+                        <select aria-label="Size in the picture" value={size} onChange={(e) => { setSize(e.target.value); setPage(1); }}>
+                            <option value="all">Any size</option>
+                            <option value="small">Small in the picture</option>
+                            <option value="medium">Medium in the picture</option>
+                            <option value="large">Large in the picture</option>
                         </select>
                     </label>
                 </div>
-
-                {error && <div className="banner error" role="status"><span>{error}</span></div>}
-
                 <div className="splash-grid">
                     {splashes.map((splash) => (
                         <article key={splash.id} className="splash-card">
@@ -126,19 +94,22 @@ export default function SplashDetectionsView({ token, users }) {
                         </article>
                     ))}
                 </div>
-                {splashes.length === 0 && !error && (
-                    <div className="empty-state">
-                        <p className="empty-title">No splashes found</p>
-                        <p className="muted">Splashes appear here after a signed-in pilot detects one with Sea Splash Watch.</p>
-                    </div>
-                )}
-                <Pagination page={page} pageSize={PAGE_SIZE} total={total} onPage={setPage} />
+                <ListState
+                    loading={loading}
+                    error={error}
+                    isEmpty={splashes.length === 0}
+                    onRetry={reload}
+                    title={isFiltered ? "No splashes match" : "No splashes yet"}
+                    text={isFiltered ? "Try a different user or size." : "Splashes appear here when a signed-in pilot uses Sea Splash Watch."}
+                />
+                <Pagination page={page} pageSize={PAGE_SIZE} total={data?.pagination?.total ?? 0} onPage={setPage} />
             </section>
 
             {openPhoto && (
-                <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Splash photo" onClick={() => setOpenPhoto("")}>
+                <Modal label="Splash photo" className="photo-modal" onClose={() => setOpenPhoto("")}>
                     <img className="splash-photo-large" src={openPhoto} alt="Enlarged splash" />
-                </div>
+                    <button className="button button-secondary" type="button" onClick={() => setOpenPhoto("")}>Close</button>
+                </Modal>
             )}
         </div>
     );
