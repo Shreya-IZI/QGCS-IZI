@@ -274,6 +274,21 @@ Item {
         }
     }
 
+    // The stock text field stays white in every theme, which hides the theme's white text
+    component BaseStationField: TextField {
+        color: SettingsStyle.textPrimary
+        selectionColor: SettingsStyle.accent
+        selectedTextColor: SettingsStyle.textPrimary
+        selectByMouse: true
+        background: Rectangle {
+            implicitHeight: 36
+            radius: SettingsStyle.radiusControl
+            color: SettingsStyle.bgInput
+            border.width: 1
+            border.color: parent.activeFocus ? SettingsStyle.accent : SettingsStyle.borderStrong
+        }
+    }
+
     // Outlined chip for one-tap presets
     component PresetChip: Rectangle {
         id: chip
@@ -1263,10 +1278,9 @@ Item {
                                 Layout.fillWidth: true
                                 spacing: 4
                                 Text { text: qsTr("Survey-In Accuracy Limit (m)"); color: CompanyTheme.textSecondary; font.pointSize: 8.5 }
-                                TextField {
+                                BaseStationField {
                                     Layout.fillWidth: true
                                     text: (rtkBaseSection._rtkSettings && rtkBaseSection._rtkSettings.surveyInAccuracyLimit) ? String(rtkBaseSection._rtkSettings.surveyInAccuracyLimit.rawValue) : "2.0"
-                                    color: CompanyTheme.textPrimary
                                     onEditingFinished: {
                                         var v = parseFloat(text)
                                         if (!isNaN(v) && v > 0 && rtkBaseSection._rtkSettings && rtkBaseSection._rtkSettings.surveyInAccuracyLimit) {
@@ -1280,10 +1294,9 @@ Item {
                                 Layout.fillWidth: true
                                 spacing: 4
                                 Text { text: qsTr("Min Observation Duration (s)"); color: CompanyTheme.textSecondary; font.pointSize: 8.5 }
-                                TextField {
+                                BaseStationField {
                                     Layout.fillWidth: true
                                     text: (rtkBaseSection._rtkSettings && rtkBaseSection._rtkSettings.surveyInMinObservationDuration) ? String(rtkBaseSection._rtkSettings.surveyInMinObservationDuration.rawValue) : "60"
-                                    color: CompanyTheme.textPrimary
                                     onEditingFinished: {
                                         var v = parseInt(text)
                                         if (!isNaN(v) && v >= 0 && rtkBaseSection._rtkSettings && rtkBaseSection._rtkSettings.surveyInMinObservationDuration) {
@@ -1306,10 +1319,9 @@ Item {
                                 Layout.fillWidth: true
                                 spacing: 3
                                 Text { text: qsTr("Base Latitude (°)"); color: CompanyTheme.textSecondary; font.pointSize: 8.5 }
-                                TextField {
+                                BaseStationField {
                                     Layout.fillWidth: true
                                     text: (rtkBaseSection._rtkSettings && rtkBaseSection._rtkSettings.fixedBasePositionLatitude) ? String(rtkBaseSection._rtkSettings.fixedBasePositionLatitude.rawValue) : "0"
-                                    color: CompanyTheme.textPrimary
                                     onEditingFinished: {
                                         var v = parseFloat(text)
                                         if (!isNaN(v) && rtkBaseSection._rtkSettings && rtkBaseSection._rtkSettings.fixedBasePositionLatitude) {
@@ -1323,10 +1335,9 @@ Item {
                                 Layout.fillWidth: true
                                 spacing: 3
                                 Text { text: qsTr("Base Longitude (°)"); color: CompanyTheme.textSecondary; font.pointSize: 8.5 }
-                                TextField {
+                                BaseStationField {
                                     Layout.fillWidth: true
                                     text: (rtkBaseSection._rtkSettings && rtkBaseSection._rtkSettings.fixedBasePositionLongitude) ? String(rtkBaseSection._rtkSettings.fixedBasePositionLongitude.rawValue) : "0"
-                                    color: CompanyTheme.textPrimary
                                     onEditingFinished: {
                                         var v = parseFloat(text)
                                         if (!isNaN(v) && rtkBaseSection._rtkSettings && rtkBaseSection._rtkSettings.fixedBasePositionLongitude) {
@@ -1340,10 +1351,9 @@ Item {
                                 Layout.fillWidth: true
                                 spacing: 3
                                 Text { text: qsTr("Base Altitude (m)"); color: CompanyTheme.textSecondary; font.pointSize: 8.5 }
-                                TextField {
+                                BaseStationField {
                                     Layout.fillWidth: true
                                     text: (rtkBaseSection._rtkSettings && rtkBaseSection._rtkSettings.fixedBasePositionAltitude) ? String(rtkBaseSection._rtkSettings.fixedBasePositionAltitude.rawValue) : "0"
-                                    color: CompanyTheme.textPrimary
                                     onEditingFinished: {
                                         var v = parseFloat(text)
                                         if (!isNaN(v) && rtkBaseSection._rtkSettings && rtkBaseSection._rtkSettings.fixedBasePositionAltitude) {
@@ -1357,10 +1367,9 @@ Item {
                                 Layout.fillWidth: true
                                 spacing: 3
                                 Text { text: qsTr("Accuracy (m)"); color: CompanyTheme.textSecondary; font.pointSize: 8.5 }
-                                TextField {
+                                BaseStationField {
                                     Layout.fillWidth: true
                                     text: (rtkBaseSection._rtkSettings && rtkBaseSection._rtkSettings.fixedBasePositionAccuracy) ? String(rtkBaseSection._rtkSettings.fixedBasePositionAccuracy.rawValue) : "0.05"
-                                    color: CompanyTheme.textPrimary
                                     onEditingFinished: {
                                         var v = parseFloat(text)
                                         if (!isNaN(v) && v >= 0 && rtkBaseSection._rtkSettings && rtkBaseSection._rtkSettings.fixedBasePositionAccuracy) {
