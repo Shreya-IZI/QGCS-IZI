@@ -8,15 +8,21 @@ import UserRecordsTabs from "./components/UserRecordsTabs";
 import AlertsView from "./views/AlertsView";
 import AuditLogsView from "./views/AuditLogsView";
 import DashboardView from "./views/DashboardView";
+import DeletedItemsView from "./views/DeletedItemsView";
 import DroneManagementView from "./views/DroneManagementView";
 import FeedbackView from "./views/FeedbackView";
 import FlightLogsView from "./views/FlightLogsView";
 import LiveFleetMapView from "./views/LiveFleetMapView";
 import MissionManagementView from "./views/MissionManagementView";
+import ReportsView from "./views/ReportsView";
 import SettingsView from "./views/SettingsView";
+import SplashDetectionsView from "./views/SplashDetectionsView";
 import SystemHealthView from "./views/SystemHealthView";
 import UserManagementView from "./views/UserManagementView";
+import UserOverviewView from "./views/UserOverviewView";
 import UserRecordsPickerView from "./views/UserRecordsPickerView";
+
+const RECORD_SECTIONS = ["accounts", "missions", "logs"];
 
 export default function App() {
     const [token, setToken] = useState(() => sessionStorage.getItem(TOKEN_KEY) || "");
@@ -24,8 +30,8 @@ export default function App() {
     const [adminName, setAdminName] = useState("Administrator");
     const [loginStatus, setLoginStatus] = useState({ text: "", error: false });
     const [activeTab, setActiveTab] = useState("dashboard");
-    const [selectedLogUser, setSelectedLogUser] = useState(null);
     const [recordsUser, setRecordsUser] = useState(null);
+    const [recordsTab, setRecordsTab] = useState("overview");
     const [selectedMapPlanId, setSelectedMapPlanId] = useState("");
     const [autoSimulateMissionId, setAutoSimulateMissionId] = useState("");
     const [usersList, setUsersList] = useState([]);
@@ -98,6 +104,58 @@ export default function App() {
         setActiveTab(tab);
     }
 
+    function openRecords(user, tab) {
+        setRecordsUser(user);
+        setRecordsTab(tab);
+    }
+
+    function openMissionOnMap(mission, simulate = false) {
+        setSelectedMapPlanId(mission.id);
+        setAutoSimulateMissionId(simulate ? mission.id : "");
+        setActiveTab("map");
+    }
+
+    const refreshOpenAlerts = useCallback(() => {
+        apiRequest("/api/admin/dashboard", token)
+            .then((d) => setOpenAlertsCount(d.alerts?.open ?? 0))
+            .catch(() => {});
+    }, [token]);
+
+    function renderRecords() {
+        const shared = {
+            token,
+            user: recordsUser,
+            tabs: <UserRecordsTabs active={recordsTab} onSelect={setRecordsTab} />,
+            onBack: () => setRecordsUser(null),
+            onConfirm: openConfirm,
+        };
+        switch (recordsTab) {
+            case "missions":
+                return (
+                    <MissionManagementView
+                        {...shared}
+                        onViewOnMap={(mission) => openMissionOnMap(mission)}
+                        onSimulateMission={(mission) => openMissionOnMap(mission, true)}
+                    />
+                );
+            case "logs":
+                return (
+                    <FlightLogsView
+                        {...shared}
+                        backLabel="Back to Users"
+                        onLogsChanged={refreshUsersList}
+                        onViewMissionOnMap={(mission) => openMissionOnMap(mission)}
+                    />
+                );
+            case "drones":
+                return <DroneManagementView {...shared} users={usersList} />;
+            case "alerts":
+                return <AlertsView {...shared} users={usersList} onAlertsChanged={refreshOpenAlerts} />;
+            default:
+                return <UserOverviewView {...shared} onOpenTab={setRecordsTab} />;
+        }
+    }
+
     function openConfirm(options) {
         return new Promise((resolve) => {
             confirmResolverRef.current = resolve;
@@ -149,31 +207,14 @@ export default function App() {
                                 onOpenAlertsCount={setOpenAlertsCount}
                             />
                         )}
-                        {activeTab === "accounts" && (
+                        {recordsUser && RECORD_SECTIONS.includes(activeTab) && renderRecords()}
+                        {activeTab === "accounts" && !recordsUser && (
                             <UserManagementView
                                 token={token}
                                 currentUserId={currentUserId}
                                 onAuthError={handleAuthFailure}
                                 onConfirm={openConfirm}
-                                onViewUserLogs={(user) => {
-                                    setSelectedLogUser(user);
-                                    setActiveTab("user-logs");
-                                }}
-                            />
-                        )}
-                        {activeTab === "user-logs" && (
-                            <FlightLogsView
-                                token={token}
-                                user={selectedLogUser}
-                                backLabel="Back to User Management"
-                                onBack={() => setActiveTab("accounts")}
-                                onConfirm={openConfirm}
-                                onLogsChanged={refreshUsersList}
-                                onViewMissionOnMap={(mission) => {
-                                    setSelectedMapPlanId(mission.id);
-                                    setAutoSimulateMissionId("");
-                                    setActiveTab("map");
-                                }}
+                                onViewUser={(user) => openRecords(user, "overview")}
                             />
                         )}
                         {activeTab === "drones" && (
@@ -198,26 +239,7 @@ export default function App() {
                                 token={token}
                                 title="Mission Management"
                                 description="Choose a user to see their planned and flown missions."
-                                onSelectUser={setRecordsUser}
-                            />
-                        )}
-                        {activeTab === "missions" && recordsUser && (
-                            <MissionManagementView
-                                token={token}
-                                user={recordsUser}
-                                tabs={<UserRecordsTabs active="missions" onSelect={setActiveTab} />}
-                                onBack={() => setRecordsUser(null)}
-                                onConfirm={openConfirm}
-                                onViewOnMap={(mission) => {
-                                    setSelectedMapPlanId(mission.id);
-                                    setAutoSimulateMissionId("");
-                                    setActiveTab("map");
-                                }}
-                                onSimulateMission={(mission) => {
-                                    setSelectedMapPlanId(mission.id);
-                                    setAutoSimulateMissionId(mission.id);
-                                    setActiveTab("map");
-                                }}
+                                onSelectUser={(user) => openRecords(user, "missions")}
                             />
                         )}
                         {activeTab === "logs" && !recordsUser && (
@@ -226,24 +248,17 @@ export default function App() {
                                 token={token}
                                 title="Flight Logs"
                                 description="Choose a user to see their flight logs."
-                                onSelectUser={setRecordsUser}
+                                onSelectUser={(user) => openRecords(user, "logs")}
                             />
                         )}
-                        {activeTab === "logs" && recordsUser && (
-                            <FlightLogsView
-                                token={token}
-                                user={recordsUser}
-                                tabs={<UserRecordsTabs active="logs" onSelect={setActiveTab} />}
-                                backLabel="Back to Users"
-                                onBack={() => setRecordsUser(null)}
-                                onConfirm={openConfirm}
-                                onLogsChanged={refreshUsersList}
-                                onViewMissionOnMap={(mission) => {
-                                    setSelectedMapPlanId(mission.id);
-                                    setAutoSimulateMissionId("");
-                                    setActiveTab("map");
-                                }}
-                            />
+                        {activeTab === "splashes" && (
+                            <SplashDetectionsView token={token} users={usersList} />
+                        )}
+                        {activeTab === "reports" && (
+                            <ReportsView token={token} users={usersList} />
+                        )}
+                        {activeTab === "deleted" && (
+                            <DeletedItemsView token={token} onConfirm={openConfirm} />
                         )}
                         {activeTab === "feedback" && (
                             <FeedbackView token={token} users={usersList} />
@@ -253,11 +268,7 @@ export default function App() {
                                 token={token}
                                 users={usersList}
                                 onConfirm={openConfirm}
-                                onAlertsChanged={() => {
-                                    apiRequest("/api/admin/dashboard", token)
-                                        .then((d) => setOpenAlertsCount(d.alerts?.open ?? 0))
-                                        .catch(() => {});
-                                }}
+                                onAlertsChanged={refreshOpenAlerts}
                             />
                         )}
                         {activeTab === "audit" && (

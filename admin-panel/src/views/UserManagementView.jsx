@@ -3,7 +3,7 @@ import { apiRequest, formatDateOnly, getAvatarTone, getInitials } from "../api";
 
 const PAGE_SIZE = 25;
 
-export default function UserManagementView({ token, currentUserId, onAuthError, onConfirm, onViewUserLogs }) {
+export default function UserManagementView({ token, currentUserId, onAuthError, onConfirm, onViewUser }) {
     const [users, setUsers] = useState([]);
     const [summary, setSummary] = useState({ totalUsers: 0, activeUsers: 0, suspendedUsers: 0, adminUsers: 0 });
     const [page, setPage] = useState(1);
@@ -148,7 +148,7 @@ export default function UserManagementView({ token, currentUserId, onAuthError, 
     async function handleDeleteUser(user) {
         const ok = await onConfirm({
             title: `Delete ${user.username}?`,
-            description: "This permanently removes the account and all of its stored flight logs. This action cannot be undone.",
+            description: "This permanently removes the account and all of its flight logs, missions and splash detections, including deleted items. This action cannot be undone.",
             confirmLabel: "Delete account",
             tone: "danger",
         });
@@ -429,8 +429,8 @@ export default function UserManagementView({ token, currentUserId, onAuthError, 
                                                         Resend Code
                                                     </button>
                                                 )}
-                                                <button className="button button-secondary button-sm" type="button" onClick={() => onViewUserLogs(user)}>
-                                                    View Logs
+                                                <button className="button button-secondary button-sm" type="button" onClick={() => onViewUser(user)}>
+                                                    View
                                                 </button>
                                                 <button
                                                     className="button button-danger button-sm"

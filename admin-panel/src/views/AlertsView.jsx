@@ -1,15 +1,15 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { apiRequest, capitalize, formatDateTime } from "../api";
 
-export default function AlertsView({ token, users, onConfirm, onAlertsChanged }) {
+export default function AlertsView({ token, users, user = null, tabs = null, onBack, onConfirm, onAlertsChanged }) {
     const [alerts, setAlerts] = useState([]);
     const [search, setSearch] = useState("");
-    const [userId, setUserId] = useState("all");
+    const [userId, setUserId] = useState(user?.id || "all");
     const [severity, setSeverity] = useState("all");
     const [showCreate, setShowCreate] = useState(false);
     const [banner, setBanner] = useState(null);
 
-    const [caTarget, setCaTarget] = useState("all");
+    const [caTarget, setCaTarget] = useState(user?.id || "all");
     const [caSeverity, setCaSeverity] = useState("warning");
     const [caCategory, setCaCategory] = useState("announcement");
     const [caTitle, setCaTitle] = useState("");
@@ -94,17 +94,20 @@ export default function AlertsView({ token, users, onConfirm, onAlertsChanged })
                         </svg>
                     </span>
                     <div>
-                        <h1>Alerts &amp; Broadcasts</h1>
-                        <p className="muted">Send broadcast messages and operational alerts directly to operator GCS notifications.</p>
+                        <h1>{user ? "Alerts" : "Alerts & Broadcasts"}</h1>
+                        <p className="muted">{user ? `Alerts for ${user.username} (${user.email}).` : "Send broadcast messages and operational alerts directly to operator GCS notifications."}</p>
                     </div>
                 </div>
                 <div className="heading-actions">
+                    {user && <button className="button button-secondary" type="button" onClick={onBack}>Back to Users</button>}
                     <button className="button button-primary" type="button" onClick={() => setShowCreate(true)}>
                         + Send Alert
                     </button>
                     <button className="button button-secondary" type="button" onClick={load}>Refresh</button>
                 </div>
             </div>
+
+            {tabs}
 
             <div className="summary-grid" aria-label="Alert summary">
                 <article className="summary-card card">
@@ -136,12 +139,14 @@ export default function AlertsView({ token, users, onConfirm, onAlertsChanged })
             <section className="users-panel card">
                 <form className="filters" onSubmit={(e) => { e.preventDefault(); load(); }}>
                     <input type="search" maxLength={80} placeholder="Search alert title, drone, or message…" value={search} onChange={(e) => setSearch(e.target.value)} />
-                    <label className="select-wrap">
-                        <select value={userId} onChange={(e) => setUserId(e.target.value)}>
-                            <option value="all">All Users</option>
-                            {users.map((u) => <option key={u.id} value={u.id}>{u.username} ({u.email})</option>)}
-                        </select>
-                    </label>
+                    {!user && (
+                        <label className="select-wrap">
+                            <select value={userId} onChange={(e) => setUserId(e.target.value)}>
+                                <option value="all">All Users</option>
+                                {users.map((u) => <option key={u.id} value={u.id}>{u.username} ({u.email})</option>)}
+                            </select>
+                        </label>
+                    )}
                     <label className="select-wrap">
                         <select value={severity} onChange={(e) => setSeverity(e.target.value)}>
                             <option value="all">All Severities</option>
@@ -210,8 +215,8 @@ export default function AlertsView({ token, users, onConfirm, onAlertsChanged })
                             <div className="field-group">
                                 <label htmlFor="ca-target">Recipients</label>
                                 <select id="ca-target" value={caTarget} onChange={(e) => setCaTarget(e.target.value)} required>
-                                    <option value="all">All Users (Broadcast to GCS)</option>
-                                    {users.map((u) => <option key={u.id} value={u.id}>{u.username} ({u.email})</option>)}
+                                    {!user && <option value="all">All Users (Broadcast to GCS)</option>}
+                                    {(user ? [user] : users).map((u) => <option key={u.id} value={u.id}>{u.username} ({u.email})</option>)}
                                 </select>
                             </div>
                             <div className="field-group">

@@ -128,7 +128,7 @@ export default function FlightLogsView({ token, user, tabs = null, backLabel, on
     async function handleDeleteSingle(log) {
         const ok = await onConfirm({
             title: `Delete ${log.originalName}?`,
-            description: "This permanently deletes the flight log file from storage. This action cannot be undone.",
+            description: "It is moved to Deleted Items, where it can be restored for 30 days.",
             confirmLabel: "Delete log",
             tone: "danger",
         });
@@ -144,7 +144,7 @@ export default function FlightLogsView({ token, user, tabs = null, backLabel, on
                 load();
             }
             onLogsChanged?.();
-            setBanner({ tone: "success", text: `Deleted ${log.originalName}.` });
+            setBanner({ tone: "success", text: `Moved ${log.originalName} to Deleted Items.` });
         } catch (err) {
             setBanner({ tone: "error", text: err.message });
         }
@@ -164,7 +164,7 @@ export default function FlightLogsView({ token, user, tabs = null, backLabel, on
         if (logIds.length === 0) return;
         const ok = await onConfirm({
             title: `Delete ${logIds.length} selected log(s)?`,
-            description: "Selected flight log files will be permanently removed from storage. This cannot be undone.",
+            description: "They are moved to Deleted Items, where they can be restored for 30 days.",
             confirmLabel: "Delete selected",
             tone: "danger",
         });
@@ -174,7 +174,7 @@ export default function FlightLogsView({ token, user, tabs = null, backLabel, on
         setSelectedIds(new Set());
         load();
         onLogsChanged?.();
-        setBanner({ tone: "success", text: `Deleted ${res.deletedCount} flight log(s).` });
+        setBanner({ tone: "success", text: `Moved ${res.deletedCount} flight log(s) to Deleted Items.` });
     }
 
     function resetFilters() {

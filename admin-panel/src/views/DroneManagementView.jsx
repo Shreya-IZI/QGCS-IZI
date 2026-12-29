@@ -1,14 +1,14 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { apiRequest } from "../api";
 
-export default function DroneManagementView({ token, users, onConfirm }) {
+export default function DroneManagementView({ token, users, user = null, tabs = null, onBack, onConfirm }) {
     const [drones, setDrones] = useState([]);
     const [search, setSearch] = useState("");
-    const [userId, setUserId] = useState("all");
+    const [userId, setUserId] = useState(user?.id || "all");
     const [status, setStatus] = useState("all");
     const [firmware, setFirmware] = useState("all");
     const [showRegister, setShowRegister] = useState(false);
-    const [formUserId, setFormUserId] = useState("");
+    const [formUserId, setFormUserId] = useState(user?.id || "");
     const [formName, setFormName] = useState("");
     const [formSerial, setFormSerial] = useState("");
     const [formFirmware, setFormFirmware] = useState("PX4");
@@ -66,24 +66,29 @@ export default function DroneManagementView({ token, users, onConfirm }) {
                     </span>
                     <div>
                         <h1>Drone Management</h1>
-                        <p className="muted">Manage registered aircraft, firmware profiles, and status for every operator.</p>
+                        <p className="muted">{user ? `Drones registered to ${user.username} (${user.email}).` : "Manage registered aircraft, firmware profiles, and status for every operator."}</p>
                     </div>
                 </div>
                 <div className="heading-actions">
+                    {user && <button className="button button-secondary" type="button" onClick={onBack}>Back to Users</button>}
                     <button className="button button-primary" type="button" onClick={() => setShowRegister(true)}>+ Register Drone</button>
                     <button className="button button-secondary" type="button" onClick={load}>Refresh</button>
                 </div>
             </div>
 
+            {tabs}
+
             <section className="users-panel card">
                 <form className="filters-5" onSubmit={(e) => { e.preventDefault(); load(); }}>
                     <input type="search" maxLength={80} placeholder="Search drone name, UIN, serial, or model…" value={search} onChange={(e) => setSearch(e.target.value)} />
-                    <label className="select-wrap">
-                        <select value={userId} onChange={(e) => setUserId(e.target.value)}>
-                            <option value="all">All Users</option>
-                            {users.map((u) => <option key={u.id} value={u.id}>{u.username} ({u.email})</option>)}
-                        </select>
-                    </label>
+                    {!user && (
+                        <label className="select-wrap">
+                            <select value={userId} onChange={(e) => setUserId(e.target.value)}>
+                                <option value="all">All Users</option>
+                                {users.map((u) => <option key={u.id} value={u.id}>{u.username} ({u.email})</option>)}
+                            </select>
+                        </label>
+                    )}
                     <label className="select-wrap">
                         <select value={status} onChange={(e) => setStatus(e.target.value)}>
                             <option value="all">All Statuses</option>
@@ -174,7 +179,7 @@ export default function DroneManagementView({ token, users, onConfirm }) {
                             <div className="field-group">
                                 <label htmlFor="rd-user">Operator</label>
                                 <select id="rd-user" value={formUserId} onChange={(e) => setFormUserId(e.target.value)} required>
-                                    {users.map((u) => <option key={u.id} value={u.id}>{u.username} ({u.email})</option>)}
+                                    {(user ? [user] : users).map((u) => <option key={u.id} value={u.id}>{u.username} ({u.email})</option>)}
                                 </select>
                             </div>
                             <div className="field-group">

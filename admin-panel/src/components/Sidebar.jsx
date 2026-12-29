@@ -7,9 +7,12 @@ const NAV_ITEMS = [
     { id: "map", label: "Live Fleet Map" },
     { id: "missions", label: "Mission Management" },
     { id: "logs", label: "Flight Logs" },
+    { id: "splashes", label: "Splash Detections" },
+    { id: "reports", label: "Reports" },
     { id: "feedback", label: "Feedback" },
     { id: "alerts", label: "Alerts" },
     { id: "audit", label: "Audit Logs" },
+    { id: "deleted", label: "Deleted Items" },
     { id: "health", label: "System Health" },
     { id: "settings", label: "Settings" },
 ];
@@ -93,6 +96,26 @@ function SidebarIcon({ id }) {
                     <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
                 </svg>
             );
+        case "splashes":
+            return (
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M12 2.7l5.7 5.7a8 8 0 1 1-11.4 0z" />
+                </svg>
+            );
+        case "reports":
+            return (
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M3 3v18h18" />
+                    <path d="M8 17v-5M13 17V8M18 17v-7" />
+                </svg>
+            );
+        case "deleted":
+            return (
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M3 6h18M8 6V4h8v2M19 6l-1 15H6L5 6" />
+                    <path d="M10 11v6M14 11v6" />
+                </svg>
+            );
         default:
             return (
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -104,8 +127,6 @@ function SidebarIcon({ id }) {
 }
 
 export default function Sidebar({ activeTab, openAlertsCount, onSelectTab }) {
-    const highlighted = activeTab === "user-logs" ? "accounts" : activeTab;
-
     return (
         <aside className="console-sidebar" aria-label="Console navigation">
             <nav className="sidebar-nav">
@@ -113,7 +134,7 @@ export default function Sidebar({ activeTab, openAlertsCount, onSelectTab }) {
                     <button
                         key={item.id}
                         type="button"
-                        className={`sidebar-link ${highlighted === item.id ? "is-active" : ""}`}
+                        className={`sidebar-link ${activeTab === item.id ? "is-active" : ""}`}
                         onClick={() => onSelectTab(item.id)}
                     >
                         <SidebarIcon id={item.id} />

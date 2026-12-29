@@ -1,8 +1,11 @@
 import React from "react";
 
 const TABS = [
+    { id: "overview", label: "Overview" },
     { id: "missions", label: "Missions" },
     { id: "logs", label: "Flight Logs" },
+    { id: "drones", label: "Drones" },
+    { id: "alerts", label: "Alerts" },
 ];
 
 export default function UserRecordsTabs({ active, onSelect }) {

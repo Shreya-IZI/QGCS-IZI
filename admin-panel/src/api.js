@@ -29,32 +29,35 @@ export function missionStatusLabel(status) {
     return { completed: "Completed", in_progress: "Started" }[status] || "Planned";
 }
 
-export async function downloadFlightLog(log, token) {
-    const ownerId = log.userId;
-    if (!ownerId || !log.id) {
-        throw new ApiError("Missing log ownership metadata.", 400);
-    }
-    const headers = new Headers();
-    if (token) {
-        headers.set("Authorization", `Bearer ${token}`);
-    }
-    const response = await fetch(
-        `/api/admin/users/${encodeURIComponent(ownerId)}/logs/${encodeURIComponent(log.id)}/download`,
-        { headers },
-    );
+export async function fetchFile(path, token) {
+    const response = await fetch(path, { headers: { Authorization: `Bearer ${token}` } });
     if (!response.ok) {
         const body = await response.json().catch(() => ({}));
-        throw new ApiError(body.message || "Unable to download flight log.", response.status);
+        throw new ApiError(body.message || "The file could not be downloaded.", response.status);
     }
-    const blob = await response.blob();
-    const url = URL.createObjectURL(blob);
+    return response.blob();
+}
+
+export async function downloadFile(path, token, fileName) {
+    const url = URL.createObjectURL(await fetchFile(path, token));
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = log.originalName || "flight-log.tlog";
+    anchor.download = fileName;
     document.body.append(anchor);
     anchor.click();
     anchor.remove();
     URL.revokeObjectURL(url);
+}
+
+export async function downloadFlightLog(log, token) {
+    if (!log.userId || !log.id) {
+        throw new ApiError("Missing log ownership metadata.", 400);
+    }
+    await downloadFile(
+        `/api/admin/users/${encodeURIComponent(log.userId)}/logs/${encodeURIComponent(log.id)}/download`,
+        token,
+        log.originalName || "flight-log.tlog",
+    );
 }
 
 export function formatBytes(bytes) {

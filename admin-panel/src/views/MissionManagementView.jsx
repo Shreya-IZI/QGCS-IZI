@@ -30,7 +30,7 @@ export default function MissionManagementView({ token, user, tabs, onBack, onCon
     async function handleDelete(mission) {
         const ok = await onConfirm({
             title: `Delete ${mission.name}?`,
-            description: `Remove ${mission.username}'s saved mission plan.`,
+            description: "It is moved to Deleted Items, where it can be restored for 30 days.",
             confirmLabel: "Delete mission",
             tone: "danger",
         });
