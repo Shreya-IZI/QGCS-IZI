@@ -209,6 +209,8 @@ export default function App() {
         );
     }
 
+    const shownAdminName = adminName || usersList.find((user) => user.id === currentUserId)?.username;
+
     function renderSection() {
         if (routeUserId) return renderRecords();
         switch (route.section) {
@@ -275,6 +277,7 @@ export default function App() {
                     <DashboardView
                         token={token}
                         users={usersList}
+                        adminName={shownAdminName}
                         onOpenSection={openSection}
                         onViewUser={(user) => openRecords(user, "overview")}
                         onOpenAlertsCount={setOpenAlertsCount}
@@ -287,7 +290,7 @@ export default function App() {
         <>
             <Topbar
                 isAuthenticated={Boolean(token)}
-                adminName={adminName || usersList.find((user) => user.id === currentUserId)?.username}
+                adminName={shownAdminName}
                 theme={theme}
                 onToggleTheme={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
                 isMenuOpen={isMenuOpen}
