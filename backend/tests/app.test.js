@@ -1486,3 +1486,28 @@ test("reports are exported to Excel and PDF", async () => {
     }
     assert.equal((await as("get", `/api/admin/reports/logs?format=pdf&userId=${"9".repeat(24)}`)).status, 404);
 });
+
+test("health check follows the database connection", async () => {
+    let ready = true;
+    const app = createApp({ jwtSecret: JWT_SECRET, isDatabaseReady: () => ready });
+    assert.equal((await request(app).get("/api/health")).status, 200);
+    ready = false;
+    assert.equal((await request(app).get("/api/health")).status, 503);
+});
+
+test("sign-in limit counts visitors separately only behind a trusted proxy", async () => {
+    const remaining = async (app, forwardedFor) => {
+        const { headers } = await request(app).post("/api/auth/login").set("X-Forwarded-For", forwardedFor).send({});
+        return Number(/r=(\d+)/.exec(headers.ratelimit)[1]);
+    };
+
+    const hosted = createApp({ jwtSecret: JWT_SECRET, trustedProxies: 1 });
+    assert.equal(await remaining(hosted, "203.0.113.1"), 19);
+    assert.equal(await remaining(hosted, "203.0.113.2"), 19);
+    // The part before the proxy's own entry is written by the visitor
+    assert.equal(await remaining(hosted, "198.51.100.9, 203.0.113.1"), 18);
+
+    const direct = createApp({ jwtSecret: JWT_SECRET });
+    assert.equal(await remaining(direct, "203.0.113.1"), 19);
+    assert.equal(await remaining(direct, "203.0.113.2"), 18);
+});

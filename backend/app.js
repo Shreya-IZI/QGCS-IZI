@@ -29,8 +29,12 @@ function createApp({
     gridFsBucket,
     jwtSecret,
     mailer = null,
+    trustedProxies = 0,
+    isDatabaseReady = () => true,
 }) {
     const app = express();
+    // Without this, everyone behind the host's proxy shares one sign-in limit
+    app.set("trust proxy", trustedProxies);
     const authenticate = createAuthenticate(User, jwtSecret);
     const liveTelemetry = createLiveTelemetryStore();
     const settings = createSettingsStore({
@@ -97,6 +101,10 @@ function createApp({
         allowedHeaders: ["Content-Type", "Authorization"],
     }));
     app.use(express.json({ limit: "32kb" }));
+    app.get("/api/health", (req, res) => {
+        const ready = isDatabaseReady();
+        return res.status(ready ? 200 : 503).json({ status: ready ? "ok" : "database unavailable" });
+    });
     app.use("/api/auth", authLimiter, createAuthRouter({ User, jwtSecret, mailer, settings }));
     app.use("/api/fleet", createFleetRouter({
         FlightLog,

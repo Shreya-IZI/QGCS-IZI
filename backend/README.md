@@ -50,8 +50,22 @@ npm run admin:promote -- admin@example.com
 This command requires the account to already exist and be active; it does not accept or set a password.
 Keep the backend credentials private and run the command only on a trusted machine.
 
+## Hosting
+
+Build the admin page and start the API from the repository root, because the API serves `admin-panel/dist`:
+
+```sh
+npm ci --prefix backend && npm ci --include=dev --prefix admin-panel && npm run build --prefix admin-panel
+npm start --prefix backend
+```
+
+Set `HOST=0.0.0.0`, and `TRUSTED_PROXIES` to the number of proxies the host puts in front of the API. If it is too low,
+visitors share one sign-in limit; if it is too high, a visitor can avoid the limit. Some hosts block mail ports 465 and
+587; use a mail provider that also accepts another port, such as 2525.
+
 ## API
 
+- `GET /api/health` — public; status 200 while the database is connected, otherwise 503.
 - `POST /api/auth/register` — `{ "username", "email", "password" }`; passwords must be 12–128 characters.
   Creates an unverified account and emails a 6-digit code.
 - `POST /api/auth/verify-email` — `{ "identifier", "password", "code" }`; confirms the email and signs in.

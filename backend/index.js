@@ -40,6 +40,11 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error("PORT must be an integer between 1 and 65535.");
 }
 
+const trustedProxies = Number(process.env.TRUSTED_PROXIES || 0);
+if (!Number.isInteger(trustedProxies) || trustedProxies < 0) {
+    throw new Error("TRUSTED_PROXIES must be the number of proxies in front of the API.");
+}
+
 const mailer = createMailer();
 if (!mailer) {
     console.warn("SMTP_HOST is not set: new accounts cannot be created until verification email is configured.");
@@ -78,6 +83,8 @@ async function start() {
         gridFsBucket,
         jwtSecret,
         mailer,
+        trustedProxies,
+        isDatabaseReady: () => mongoose.connection.readyState === mongoose.ConnectionStates.connected,
     });
     const runCleanup = () => {
         archiveOldLogs(FlightLog, app.locals.settings)
