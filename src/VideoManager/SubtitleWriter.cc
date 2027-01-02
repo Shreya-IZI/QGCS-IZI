@@ -8,7 +8,6 @@
 #include "QGCLoggingCategory.h"
 #include "QmlObjectListModel.h"
 
-#include <QtCore/QDateTime>
 #include <QtCore/QFileInfo>
 #include <QtCore/QString>
 
@@ -90,13 +89,43 @@ void SubtitleWriter::startCapturingTelemetry(const QString &videoFile, QSize siz
     // stream << QStringLiteral("Dialogue: 0,0:00:00.00,999:00:00.00,Default,,0,0,0,,{\\pos(5,35)}%1\n");
 
     _timer.start(1000 / _kSampleRate);
+
+    // The values shown from the start on are those of the start
+    if (MultiVehicleManager::instance()->activeVehicle()) {
+        _captureTelemetry();
+    }
 }
 
 void SubtitleWriter::stopCapturingTelemetry()
 {
     qCDebug(SubtitleWriterLog) << "Stopping writing";
     _timer.stop();
+    constexpr qint64 kLastFrameMs = 100;
+    _writeFrameTime(_frameTimeMs + kLastFrameMs);
+    _frameTimeText.clear();
     _file.close();
+}
+
+void SubtitleWriter::addFrameTime(qint64 positionUs, const QString &text)
+{
+    const qint64 positionMs = positionUs / 1000;
+    _writeFrameTime(positionMs);
+    _frameTimeText = text;
+    _frameTimeMs = positionMs;
+}
+
+void SubtitleWriter::_writeFrameTime(qint64 endMs)
+{
+    if (!_file.isOpen() || _frameTimeText.isEmpty()) {
+        return;
+    }
+    // Rounded down to the hundredths of the format, a text never starts after its frame
+    const auto timeText = [](qint64 ms) {
+        return QTime(0, 0).addMSecs(static_cast<int>(ms)).toString("H:mm:ss.zzz").chopped(1);
+    };
+    QTextStream stream(&_file);
+    stream << QStringLiteral("Dialogue: 0,%1,%2,Default,,0,0,0,,{\\pos(10,35)}%3\n")
+                  .arg(timeText(_frameTimeMs), timeText(endMs), _frameTimeText);
 }
 
 void SubtitleWriter::_captureTelemetry()
@@ -145,25 +174,20 @@ void SubtitleWriter::_captureTelemetry()
         // Fill templates for names of column i
         const QString names = namesLine.arg(QString::number((-offsetFactor / 2) + (rowWidth * (i + 1)) - 10),
                                             QString::number(_size.height() - 30),
-                                            start.toString("H:mm:ss.zzz").chopped(2),
-                                            end.toString("H:mm:ss.zzz").chopped(2),
+                                            start.toString("H:mm:ss.zzz").chopped(1),
+                                            end.toString("H:mm:ss.zzz").chopped(1),
                                             currentColumnNameStrings.join("\\N"));
         stringColumns << names;
 
         // Fill templates for values of column i
         const QString values = valuesLine.arg(QString::number((-offsetFactor / 2) + (rowWidth * (i + 1))),
                                               QString::number(_size.height() - 30),
-                                              start.toString("H:mm:ss.zzz").chopped(2),
-                                              end.toString("H:mm:ss.zzz").chopped(2),
+                                              start.toString("H:mm:ss.zzz").chopped(1),
+                                              end.toString("H:mm:ss.zzz").chopped(1),
                                               currentColumnValueStrings.join("\\N"));
         stringColumns << values;
     }
 
-    // Write the UTC date + millisecond timestamp (hh:mm:ss:ms) to the corner
-    stringColumns << QStringLiteral("Dialogue: 0,%1,%2,Default,,0,0,0,,{\\pos(10,35)}%3\n").arg(
-                                    start.toString("H:mm:ss.zzz").chopped(2),
-                                    end.toString("H:mm:ss.zzz").chopped(2),
-                                    QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss:zzz 'UTC'")));
     // Write new data
     QTextStream stream(&_file);
     for (const QString &col : std::as_const(stringColumns)) {

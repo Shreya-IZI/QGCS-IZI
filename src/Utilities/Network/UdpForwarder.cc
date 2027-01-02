@@ -3,6 +3,7 @@
 #include <QtNetwork/QUdpSocket>
 
 #include "QGCLoggingCategory.h"
+#include "QGCNetworkHelper.h"
 
 QGC_LOGGING_CATEGORY(UdpForwarderLog, "GPS.UdpForwarder")
 
@@ -34,7 +35,7 @@ bool UdpForwarder::configure(const QString& address, quint16 port)
 
 void UdpForwarder::forward(const QByteArray& data)
 {
-    if (!_enabled || !_socket || _port == 0) {
+    if (!_enabled || !_socket || _port == 0 || QGCNetworkHelper::isBlocked(_address.toString())) {
         return;
     }
 

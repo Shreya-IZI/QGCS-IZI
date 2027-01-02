@@ -3,6 +3,7 @@
 #include <QtCore/QElapsedTimer>
 #include <QtQmlIntegration/QtQmlIntegration>
 
+#include <functional>
 #include <memory>
 
 #include "LinkConfiguration.h"
@@ -40,7 +41,14 @@ public:
     void writeBytesThreadSafe(const char *bytes, int length);
     /// Single message-level send chokepoint: re-signs (if signing is active), serializes, then writes. All
     /// outbound mavlink_message_t sends must route through here so signing can't be bypassed.
-    void sendMessageThreadSafe(mavlink_message_t &message);
+    /// Returns false, without sending, if the outgoing filter does not allow the message.
+    bool sendMessageThreadSafe(mavlink_message_t &message);
+
+    using OutgoingFilter = std::function<bool(const mavlink_message_t &message)>;
+    /// Lets the application refuse outgoing messages on every link. Set before any link exists; the filter is called
+    /// from any thread. Forwarded copies of received messages are not filtered.
+    static void setOutgoingFilter(OutgoingFilter filter) { _outgoingFilter = std::move(filter); }
+    [[nodiscard]] static bool outgoingAllowed(const mavlink_message_t &message) { return !_outgoingFilter || _outgoingFilter(message); }
     void addVehicleReference() { ++_vehicleReferenceCount; }
     void removeVehicleReference();
     /// Called for each received v1 message which QGC drops. The warning is deferred by a grace
@@ -105,6 +113,7 @@ private:
     bool _mavlinkV1TrafficReported = false;
     bool _mavlinkV2TrafficSeen = false;
     QElapsedTimer _mavlinkV1FirstSeenTimer;
+    static inline OutgoingFilter _outgoingFilter;
     static inline int _mavlinkV1TrafficGraceMsecs = kMavlinkV1TrafficGraceMsecsDefault;
     /// Must `reset()` in `_freeMavlinkChannel` before LinkManager frees the channel so the
     /// controller can flush the final timestamp.

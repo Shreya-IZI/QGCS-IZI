@@ -100,6 +100,11 @@ public:
     /// Vehicle-side channel used to encode outgoing (mock vehicle -> QGC) messages. Signing state lives here.
     uint8_t outgoingMavlinkChannel() const { return _outgoingMavlinkChannel; }
 
+    /// Answer to MAV_CMD_DO_SET_MISSION_CURRENT. When accepted, the waypoint is also reported in MISSION_CURRENT.
+    void setMissionCurrentResult(MAV_RESULT result) { _missionCurrentResult = result; }
+    /// Reports the waypoint the vehicle is heading to
+    void sendMissionCurrent(int sequence);
+
     void clearReceivedMavCommandCounts() { _receivedMavCommandCountMap.clear(); _receivedMavCommandByCompCountMap.clear(); _receivedRequestMessageByCompAndMsgCountMap.clear(); }
     int receivedMavCommandCount(MAV_CMD command) const { return _receivedMavCommandCountMap.value(command, 0); }
     int receivedMavCommandCount(MAV_CMD command, int compId) const { return _receivedMavCommandByCompCountMap.value(command).value(compId, 0); }
@@ -486,6 +491,7 @@ private:
     static constexpr int kRcChannelOverrideChannelCount = 18;
     std::array<RCChannelOverride, kRcChannelOverrideChannelCount> _rcChannelOverrides;
 
+    MAV_RESULT _missionCurrentResult = MAV_RESULT_UNSUPPORTED;
     QMap<MAV_CMD, int> _receivedMavCommandCountMap;
     QMap<MAV_CMD, QMap<int, int>> _receivedMavCommandByCompCountMap;
     QMap<uint32_t, int> _receivedRequestMessageCountMap;

@@ -27,6 +27,7 @@ private slots:
     void _testRecordingSinkAcceptsElementaryStreams_data();
     void _testRecordingSinkAcceptsElementaryStreams();
     void _testRecordingSinkFinalizesMidStreamH265Mp4();
+    void _testRecordingSurvivesStreamEndBeforeFirstFrame();
     void _testBindDebugLevelFactRejectsNullContext();
     void _testRuntimeVersionCheck();
     void _testAppsinkFrameDelivery();
@@ -80,6 +81,7 @@ private slots:
     void _testColorimetryTransferMapping();
     void _testColorimetryFrameRatePropagation();
     void _testHwBufferCropMatrixIdentityWithoutMeta();
+    void _testReadingFrameLeavesItForDisplay();
     void _testHwBufferCropMatrixFromVideoCropMeta();
     void _testApplyOrientationToFrameMapping();
     void _testAdapterFlushDropsInFlightSamples();

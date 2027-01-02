@@ -114,6 +114,24 @@ int convertGeoToUTM(const QGeoCoordinate &coord, double &easting, double &northi
 bool convertUTMToGeo(double easting, double northing, int zone, bool southhemi, QGeoCoordinate &coord);
 
 // ============================================================================
+// Kalianpur 1975 / India zone IIb (EPSG:24380)
+// ============================================================================
+
+/// Convert WGS84 geodetic coordinate to Kalianpur 1975 / India zone IIb. The datum shift is good to about 22 m.
+/// @param coord Geodetic coordinate to convert. The altitude is ignored.
+/// @param[out] easting Easting in meters.
+/// @param[out] northing Northing in meters.
+/// @return False outside the area of the zone (21 to 29.47 N, 82 to 97.42 E).
+bool convertGeoToKalianpurIIb(const QGeoCoordinate &coord, double &easting, double &northing);
+
+/// Convert Kalianpur 1975 / India zone IIb to WGS84 geodetic coordinate.
+/// @param easting Easting in meters.
+/// @param northing Northing in meters.
+/// @param[out] coord Resulting geodetic coordinate (altitude = 0).
+/// @return False outside the area of the zone.
+bool convertKalianpurIIbToGeo(double easting, double northing, QGeoCoordinate &coord);
+
+// ============================================================================
 // MGRS (Military Grid Reference System)
 // ============================================================================
 

@@ -2116,6 +2116,12 @@ void MockLink::_handleCommandLong(const mavlink_message_t &msg)
         _handleTakeoff(request);
         commandResult = MAV_RESULT_ACCEPTED;
         break;
+    case MAV_CMD_DO_SET_MISSION_CURRENT:
+        commandResult = _missionCurrentResult;
+        if (commandResult == MAV_RESULT_ACCEPTED) {
+            sendMissionCurrent(static_cast<int>(request.param1));
+        }
+        break;
     case MAV_CMD_MOCKLINK_ALWAYS_RESULT_ACCEPTED:
         // Test command which always returns MAV_RESULT_ACCEPTED
         commandResult = MAV_RESULT_ACCEPTED;
@@ -2772,6 +2778,16 @@ void MockLink::_handleTakeoff(const mavlink_command_long_t &request)
 {
     _vehicleAltitudeAMSL = request.param7 + _defaultVehicleHomeAltitude;
     _mavBaseMode |= MAV_MODE_FLAG_SAFETY_ARMED;
+}
+
+void MockLink::sendMissionCurrent(int sequence)
+{
+    mavlink_message_t msg{};
+    (void) mavlink_msg_mission_current_pack_chan(
+        _vehicleSystemId, _vehicleComponentId, _outgoingMavlinkChannel, &msg, static_cast<uint16_t>(sequence),
+        0 /* total */, MISSION_STATE_UNKNOWN, 0 /* mission_mode */, 0 /* mission_id */, 0 /* fence_id */,
+        0 /* rally_points_id */);
+    respondWithMavlinkMessage(msg);
 }
 
 void MockLink::_handleLogRequestList(const mavlink_message_t &msg)

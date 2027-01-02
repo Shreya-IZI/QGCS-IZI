@@ -3,6 +3,8 @@
 #include <atomic>
 #include <chrono>
 
+#include <QtCore/QHash>
+#include <QtCore/QMap>
 #include <QtCore/QFuture>
 #include <QtCore/QMutex>
 #include <QtCore/QPromise>
@@ -52,6 +54,9 @@ public:
     explicit VideoManager(QObject *parent = nullptr);
     ~VideoManager();
 
+    /// UTC time of this computer in ms at which a frame of this stream arrived, or -1 if not known
+    [[nodiscard]] qint64 frameArrivalMs(const QString &streamName, qint64 streamTimeUs) const;
+
     static VideoManager *instance();
 
     Q_INVOKABLE void grabImage(const QString &imageFile = QString());
@@ -99,6 +104,10 @@ signals:
     void isUvcChanged();
     void recordingChanged(bool recording);
     void recordingStarted(const QString &filename);
+    /// Every recorded frame of every stream, in the order of the positions in the file
+    void frameRecorded(const QString &filename, qint64 positionUs, qint64 arrivalMs);
+    /// The file is complete
+    void recordingFinished(const QString &filename);
     void streamingChanged();
     void uvcVideoSourceIDChanged();
     void videoSizeChanged();
@@ -132,7 +141,11 @@ private:
     void _stopReceiver(VideoReceiver *receiver);
     static void _cleanupOldVideos();
 
+    void _passRecordedFrames(const VideoReceiver *receiver, qsizetype keep);
+
     QList<VideoReceiver*> _videoReceivers;
+    /// Position and arrival of frames that may still be overtaken by an earlier one
+    QHash<const VideoReceiver*, QMap<qint64, qint64>> _recordedFrames;
     SubtitleWriter *_subtitleWriter = nullptr;
     VideoSettings *_videoSettings = nullptr;
     QQuickWindow *_mainWindow = nullptr;

@@ -304,15 +304,18 @@ class QGCImportTileTask : public QGCMapTask
     Q_OBJECT
 
 public:
-    QGCImportTileTask(const QString &path, bool replace, QObject *parent = nullptr)
+    /// @param mapType  Map that the pictures of an MBTiles file become part of
+    QGCImportTileTask(const QString &path, bool replace, const QString &mapType = QString(), QObject *parent = nullptr)
         : QGCMapTask(TaskType::taskImport, parent)
         , m_path(path)
         , m_replace(replace)
+        , m_mapType(mapType)
     {}
     ~QGCImportTileTask() = default;
 
     QString path() const { return m_path; }
     bool replace() const { return m_replace; }
+    QString mapType() const { return m_mapType; }
     int progress() const { return m_progress; }
 
     void setImportCompleted()
@@ -333,6 +336,7 @@ signals:
 private:
     const QString m_path;
     const bool m_replace = false;
+    const QString m_mapType;
     int m_progress = 0;
 };
 

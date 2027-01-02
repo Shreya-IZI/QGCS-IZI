@@ -95,6 +95,51 @@ void GeoTest::_convertUTMToGeo_test()
     QVERIFY(compareDoubles(coord.altitude(), m_origin.altitude()));
 }
 
+// Expected values: PROJ 9.5.1, EPSG:4326 to EPSG:24380
+void GeoTest::_convertKalianpurIIb_test_data()
+{
+    QTest::addColumn<QGeoCoordinate>("coord");
+    QTest::addColumn<double>("easting");
+    QTest::addColumn<double>("northing");
+
+    QTest::newRow("Chandipur") << QGeoCoordinate(21.4, 87.0) << 2431838.659 << 408533.060;
+    QTest::newRow("Kolkata") << QGeoCoordinate(22.5726, 88.3639) << 2575142.721 << 536010.257;
+    QTest::newRow("Patna") << QGeoCoordinate(25.5941, 85.1376) << 2255711.589 << 878506.737;
+    QTest::newRow("Arunachal") << QGeoCoordinate(28.2, 94.5) << 3184998.573 << 1165480.404;
+    QTest::newRow("south-west corner") << QGeoCoordinate(21.05, 82.1) << 1920886.787 << 390985.442;
+}
+
+void GeoTest::_convertKalianpurIIb_test()
+{
+    QFETCH(QGeoCoordinate, coord);
+    QFETCH(double, easting);
+    QFETCH(double, northing);
+
+    double x = 0.;
+    double y = 0.;
+    QVERIFY(QGCGeo::convertGeoToKalianpurIIb(coord, x, y));
+    QCOMPARE_LT(std::abs(x - easting), 0.01);
+    QCOMPARE_LT(std::abs(y - northing), 0.01);
+
+    QGeoCoordinate back;
+    QVERIFY(QGCGeo::convertKalianpurIIbToGeo(x, y, back));
+    QCOMPARE_LT(coord.distanceTo(back), 0.01);
+}
+
+void GeoTest::_kalianpurIIbArea_test()
+{
+    double x = 0.;
+    double y = 0.;
+    QVERIFY(!QGCGeo::convertGeoToKalianpurIIb(QGeoCoordinate(20.9, 87.0), x, y));
+    QVERIFY(!QGCGeo::convertGeoToKalianpurIIb(QGeoCoordinate(26.0, 74.0), x, y));
+    QVERIFY(!QGCGeo::convertGeoToKalianpurIIb(QGeoCoordinate(), x, y));
+
+    QGeoCoordinate coord;
+    // Easting and northing swapped
+    QVERIFY(!QGCGeo::convertKalianpurIIbToGeo(408533.060, 2431838.659, coord));
+    QVERIFY(!QGCGeo::convertKalianpurIIbToGeo(0., 0., coord));
+}
+
 void GeoTest::_convertGeoToMGRS_test()
 {
     const QGeoCoordinate coord(m_origin);

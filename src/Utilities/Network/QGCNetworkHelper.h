@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QtCore/QDateTime>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QList>
 #include <QtCore/QPair>
@@ -333,9 +334,30 @@ bool isNetworkAvailable();
 /// Check if internet is reachable (online state, stricter than isNetworkAvailable)
 bool isInternetAvailable();
 
-/// Air-gapped / strict offline-only mode (blocks all outbound internet checks/fetches when true)
+/// No connection of this app may leave the local network. On until the settings are loaded.
+/// Everything that uses Qt's sockets is stopped by the application's proxy factory. Senders of single datagrams and
+/// other libraries have to ask isBlocked().
 bool isOfflineOnlyMode();
 void setOfflineOnlyMode(bool enabled);
+/// Takes over the saved choice. Needs the name of the application for the settings.
+void loadOfflineOnlyMode();
+
+/// True for this computer, private and link-local addresses, multicast, the networks this computer is part of, and names
+/// that only exist in a local network. Does not look up names.
+bool isLocalNetworkHost(const QString& host);
+
+/// True if the host is not local and offline-only mode is on. Notes the host for blockedHosts().
+bool isBlocked(const QString& host);
+
+struct BlockedHost
+{
+    QString host;
+    int count = 0;
+    QDateTime last;
+};
+
+/// What was stopped since the app started, the latest first
+QList<BlockedHost> blockedHosts();
 
 /// Check if current network connection is Ethernet
 bool isNetworkEthernet();

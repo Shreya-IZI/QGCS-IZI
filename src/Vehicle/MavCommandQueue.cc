@@ -345,6 +345,19 @@ void MavCommandQueue::_sendFromList(int index)
     QString rawCommandName = MissionCommandTree::instance()->rawName(commandEntry.command);
     QString friendlyName = MissionCommandTree::instance()->friendlyName(commandEntry.command);
 
+    if (commandEntry.refused) {
+        _list.removeAt(index);
+        if (commandEntry.ackHandlerInfo.resultHandler) {
+            mavlink_command_ack_t ack = {};
+            ack.command = commandEntry.command;
+            ack.result = MAV_RESULT_DENIED;
+            (*commandEntry.ackHandlerInfo.resultHandler)(commandEntry.ackHandlerInfo.resultHandlerData, commandEntry.targetCompId, ack, MavCmdResultCommandResultOnly);
+        } else {
+            emit commandResult(_vehicle->id(), commandEntry.targetCompId, commandEntry.command, MAV_RESULT_DENIED, MavCmdResultCommandResultOnly);
+        }
+        return;
+    }
+
     if (++_list[index].tryCount > commandEntry.maxTries) {
         QString logMsg = QStringLiteral("Giving up sending command after max retries: %1").arg(rawCommandName);
 
@@ -427,6 +440,13 @@ void MavCommandQueue::_sendFromList(int index)
                                              sharedLink->mavlinkChannel(),
                                              &msg,
                                              &cmd);
+    }
+
+    if (!LinkInterface::outgoingAllowed(msg)) {
+        // Reported at the next check, as callers do not expect the result before this returns
+        _list[index].refused = true;
+        _list[index].ackTimeoutMSecs = -1;
+        return;
     }
 
     _vehicle->sendMessageOnLinkThreadSafe(sharedLink.get(), msg);

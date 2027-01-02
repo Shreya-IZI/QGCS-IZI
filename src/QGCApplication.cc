@@ -104,6 +104,8 @@ QGCApplication::QGCApplication(int& argc, char* argv[], const QGCCommandLinePars
     qCDebug(QGCApplicationLog) << "Settings location" << settings.fileName()
                                << "Is writable?:" << settings.isWritable();
 
+    QGCNetworkHelper::loadOfflineOnlyMode();
+
     if (!settings.isWritable()) {
         qCWarning(QGCApplicationLog) << "Setings location is not writable";
     }

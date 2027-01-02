@@ -1,17 +1,24 @@
 #include "QGCNetworkHelper.h"
 
+#include <algorithm>
 #include <atomic>
 
 #include <QtBluetooth/QBluetoothLocalDevice>
 #include <QtCore/QCoreApplication>
+#include <QtCore/QElapsedTimer>
 #include <QtCore/QFile>
+#include <QtCore/QHash>
 #include <QtCore/QIODevice>
 #include <QtCore/QJsonDocument>
+#include <QtCore/QMutex>
+#include <QtCore/QSettings>
 #include <QtCore/QUrlQuery>
+#include <QtNetwork/QHostAddress>
 #include <QtNetwork/QHttpHeaders>
 #include <QtNetwork/QHttpPart>
 #include <QtNetwork/QNetworkAccessManager>
 #include <QtNetwork/QNetworkInformation>
+#include <QtNetwork/QNetworkInterface>
 #include <QtNetwork/QNetworkProxy>
 #include <QtNetwork/QNetworkProxyFactory>
 #include <QtNetwork/QSslSocket>
@@ -750,12 +757,120 @@ bool isNetworkAvailable()
 }
 
 namespace {
-std::atomic_bool g_offlineOnlyMode{false};
+std::atomic_bool g_offlineOnlyMode{true};
+
+struct BlockedHosts
+{
+    QMutex mutex;
+    QHash<QString, BlockedHost> hosts;
+};
+Q_GLOBAL_STATIC(BlockedHosts, g_blockedHosts)
+
+bool isInOwnNetwork(const QHostAddress& address)
+{
+    // Interfaces change when cables are plugged in. Asking for them is slow.
+    static QMutex mutex;
+    static QElapsedTimer age;
+    static QList<QNetworkAddressEntry> entries;
+    constexpr qint64 kMaxAgeMs = 5000;
+    const QMutexLocker locker(&mutex);
+    if (!age.isValid() || age.hasExpired(kMaxAgeMs)) {
+        entries.clear();
+        for (const QNetworkInterface& interface : QNetworkInterface::allInterfaces()) {
+            if (!interface.flags().testFlag(QNetworkInterface::IsPointToPoint)) {
+                entries.append(interface.addressEntries());
+            }
+        }
+        age.start();
+    }
+    return std::ranges::any_of(entries, [&address](const QNetworkAddressEntry& entry) {
+        const bool ipv4 = entry.ip().protocol() == QAbstractSocket::IPv4Protocol;
+        // A shorter prefix is not a network of neighbours
+        constexpr int kMinPrefixIpv4 = 8;
+        constexpr int kMinPrefixIpv6 = 48;
+        return (entry.ip().protocol() == address.protocol()) &&
+               (entry.prefixLength() >= (ipv4 ? kMinPrefixIpv4 : kMinPrefixIpv6)) &&
+               address.isInSubnet(entry.ip(), entry.prefixLength());
+    });
+}
+
+/// Sends whatever must not leave the local network to a proxy that does not exist. Names are not looked up then.
+class LocalNetworkProxyFactory : public QNetworkProxyFactory
+{
+public:
+    QList<QNetworkProxy> queryProxy(const QNetworkProxyQuery& query) override
+    {
+        if (!isOfflineOnlyMode()) {
+            return systemProxyForQuery(query);
+        }
+        const QString host = query.peerHostName();
+        // Without a host it is a socket that listens
+        if (host.isEmpty() || !isBlocked(host)) {
+            return {QNetworkProxy(QNetworkProxy::NoProxy)};
+        }
+        return {QNetworkProxy(QNetworkProxy::HttpProxy, QStringLiteral("127.0.0.1"), 1)};
+    }
+};
+}
+
+bool isLocalNetworkHost(const QString& host)
+{
+    QString name = host.trimmed().toLower();
+    if (name.startsWith(u'[') && name.endsWith(u']')) {
+        name = name.sliced(1, name.size() - 2);
+    }
+    QHostAddress address(name);
+    if (address.isNull()) {
+        while (name.endsWith(u'.')) {
+            name.chop(1);
+        }
+        return name.isEmpty() || !name.contains(u'.') || name.endsWith(QStringLiteral(".local")) ||
+               name.endsWith(QStringLiteral(".localhost"));
+    }
+    bool isIpv4 = false;
+    const quint32 ipv4 = address.toIPv4Address(&isIpv4);
+    if (isIpv4) {
+        address = QHostAddress(ipv4);
+    }
+    return address.isLoopback() || address.isLinkLocal() || address.isMulticast() || address.isBroadcast() ||
+           address.isPrivateUse() || (address == QHostAddress::AnyIPv4) || (address == QHostAddress::AnyIPv6) ||
+           isInOwnNetwork(address);
+}
+
+bool isBlocked(const QString& host)
+{
+    if (!isOfflineOnlyMode() || isLocalNetworkHost(host)) {
+        return false;
+    }
+    if (!g_blockedHosts.isDestroyed()) {
+        const QMutexLocker locker(&g_blockedHosts->mutex);
+        BlockedHost& entry = g_blockedHosts->hosts[host];
+        if (entry.count == 0) {
+            qCInfo(QGCNetworkHelperLog) << "Internet connection blocked:" << host;
+        }
+        entry.host = host;
+        ++entry.count;
+        entry.last = QDateTime::currentDateTime();
+    }
+    return true;
+}
+
+QList<BlockedHost> blockedHosts()
+{
+    const QMutexLocker locker(&g_blockedHosts->mutex);
+    QList<BlockedHost> hosts = g_blockedHosts->hosts.values();
+    std::ranges::sort(hosts, [](const BlockedHost& a, const BlockedHost& b) { return a.last > b.last; });
+    return hosts;
 }
 
 bool isOfflineOnlyMode()
 {
     return g_offlineOnlyMode.load(std::memory_order_relaxed);
+}
+
+void loadOfflineOnlyMode()
+{
+    setOfflineOnlyMode(QSettings().value(QStringLiteral("Company_OfflineMode/internetLock"), true).toBool());
 }
 
 void setOfflineOnlyMode(bool enabled)
@@ -913,7 +1028,7 @@ QString sslVersion()
 
 void initializeProxySupport()
 {
-    QNetworkProxyFactory::setUseSystemConfiguration(true);
+    QNetworkProxyFactory::setApplicationProxyFactory(new LocalNetworkProxyFactory);
 }
 
 QNetworkAccessManager* createNetworkManager(QObject* parent)

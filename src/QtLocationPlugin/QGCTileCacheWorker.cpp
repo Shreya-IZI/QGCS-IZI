@@ -7,6 +7,7 @@
 #include "QGCCacheTile.h"
 #include "QGCCachedTileSet.h"
 #include "QGCLoggingCategory.h"
+#include "QGCNetworkHelper.h"
 #include "QGCMapTasks.h"
 #include "QGCMapUrlEngine.h"
 
@@ -245,6 +246,15 @@ void QGCCacheWorker::_getTile(QGCMapTask *mtask)
     }
 #endif
 
+    // Without internet a saved picture of a larger area, enlarged, is better than none
+    if (QGCNetworkHelper::isOfflineOnlyMode()) {
+        tile = _database->getEnlargedTile(task->hash());
+        if (tile) {
+            task->setTileFetched(tile.release());
+            return;
+        }
+    }
+
     task->setError("Tile not in cache database");
 }
 
@@ -421,7 +431,9 @@ void QGCCacheWorker::_importSets(QGCMapTask *mtask)
     auto progress = [task](int pct) { task->setProgress(pct); };
 
     DatabaseResult result;
-    if (task->replace()) {
+    if (QGCTileCacheDatabase::isMbTiles(task->path())) {
+        result = _database->importMbTiles(task->path(), task->mapType(), progress);
+    } else if (task->replace()) {
         result = _database->importSetsReplace(task->path(), progress);
     } else {
         result = _database->importSetsMerge(task->path(), progress);
