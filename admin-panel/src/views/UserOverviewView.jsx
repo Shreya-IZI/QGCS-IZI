@@ -97,7 +97,7 @@ export default function UserOverviewView({ token, user, onConfirm, onOpenTab, on
                         ))}
                     </div>
 
-                    <div className="info-grid">
+                    <div className="info-grid overview-details">
                         <section className="card info-card">
                             <h3>Account</h3>
                             <div className="details-grid">

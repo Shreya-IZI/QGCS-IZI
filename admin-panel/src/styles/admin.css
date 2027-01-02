@@ -260,10 +260,20 @@ select:focus-visible {
     opacity: 1;
 }
 
+/* Pages use the whole window: the last panel of a page grows down to the bottom edge */
+.console-main,
+.console-main > div:last-child {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
 .console-main {
-    padding: 26px 32px 48px;
-    max-width: 1320px;
-    width: 100%;
+    padding: 20px 24px 24px;
+}
+
+.console-main > div:last-child {
+    flex: 1;
 }
 
 .card {
@@ -576,7 +586,7 @@ select:focus {
     align-items: center;
     justify-content: space-between;
     gap: 16px;
-    margin-bottom: 22px;
+    margin-bottom: 16px;
 }
 
 .heading-title-wrap {
@@ -696,7 +706,25 @@ select:focus {
 
 /* Accounts Panel */
 .users-panel {
-    padding: 20px 22px;
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    padding: 18px 20px;
+}
+
+.users-panel > * {
+    flex-shrink: 0;
+}
+
+.users-panel > .empty-state,
+.console-main > div > .empty-state {
+    flex: 1;
+    align-content: center;
+}
+
+.users-panel > .pagination {
+    margin-top: auto;
+    padding-top: 16px;
 }
 
 .panel-heading {
@@ -800,8 +828,23 @@ tbody tr:hover {
     background: rgb(255 255 255 / 2.5%);
 }
 
+/* Long tables spread their rows over the free height */
+.table-wrap:has(tbody > tr:nth-child(6)) {
+    display: grid;
+    flex-grow: 1;
+}
+
+/* Short tables get taller rows */
+.table-wrap:not(:has(tbody > tr:nth-child(6))) td {
+    height: 84px;
+}
+
+thead th {
+    height: 48px;
+}
+
 .col-actions,
-td:last-child {
+table:has(.col-actions) td:last-child {
     text-align: right;
 }
 
@@ -1083,9 +1126,23 @@ td:last-child {
 /* Live Flight Map */
 .map-layout {
     display: grid;
+    flex: 1;
     grid-template-columns: 310px minmax(0, 1fr);
     gap: 16px;
     align-items: stretch;
+}
+
+@media (min-width: 981px) {
+    /* The whole map stays on one screen, long lists scroll beside it */
+    .map-layout {
+        flex: none;
+        height: calc(100vh - 186px);
+        min-height: 560px;
+    }
+
+    .map-sidebar-stack {
+        overflow-y: auto;
+    }
 }
 
 .map-sidebar-stack {
@@ -1277,7 +1334,6 @@ td:last-child {
 
 .map-stage {
     position: relative;
-    height: 560px;
     min-height: 560px;
     overflow: hidden;
     background: #06090f;
@@ -1645,7 +1701,7 @@ td:last-child {
 
 .splash-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr));
     gap: 16px;
     margin-bottom: 16px;
 }
@@ -2032,39 +2088,8 @@ tr.is-selected {
     margin: 2px 0 0;
 }
 
-.pick-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
-    gap: 10px;
-}
-
-.pick-card {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    min-width: 0;
-    padding: 14px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    background: var(--input-bg);
-    text-align: left;
-}
-
-.pick-card:hover {
-    border-color: var(--blue);
-    background: var(--surface-hover);
-}
-
-.pick-card .user-email {
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-.pick-count {
-    margin-left: auto;
-    font-size: 0.86rem;
-    font-weight: 600;
-    white-space: nowrap;
+tr.is-clickable {
+    cursor: pointer;
 }
 
 /* Dashboard */
@@ -2114,17 +2139,8 @@ tr.is-selected {
     overflow-wrap: anywhere;
 }
 
-.console-main:has(> .dashboard) {
-    display: grid;
-    max-width: none;
-    padding: 20px 24px 24px;
-}
-
 .dashboard {
-    display: flex;
-    flex-direction: column;
     gap: 16px;
-    min-width: 0;
 }
 
 .dash-hero {
@@ -2437,7 +2453,7 @@ tr.is-selected {
 }
 
 @media (max-width: 780px) {
-    .console-main:has(> .dashboard) {
+    .console-main {
         padding: 14px;
     }
 
@@ -2454,7 +2470,8 @@ tr.is-selected {
 /* Alerts and feedback */
 .alert-list {
     display: grid;
-    gap: 10px;
+    grid-template-columns: repeat(auto-fit, minmax(min(560px, 100%), 1fr));
+    gap: 12px;
     margin: 0;
     padding: 0;
     list-style: none;
@@ -2462,6 +2479,7 @@ tr.is-selected {
 
 .alert-item {
     display: flex;
+    min-height: 112px;
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
@@ -2499,6 +2517,7 @@ tr.is-selected {
 
 .message-list {
     display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(560px, 100%), 1fr));
     gap: 12px;
 }
 
@@ -2566,6 +2585,7 @@ tr.is-selected {
 
 .choice-grid {
     display: grid;
+    flex-grow: 1;
     grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
     gap: 12px;
     margin: 12px 0 26px;
@@ -2574,12 +2594,18 @@ tr.is-selected {
 .choice {
     display: grid;
     gap: 4px;
-    align-content: start;
-    padding: 16px;
+    place-content: center;
+    justify-items: center;
+    padding: 20px;
     border: 2px solid var(--border);
     border-radius: var(--radius-md);
     background: var(--input-bg);
-    text-align: left;
+    text-align: center;
+}
+
+.choice strong {
+    margin-top: 6px;
+    font-size: 1.15rem;
 }
 
 .choice:hover {
@@ -2605,13 +2631,37 @@ tr.is-selected {
 }
 
 /* Settings and system status */
+.console-main form {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+}
+
+.settings-grid {
+    display: grid;
+    flex: 1;
+    gap: 16px;
+}
+
 .settings-group {
-    margin-bottom: 16px;
+    display: flex;
+    flex-direction: column;
     padding: 18px 22px 6px;
+}
+
+@media (min-width: 1200px) {
+    .settings-grid {
+        grid-template: 1fr 2fr / 1fr 1fr;
+    }
+
+    .settings-group:last-child {
+        grid-area: 1 / 2 / span 2;
+    }
 }
 
 .setting {
     display: flex;
+    flex-grow: 1;
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
@@ -2625,7 +2675,7 @@ tr.is-selected {
 }
 
 .setting > div:first-child {
-    flex: 1 1 300px;
+    flex: 1 1 220px;
 }
 
 .setting label {
@@ -2723,6 +2773,58 @@ input.switch:checked::after {
     margin-top: 10px;
 }
 
+.status-grid {
+    flex: 1 0 auto;
+}
+
+/* Its items take their share of the window height */
+.technical .detail-item {
+    display: grid;
+    align-content: center;
+    min-height: max(76px, calc(50vh - 260px));
+}
+
+.status-grid .info-card {
+    display: grid;
+    place-content: center;
+    justify-items: center;
+    font-size: 1.05rem;
+    text-align: center;
+}
+
+.technical .details-grid {
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+}
+
+/* User overview: the two cards reach the bottom of the page */
+.overview-details {
+    flex-grow: 1;
+}
+
+.overview-details .info-card {
+    display: flex;
+    flex-direction: column;
+}
+
+.overview-details .details-grid {
+    flex-grow: 1;
+}
+
+.overview-details .detail-item {
+    align-content: center;
+    padding: 12px 18px;
+}
+
+.overview-details .detail-item > span,
+.technical .detail-item > span {
+    font-size: 0.88rem;
+}
+
+.overview-details .detail-item strong,
+.technical .detail-item strong {
+    font-size: 1.05rem;
+}
+
 .technical {
     margin-top: 16px;
     padding: 14px 20px;
@@ -2749,7 +2851,7 @@ input.switch:checked::after {
     top: 62px;
 }
 
-@media (max-width: 1340px) {
+@media (max-width: 1400px) {
     .hide-narrow {
         display: none;
     }
@@ -2780,10 +2882,6 @@ input.switch:checked::after {
         display: inline-flex;
     }
 
-    .console-main {
-        padding: 20px 18px 40px;
-    }
-
     .map-layout,
     .info-grid {
         grid-template-columns: minmax(0, 1fr);
@@ -2806,12 +2904,12 @@ input.switch:checked::after {
         flex: 1 1 100%;
     }
 
-    .pick-grid {
+    .field-row {
         grid-template-columns: 1fr;
     }
 
-    .field-row {
-        grid-template-columns: 1fr;
+    .technical .detail-item {
+        min-height: 0;
     }
 
     .panel-heading {

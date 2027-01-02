@@ -2,11 +2,12 @@ import React, { useState } from "react";
 import { downloadFile } from "../api";
 import Banner from "../components/Banner";
 import PageHeader from "../components/PageHeader";
+import SectionIcon from "../components/SectionIcon";
 
 const REPORTS = [
-    { id: "flight-hours", label: "Flight hours", description: "Hours flown, missions and logs for each pilot." },
-    { id: "missions", label: "Missions", description: "Planned and flown missions with their times." },
-    { id: "logs", label: "Flight logs", description: "Every flight log with its date, duration and size." },
+    { id: "flight-hours", icon: "accounts", label: "Flight hours", description: "Hours flown, missions and logs for each pilot." },
+    { id: "missions", icon: "missions", label: "Missions", description: "Planned and flown missions with their times." },
+    { id: "logs", icon: "logs", label: "Flight logs", description: "Every flight log with its date, duration and size." },
 ];
 
 export default function ReportsView({ token, users }) {
@@ -44,6 +45,7 @@ export default function ReportsView({ token, users }) {
                 <div className="choice-grid" role="group" aria-label="Report">
                     {REPORTS.map((report) => (
                         <button key={report.id} className={`choice ${type === report.id ? "is-selected" : ""}`} type="button" aria-pressed={type === report.id} onClick={() => setType(report.id)}>
+                            <span className="heading-icon" aria-hidden="true"><SectionIcon id={report.icon} /></span>
                             <strong>{report.label}</strong>
                             <span className="muted">{report.description}</span>
                         </button>

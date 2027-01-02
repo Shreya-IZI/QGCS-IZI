@@ -73,44 +73,46 @@ export default function SettingsView({ token }) {
             <ListState loading={loading} error={error} isEmpty={!values} onRetry={reload} />
             {values && !error && (
                 <form onSubmit={handleSubmit}>
-                    {GROUPS.map((group) => (
-                        <section key={group.title} className="card settings-group">
-                            <h2>{group.title}</h2>
-                            {group.fields.map((field) => (
-                                <div key={field.key} className="setting">
-                                    <div>
-                                        <label htmlFor={`set-${field.key}`}>{field.label}</label>
-                                        {field.help && <p id={`help-${field.key}`} className="muted">{field.help}</p>}
-                                    </div>
-                                    {field.unit ? (
-                                        <div className="setting-number">
+                    <div className="settings-grid">
+                        {GROUPS.map((group) => (
+                            <section key={group.title} className="card settings-group">
+                                <h2>{group.title}</h2>
+                                {group.fields.map((field) => (
+                                    <div key={field.key} className="setting">
+                                        <div>
+                                            <label htmlFor={`set-${field.key}`}>{field.label}</label>
+                                            {field.help && <p id={`help-${field.key}`} className="muted">{field.help}</p>}
+                                        </div>
+                                        {field.unit ? (
+                                            <div className="setting-number">
+                                                <input
+                                                    id={`set-${field.key}`}
+                                                    type="number"
+                                                    min={field.min}
+                                                    max={field.max}
+                                                    required
+                                                    aria-describedby={field.help ? `help-${field.key}` : undefined}
+                                                    value={values[field.key]}
+                                                    onChange={(e) => setValues({ ...values, [field.key]: e.target.value })}
+                                                />
+                                                <span className="muted">{field.unit}</span>
+                                            </div>
+                                        ) : (
                                             <input
                                                 id={`set-${field.key}`}
-                                                type="number"
-                                                min={field.min}
-                                                max={field.max}
-                                                required
+                                                className="switch"
+                                                type="checkbox"
+                                                role="switch"
                                                 aria-describedby={field.help ? `help-${field.key}` : undefined}
-                                                value={values[field.key]}
-                                                onChange={(e) => setValues({ ...values, [field.key]: e.target.value })}
+                                                checked={values[field.key]}
+                                                onChange={(e) => setValues({ ...values, [field.key]: e.target.checked })}
                                             />
-                                            <span className="muted">{field.unit}</span>
-                                        </div>
-                                    ) : (
-                                        <input
-                                            id={`set-${field.key}`}
-                                            className="switch"
-                                            type="checkbox"
-                                            role="switch"
-                                            aria-describedby={field.help ? `help-${field.key}` : undefined}
-                                            checked={values[field.key]}
-                                            onChange={(e) => setValues({ ...values, [field.key]: e.target.checked })}
-                                        />
-                                    )}
-                                </div>
-                            ))}
-                        </section>
-                    ))}
+                                        )}
+                                    </div>
+                                ))}
+                            </section>
+                        ))}
+                    </div>
                     <div className={`save-bar ${hasChanges ? "has-changes" : ""}`}>
                         <span className="muted">{hasChanges ? "You have unsaved changes." : "No unsaved changes."}</span>
                         <button className="button button-ghost" type="button" disabled={!hasChanges || saving} onClick={() => setValues(saved)}>Undo</button>

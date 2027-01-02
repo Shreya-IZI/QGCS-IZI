@@ -32,7 +32,7 @@ export default function SystemHealthView({ token }) {
                             </article>
                         ))}
                     </div>
-                    <details className="card technical">
+                    <details className="card technical" open>
                         <summary>Technical details</summary>
                         <div className="details-grid">
                             <div className="detail-item"><span>Drones connected now</span><strong>{health.activeTelemetrySessions}</strong></div>
