@@ -694,8 +694,6 @@ Rectangle {
                     width: categoryColumn.width
 
                     Rectangle {
-                        border.color: catCol.isCurrentCat ? CompanyTheme.borderActive : CompanyTheme.borderCard
-                        color: catCol.isCurrentCat ? "#383838" : (catMouse.containsMouse ? CompanyTheme.bgCardHover : "#282828")
                         height: 32
                         radius: 3
                         width: parent.width

@@ -1887,9 +1887,6 @@ Item {
                 color: CompanyTheme.bgOverlayDark
                 border.color: CompanyTheme.borderGlass
                 border.width: 1
-                color: Qt.rgba(0.04, 0.06, 0.09, 0.85)
-                height: 38
-                radius: CompanyTheme.radiusSm
 
                 RowLayout {
                     anchors.fill: parent
@@ -2196,9 +2193,6 @@ Item {
                 color: CompanyTheme.bgOverlayDark
                 border.color: CompanyTheme.borderGlass
                 border.width: 1
-                color: Qt.rgba(0.04, 0.06, 0.09, 0.85)
-                height: 52
-                radius: CompanyTheme.radiusSm
 
                 ColumnLayout {
                     anchors.fill: parent
@@ -2320,9 +2314,7 @@ Item {
                 color: CompanyTheme.bgOverlayDark
                 border.color: missionHealth.ready ? Qt.rgba(CompanyTheme.success.r, CompanyTheme.success.g, CompanyTheme.success.b, 0.3) : CompanyTheme.borderCard
                 border.width: 1
-                color: Qt.rgba(0.04, 0.06, 0.09, 0.85)
                 implicitHeight: healthCol.implicitHeight + 12
-                radius: CompanyTheme.radiusSm
 
                 ColumnLayout {
                     id: healthCol
