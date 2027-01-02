@@ -36,7 +36,7 @@ QGCPopupDialog {
     }
 
     ColumnLayout {
-        spacing: _margin
+        spacing: ScreenTools.defaultFontPixelHeight * 0.65
 
         LabelledComboBox {
             id:                 coordinateSystemCombo
@@ -53,6 +53,8 @@ QGCPopupDialog {
             textFieldPreferredWidth: _textFieldWidth
             Layout.fillWidth:   true
             visible:            _showGeographic
+            textField.color:    "#F8FAFC"
+            textField.background: Rectangle { radius: 6; color: "#0F172A"; border.color: "#334155"; border.width: 1 }
         }
 
         LabelledFactTextField {
@@ -61,6 +63,8 @@ QGCPopupDialog {
             textFieldPreferredWidth: _textFieldWidth
             Layout.fillWidth:   true
             visible:            _showGeographic
+            textField.color:    "#F8FAFC"
+            textField.background: Rectangle { radius: 6; color: "#0F172A"; border.color: "#334155"; border.width: 1 }
         }
 
         LabelledFactTextField {
@@ -69,6 +73,8 @@ QGCPopupDialog {
             textFieldPreferredWidth: _textFieldWidth
             Layout.fillWidth:   true
             visible:            _showUTM
+            textField.color:    "#F8FAFC"
+            textField.background: Rectangle { radius: 6; color: "#0F172A"; border.color: "#334155"; border.width: 1 }
         }
 
         LabelledFactComboBox {
@@ -85,6 +91,8 @@ QGCPopupDialog {
             textFieldPreferredWidth: _textFieldWidth
             Layout.fillWidth:   true
             visible:            _showUTM
+            textField.color:    "#F8FAFC"
+            textField.background: Rectangle { radius: 6; color: "#0F172A"; border.color: "#334155"; border.width: 1 }
         }
 
         LabelledFactTextField {
@@ -93,6 +101,8 @@ QGCPopupDialog {
             textFieldPreferredWidth: _textFieldWidth
             Layout.fillWidth:   true
             visible:            _showUTM
+            textField.color:    "#F8FAFC"
+            textField.background: Rectangle { radius: 6; color: "#0F172A"; border.color: "#334155"; border.width: 1 }
         }
 
         LabelledFactTextField {
@@ -101,6 +111,8 @@ QGCPopupDialog {
             visible:            _showMGRS
             textFieldPreferredWidth: _textFieldWidth
             Layout.fillWidth:   true
+            textField.color:    "#F8FAFC"
+            textField.background: Rectangle { radius: 6; color: "#0F172A"; border.color: "#334155"; border.width: 1 }
         }
 
         LabelledLabel {
@@ -152,34 +164,80 @@ QGCPopupDialog {
             visible:    _showVehicle && _supportsAltitude
         }
 
-        LabelledButton {
-            label:               qsTr("Set position")
-            buttonText:          qsTr("Move")
-            onClicked: {
-                if (_showGeographic)
-                    controller.setFromGeo()
-                else if (_showUTM)
-                    controller.setFromUTM()
-                else if (_showMGRS)
-                    controller.setFromMGRS()
-                else if (_showVehicle) {
-                    if (setPositionCheckBox.checked)
-                        controller.setFromVehicle()
-                    if (setAltitudeCheckBox.checked && _supportsAltitude && globals.activeVehicle) {
-                        let sourceAltitude = NaN
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.topMargin: _margin
+            spacing: 10
 
-                        if (altitudeFrame === QGroundControl.AltitudeFrameRelative)
-                            sourceAltitude = globals.activeVehicle.altitudeRelative.rawValue
-                        else if (altitudeFrame === QGroundControl.AltitudeFrameAbsolute)
-                            sourceAltitude = globals.activeVehicle.altitudeAMSL.rawValue
-                        else if (altitudeFrame === QGroundControl.AltitudeFrameTerrain || altitudeFrame === QGroundControl.AltitudeFrameCalcAboveTerrain)
-                            sourceAltitude = globals.activeVehicle.altitudeAboveTerr.rawValue
+            Rectangle {
+                Layout.fillWidth: true
+                height: 32
+                radius: 6
+                color: cancelPosMouse.containsMouse ? "#1E293B" : "#0F172A"
+                border.color: "#334155"
+                border.width: 1
+                Text {
+                    anchors.centerIn: parent
+                    text: qsTr("Cancel")
+                    color: "#CBD5E1"
+                    font.bold: true
+                    font.pointSize: 9.5
+                }
+                MouseArea {
+                    id: cancelPosMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.close()
+                }
+            }
 
-                        if (_isFiniteAltitude(sourceAltitude))
-                            altitudeFact.rawValue = sourceAltitude
+            Rectangle {
+                Layout.fillWidth: true
+                height: 32
+                radius: 6
+                color: applyPosMouse.containsMouse ? "#1D4ED8" : "#2563EB"
+                border.color: "#38BDF8"
+                border.width: 1
+                Text {
+                    anchors.centerIn: parent
+                    text: qsTr("Apply Position")
+                    color: "#FFFFFF"
+                    font.bold: true
+                    font.pointSize: 9.5
+                }
+                MouseArea {
+                    id: applyPosMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        if (_showGeographic)
+                            controller.setFromGeo()
+                        else if (_showUTM)
+                            controller.setFromUTM()
+                        else if (_showMGRS)
+                            controller.setFromMGRS()
+                        else if (_showVehicle) {
+                            if (setPositionCheckBox.checked)
+                                controller.setFromVehicle()
+                            if (setAltitudeCheckBox.checked && _supportsAltitude && globals.activeVehicle) {
+                                let sourceAltitude = NaN
+
+                                if (altitudeFrame === QGroundControl.AltitudeFrameRelative)
+                                    sourceAltitude = globals.activeVehicle.altitudeRelative.rawValue
+                                else if (altitudeFrame === QGroundControl.AltitudeFrameAbsolute)
+                                    sourceAltitude = globals.activeVehicle.altitudeAMSL.rawValue
+                                else if (altitudeFrame === QGroundControl.AltitudeFrameTerrain || altitudeFrame === QGroundControl.AltitudeFrameCalcAboveTerrain)
+                                    sourceAltitude = globals.activeVehicle.altitudeAboveTerr.rawValue
+
+                                if (_isFiniteAltitude(sourceAltitude))
+                                    altitudeFact.rawValue = sourceAltitude
+                            }
+                        }
+                        root.close()
                     }
                 }
-                root.close()
             }
         }
     }

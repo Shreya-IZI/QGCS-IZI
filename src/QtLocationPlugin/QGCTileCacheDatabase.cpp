@@ -1,16 +1,22 @@
 #include "QGCTileCacheDatabase.h"
 
+#include <QtCore/QBuffer>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtCore/QSettings>
 #include <QtCore/QUuid>
+#include <QtCore/QtMath>
+#include <QtGui/QImage>
 #include <QtSql/QSqlDatabase>
 #include <QtSql/QSqlError>
 #include <QtSql/QSqlQuery>
 
 #include <atomic>
+#include <cmath>
+
+#include "MapProvider.h"
 
 #include "QGCCacheTile.h"
 #include "QGCLoggingCategory.h"
@@ -1045,6 +1051,219 @@ DatabaseResult QGCTileCacheDatabase::importSetsMerge(const QString &path, Progre
         result.errorString = "No unique tiles in imported database";
     }
     result.success = result.errorString.isEmpty();
+    return result;
+}
+
+std::unique_ptr<QGCCacheTile> QGCTileCacheDatabase::getEnlargedTile(const QString &hash)
+{
+    // See UrlFactory::getTileHash()
+    constexpr int kHashLength = 29;
+    if (hash.size() != kHashLength) {
+        return nullptr;
+    }
+    const QString type = UrlFactory::tileHashToType(hash);
+    const SharedMapProvider provider = UrlFactory::getMapProviderFromProviderType(type);
+    if (!provider || provider->isElevationProvider()) {
+        return nullptr;
+    }
+    const int x = hash.mid(10, 8).toInt();
+    const int y = hash.mid(18, 8).toInt();
+    const int zoom = hash.mid(26, 3).toInt();
+
+    constexpr int kMaxLevels = 6;
+    for (int levels = 1; (levels <= kMaxLevels) && (levels <= zoom); ++levels) {
+        const std::unique_ptr<QGCCacheTile> parent = getTile(UrlFactory::getTileHash(type, x >> levels, y >> levels, zoom - levels));
+        if (!parent) {
+            continue;
+        }
+        const QImage image = QImage::fromData(parent->img);
+        const int parts = 1 << levels;
+        const int width = image.width() / parts;
+        const int height = image.height() / parts;
+        if ((width < 1) || (height < 1)) {
+            return nullptr;
+        }
+        const QImage part = image.copy((x % parts) * width, (y % parts) * height, width, height)
+                                .scaled(image.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        QByteArray data;
+        QBuffer buffer(&data);
+        constexpr int kQuality = 90;
+        if (!buffer.open(QIODevice::WriteOnly) || !part.save(&buffer, "JPG", kQuality)) {
+            return nullptr;
+        }
+        return std::make_unique<QGCCacheTile>(hash, data, QStringLiteral("jpg"), type);
+    }
+    return nullptr;
+}
+
+bool QGCTileCacheDatabase::isMbTiles(const QString &path)
+{
+    if (!QFile::exists(path)) {
+        return false;
+    }
+    QGCSqlHelper::ScopedConnection file(path, /*readOnly=*/true, QStringLiteral("MbTilesCheck"));
+    if (!file.isValid()) {
+        return false;
+    }
+    QSqlQuery query(file.database());
+    // Our own format has a table of the same name with other columns
+    return query.exec("SELECT zoom_level, tile_column, tile_row, tile_data FROM tiles LIMIT 1");
+}
+
+DatabaseResult QGCTileCacheDatabase::importMbTiles(const QString &path, const QString &mapType, ProgressCallback progressCb)
+{
+    DatabaseResult result;
+    const SharedMapProvider provider = UrlFactory::getMapProviderFromProviderType(mapType);
+    if (!provider || provider->isElevationProvider()) {
+        result.errorString = QStringLiteral("Unknown map type: ") + mapType;
+        return result;
+    }
+    if (!_ensureConnected()) {
+        result.errorString = QStringLiteral("Database not connected");
+        return result;
+    }
+    QGCSqlHelper::ScopedConnection file(path, /*readOnly=*/true, QStringLiteral("MbTilesImport"));
+    if (!file.isValid()) {
+        result.errorString = QStringLiteral("The file cannot be opened");
+        return result;
+    }
+
+    QSqlQuery source(file.database());
+    source.setForwardOnly(true);
+    quint64 total = 0;
+    int minZoom = 0;
+    int maxZoom = 0;
+    if (source.exec("SELECT COUNT(*), MIN(zoom_level), MAX(zoom_level) FROM tiles") && source.next()) {
+        total = source.value(0).toULongLong();
+        minZoom = source.value(1).toInt();
+        maxZoom = source.value(2).toInt();
+    }
+    constexpr int kMaxZoom = 23;
+    if ((total == 0) || (minZoom < 0) || (maxZoom > kMaxZoom)) {
+        result.errorString = QStringLiteral("The file has no usable maps");
+        return result;
+    }
+
+    // The rows of this format count from the south
+    double north = 0.;
+    double south = 0.;
+    double west = 0.;
+    double east = 0.;
+    if (source.prepare("SELECT MIN(tile_column), MAX(tile_column), MIN(tile_row), MAX(tile_row) FROM tiles WHERE zoom_level = ?")) {
+        source.addBindValue(maxZoom);
+        if (source.exec() && source.next()) {
+            const double size = std::exp2(maxZoom);
+            const auto latitude = [size](double rowFromNorth) {
+                return qRadiansToDegrees(std::atan(std::sinh(M_PI * (1. - (2. * rowFromNorth / size)))));
+            };
+            west = (source.value(0).toDouble() / size * 360.) - 180.;
+            east = ((source.value(1).toDouble() + 1.) / size * 360.) - 180.;
+            south = latitude(size - source.value(2).toDouble());
+            north = latitude(size - 1. - source.value(3).toDouble());
+        }
+    }
+
+    QString name;
+    if (source.exec("SELECT value FROM metadata WHERE name = 'name'") && source.next()) {
+        constexpr int kMaxName = 60;
+        name = source.value(0).toString().simplified().left(kMaxName);
+    }
+    if (name.isEmpty()) {
+        name = QFileInfo(path).completeBaseName();
+    }
+
+    QGCSqlHelper::Transaction txn(_database());
+    if (!txn.ok()) {
+        result.errorString = QStringLiteral("The map store is busy");
+        return result;
+    }
+    const int typeId = UrlFactory::getQtMapIdFromProviderType(mapType);
+    QSqlQuery set(_database());
+    if (!set.prepare("INSERT INTO TileSets("
+        "name, typeStr, topleftLat, topleftLon, bottomRightLat, bottomRightLon, minZoom, maxZoom, type, numTiles, defaultSet, date"
+        ") VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)")) {
+        result.errorString = QStringLiteral("The map store cannot be written");
+        return result;
+    }
+    set.addBindValue(_deduplicateSetName(name));
+    set.addBindValue(mapType);
+    set.addBindValue(north);
+    set.addBindValue(west);
+    set.addBindValue(south);
+    set.addBindValue(east);
+    set.addBindValue(minZoom);
+    set.addBindValue(maxZoom);
+    set.addBindValue(typeId);
+    set.addBindValue(total);
+    set.addBindValue(QDateTime::currentSecsSinceEpoch());
+    if (!set.exec()) {
+        result.errorString = QStringLiteral("The map store cannot be written");
+        return result;
+    }
+    const quint64 setID = set.lastInsertId().toULongLong();
+
+    QSqlQuery save(_database());
+    QSqlQuery find(_database());
+    QSqlQuery link(_database());
+    if (!save.prepare("INSERT INTO Tiles(hash, format, tile, size, type, date) VALUES(?, ?, ?, ?, ?, ?) "
+                      "ON CONFLICT(hash) DO UPDATE SET format = excluded.format, tile = excluded.tile, "
+                      "size = excluded.size, date = excluded.date") ||
+        !find.prepare("SELECT tileID FROM Tiles WHERE hash = ?") ||
+        !link.prepare("INSERT OR IGNORE INTO SetTiles(tileID, setID) VALUES(?, ?)") ||
+        !source.exec("SELECT zoom_level, tile_column, tile_row, tile_data FROM tiles")) {
+        result.errorString = QStringLiteral("The map store cannot be written");
+        return result;
+    }
+
+    const qint64 now = QDateTime::currentSecsSinceEpoch();
+    quint64 done = 0;
+    int lastProgress = -1;
+    while (source.next()) {
+        const int zoom = source.value(0).toInt();
+        const qint64 size = 1LL << qBound(0, zoom, kMaxZoom);
+        const qint64 x = source.value(1).toLongLong();
+        const qint64 y = size - 1 - source.value(2).toLongLong();
+        const QByteArray image = source.value(3).toByteArray();
+        const bool png = image.startsWith("\x89PNG");
+        if (!png && !image.startsWith("\xFF\xD8\xFF")) {
+            result.errorString = QStringLiteral("The file does not hold PNG or JPEG pictures. Vector maps cannot be used.");
+            return result;
+        }
+        if ((x < 0) || (x >= size) || (y < 0) || (y >= size)) {
+            result.errorString = QStringLiteral("The file has places outside the world");
+            return result;
+        }
+        const QString hash = UrlFactory::getTileHash(mapType, static_cast<int>(x), static_cast<int>(y), zoom);
+        save.addBindValue(hash);
+        save.addBindValue(png ? QStringLiteral("png") : QStringLiteral("jpg"));
+        save.addBindValue(image);
+        save.addBindValue(image.size());
+        save.addBindValue(typeId);
+        save.addBindValue(now);
+        find.addBindValue(hash);
+        if (!save.exec() || !find.exec() || !find.next()) {
+            result.errorString = QStringLiteral("The maps could not be saved. Is the disk full?");
+            return result;
+        }
+        link.addBindValue(find.value(0));
+        link.addBindValue(setID);
+        find.finish();
+        if (!link.exec()) {
+            result.errorString = QStringLiteral("The maps could not be saved. Is the disk full?");
+            return result;
+        }
+        ++done;
+        const int progress = static_cast<int>(done * 100 / total);
+        if (progressCb && (progress != lastProgress)) {
+            lastProgress = progress;
+            progressCb(progress);
+        }
+    }
+    if ((done < total) || !txn.commit()) {
+        result.errorString = QStringLiteral("The file is damaged, or the maps could not be saved");
+        return result;
+    }
+    result.success = true;
     return result;
 }
 

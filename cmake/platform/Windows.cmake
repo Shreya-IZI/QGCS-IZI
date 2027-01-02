@@ -28,14 +28,25 @@ endif()
 # ----------------------------------------------------------------------------
 # Windows Executable Configuration
 # ----------------------------------------------------------------------------
+if(DEFINED QGC_WINDOWS_EXE_NAME
+   AND NOT QGC_WINDOWS_EXE_NAME STREQUAL ""
+   AND NOT QGC_WINDOWS_EXE_NAME STREQUAL "${CMAKE_PROJECT_NAME}"
+)
+    set_target_properties(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME "${QGC_WINDOWS_EXE_NAME}")
+endif()
+
 if(COMMAND _qt_internal_generate_win32_rc_file)
+    set(_qgc_win_product_name "${CMAKE_PROJECT_NAME}")
+    if(DEFINED QGC_WINDOWS_APP_NAME AND NOT QGC_WINDOWS_APP_NAME STREQUAL "")
+        set(_qgc_win_product_name "${QGC_WINDOWS_APP_NAME}")
+    endif()
     set_target_properties(${CMAKE_PROJECT_NAME}
         PROPERTIES
             QT_TARGET_COMPANY_NAME "${QGC_ORG_NAME}"
-            QT_TARGET_DESCRIPTION "${CMAKE_PROJECT_NAME}"
+            QT_TARGET_DESCRIPTION "${QGC_APP_DESCRIPTION}"
             QT_TARGET_VERSION "${CMAKE_PROJECT_VERSION}"
             QT_TARGET_COPYRIGHT "${QGC_APP_COPYRIGHT}"
-            QT_TARGET_PRODUCT_NAME "${CMAKE_PROJECT_NAME}"
+            QT_TARGET_PRODUCT_NAME "${_qgc_win_product_name}"
             # QT_TARGET_COMMENTS: ${QGC_QT_TARGET_COMMENTS}
             # QT_TARGET_ORIGINAL_FILENAME: ${QGC_QT_TARGET_ORIGINAL_FILENAME}
             # QT_TARGET_TRADEMARKS: ${QGC_QT_TARGET_TRADEMARKS}

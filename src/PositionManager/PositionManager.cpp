@@ -4,6 +4,7 @@
 #include "SimulatedPosition.h"
 // #include "QGCSensors.h"
 #include "QGCLoggingCategory.h"
+#include "QGCNetworkHelper.h"
 
 #include <QtCore/QApplicationStatic>
 #include <QtCore/QPermissions>
@@ -46,6 +47,14 @@ void QGCPositionManager::_setupPositionSources()
         _usingPluginSource = true;
     } else {
         qCDebug(QGCPositionManagerLog) << Q_FUNC_INFO << QGeoPositionInfoSource::availableSources();
+
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+        if (QGCNetworkHelper::isOfflineOnlyMode()) {
+            // The system's service asks the internet where the nearby wireless networks are
+            qCInfo(QGCPositionManagerLog) << "Position of this computer is off without internet";
+            return;
+        }
+#endif
 
         _defaultSource = QGeoPositionInfoSource::createDefaultSource(this);
         if (!_defaultSource) {

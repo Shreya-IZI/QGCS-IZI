@@ -128,9 +128,10 @@ Item {
 
                     Text {
                         anchors.centerIn: parent
-                        text: "◀"
+                        text: "—"
                         color: CompanyTheme.textSecondary
-                        font.pointSize: 8
+                        font.pointSize: 9
+                        font.bold: true
                     }
 
                     MouseArea {

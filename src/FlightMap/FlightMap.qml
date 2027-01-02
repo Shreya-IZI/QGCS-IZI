@@ -103,6 +103,11 @@ Map {
         function onRawValueChanged() { updateActiveMapType() }
     }
 
+    Connections {
+        target: QGroundControl.mapEngineManager
+        function onSavedMapsChanged() { _map.clearData() }
+    }
+
     signal mapPanStart
     signal mapPanStop
     signal mapClicked(var position)

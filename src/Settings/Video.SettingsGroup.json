@@ -87,8 +87,8 @@
             "shortDesc": "File format for saved video recordings.",
             "longDesc": "Video recording file format.",
             "type": "uint32",
-            "enumStrings": "mp4,mov,mkv",
-            "enumValues": "2,1,0",
+            "enumStrings": "mp4,avi,mov,mkv",
+            "enumValues": "2,3,1,0",
             "default": 2,
             "label": "Record File Format",
             "keywords": "record,recording format,mp4,mkv"
@@ -147,7 +147,7 @@
             "shortDesc": "Minimize video latency by disabling RTP playout buffering and retransmission recovery.",
             "longDesc": "Sets RTP playout latency to zero and disables retransmission recovery. This reduces delay but may increase dropped or corrupted frames on lossy or reordered networks.",
             "type": "bool",
-            "default": false,
+            "default": true,
             "label": "Low Latency Mode",
             "keywords": "low latency"
         },
@@ -159,7 +159,7 @@
             "min": 0,
             "max": 2000,
             "units": "ms",
-            "default": 80,
+            "default": 0,
             "label": "RTP jitter latency",
             "keywords": "rtp,jitter,latency,rtsp,rtx,retransmission,advanced"
         },

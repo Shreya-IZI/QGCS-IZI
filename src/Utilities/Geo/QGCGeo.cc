@@ -17,6 +17,7 @@
 #include <GeographicLib/Geocentric.hpp>
 #include <GeographicLib/Geodesic.hpp>
 #include <GeographicLib/GeodesicLine.hpp>
+#include <GeographicLib/LambertConformalConic.hpp>
 #include <GeographicLib/LocalCartesian.hpp>
 #include <GeographicLib/MGRS.hpp>
 #include <GeographicLib/PolygonArea.hpp>
@@ -170,6 +171,77 @@ bool convertUTMToGeo(double easting, double northing, int zone, bool southhemi, 
         qCDebug(QGCGeoLog) << e.what();
         return false;
     }
+}
+
+// ============================================================================
+// Kalianpur 1975 / India zone IIb (EPSG:24380)
+// ============================================================================
+
+namespace
+{
+constexpr double kIIbOriginLat = 26.0;
+constexpr double kIIbOriginLon = 90.0;
+constexpr double kIIbScale = 0.99878641;
+constexpr double kIIbFalseEasting = 2743195.5;
+constexpr double kIIbFalseNorthing = 914398.5;
+
+// Everest 1830 (1975 Definition)
+constexpr double kEverestRadius = 6377299.151;
+constexpr double kEverestFlattening = 1.0 / 300.8017255;
+
+// Kalianpur 1975 to WGS 84 (1), EPSG:1156
+constexpr double kShiftX = 295.0;
+constexpr double kShiftY = 736.0;
+constexpr double kShiftZ = 257.0;
+
+const GeographicLib::Geocentric &_everest()
+{
+    static const GeographicLib::Geocentric everest(kEverestRadius, kEverestFlattening);
+    return everest;
+}
+
+const GeographicLib::LambertConformalConic &_indiaZoneII()
+{
+    static const GeographicLib::LambertConformalConic projection(kEverestRadius, kEverestFlattening, kIIbOriginLat, kIIbScale);
+    return projection;
+}
+
+bool _inKalianpurIIb(double lat, double lon)
+{
+    return (lat >= 21.0) && (lat <= 29.47) && (lon >= 82.0) && (lon <= 97.42);
+}
+}  // namespace
+
+bool convertGeoToKalianpurIIb(const QGeoCoordinate &coord, double &easting, double &northing)
+{
+    if (!_inKalianpurIIb(coord.latitude(), coord.longitude())) {
+        return false;
+    }
+
+    double x, y, z;
+    GeographicLib::Geocentric::WGS84().Forward(coord.latitude(), coord.longitude(), 0.0, x, y, z);
+    double lat, lon, height;
+    _everest().Reverse(x - kShiftX, y - kShiftY, z - kShiftZ, lat, lon, height);
+    _indiaZoneII().Forward(kIIbOriginLon, lat, lon, easting, northing);
+    easting += kIIbFalseEasting;
+    northing += kIIbFalseNorthing;
+    return true;
+}
+
+bool convertKalianpurIIbToGeo(double easting, double northing, QGeoCoordinate &coord)
+{
+    double lat, lon;
+    _indiaZoneII().Reverse(kIIbOriginLon, easting - kIIbFalseEasting, northing - kIIbFalseNorthing, lat, lon);
+    double x, y, z;
+    _everest().Forward(lat, lon, 0.0, x, y, z);
+    double height;
+    GeographicLib::Geocentric::WGS84().Reverse(x + kShiftX, y + kShiftY, z + kShiftZ, lat, lon, height);
+    if (!_inKalianpurIIb(lat, lon)) {
+        return false;
+    }
+
+    coord = QGeoCoordinate(lat, lon, 0.0);
+    return true;
 }
 
 // ============================================================================

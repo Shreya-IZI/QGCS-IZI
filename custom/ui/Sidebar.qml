@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QGroundControl
 import Company.UI
 
 Rectangle {
@@ -27,7 +28,38 @@ Rectangle {
     readonly property bool _isArmed:            CompanyTelemetry.armed
     readonly property bool _isAirborne:         CompanyTelemetry.isAirborne
     readonly property bool _isGrounded:         CompanyTelemetry.isGrounded
+    readonly property bool _vioUi:              typeof iziVioCameraUi !== "undefined" && iziVioCameraUi === true
     readonly property bool _communicationValid: CompanyTelemetry.communicationValid
+
+    readonly property var  _autoConnectRtk:  QGroundControl.settingsManager.autoConnectSettings.autoConnectRTKGPS
+    readonly property var  _ntripEnabled:    QGroundControl.settingsManager.ntripSettings.ntripServerConnectEnabled
+    readonly property bool _ntripConfigured: String(QGroundControl.settingsManager.ntripSettings.ntripServerHostAddress.rawValue) !== ""
+    readonly property bool _ntripConnected:  QGroundControl.ntripManager.connectionStatus === NTRIPManager.Connected
+    readonly property bool _rtkOn:           _autoConnectRtk.rawValue === true || _ntripEnabled.rawValue === true
+    readonly property bool _rtkSupplying:    (CompanyTelemetry.hasRtkBase && CompanyTelemetry.isRtkBaseValid) || _ntripConnected
+    readonly property string _rtkStatus: {
+        if (!_rtkOn) return qsTr("OFF")
+        if (_rtkSupplying) return qsTr("ACTIVE")
+        if (CompanyTelemetry.hasRtkBase) return CompanyTelemetry.isRtkBaseSurveying ? qsTr("SURVEY %1s").arg(CompanyTelemetry.rtkBaseDuration) : qsTr("STARTING")
+        if (_ntripEnabled.rawValue === true) {
+            return QGroundControl.ntripManager.connectionStatus === NTRIPManager.Error ? qsTr("ERROR") : qsTr("CONNECTING")
+        }
+        return qsTr("NO BASE")
+    }
+
+    function _toggleRtk() {
+        var turnOn = !_rtkOn
+        _autoConnectRtk.rawValue = turnOn
+        _ntripEnabled.rawValue = turnOn && _ntripConfigured
+    }
+
+    function _togglePpk() {
+        if (PpkGpsLogger.isLogging) {
+            PpkGpsLogger.stopSession()
+        } else {
+            PpkGpsLogger.startSession(_hasVehicle ? ("UAS" + CompanyTelemetry.vehicleId) : "")
+        }
+    }
 
     width: isExpanded ? CompanyTheme.sidebarWidthExpanded : CompanyTheme.sidebarWidthCompact
     implicitWidth: width
@@ -38,14 +70,7 @@ Rectangle {
         NumberAnimation { duration: 150; easing.type: Easing.InOutQuad }
     }
 
-    // Right border line
-    Rectangle {
-        anchors.top: parent.top
-        anchors.bottom: parent.bottom
-        anchors.right: parent.right
-        width: 1
-        color: CompanyTheme.borderCard
-    }
+    WheelBlocker { }
 
     ColumnLayout {
         anchors.fill: parent
@@ -56,7 +81,7 @@ Rectangle {
         spacing: 4
 
         // --------------------------------------------------------------------
-        // Rail Header: Expand / Collapse Hamburger Toggle
+        // Rail Header: "NAVIGATION" title and close button (the header bar owns the hamburger toggle)
         // --------------------------------------------------------------------
         Rectangle {
             Layout.fillWidth: true
@@ -70,20 +95,6 @@ Rectangle {
                 anchors.leftMargin: root.isExpanded ? CompanyTheme.spacingSm : 0
                 anchors.rightMargin: root.isExpanded ? CompanyTheme.spacingSm : 0
                 spacing: CompanyTheme.spacingSm
-
-                Item {
-                    Layout.preferredWidth: root.isExpanded ? 22 : parent.width
-                    Layout.fillHeight: true
-
-                    // Hamburger lines icon
-                    Column {
-                        anchors.centerIn: parent
-                        spacing: 3
-                        Rectangle { width: 14; height: 2; radius: 1; color: toggleMouseArea.containsMouse ? CompanyTheme.textPrimary : CompanyTheme.textSecondary }
-                        Rectangle { width: 14; height: 2; radius: 1; color: toggleMouseArea.containsMouse ? CompanyTheme.textPrimary : CompanyTheme.textSecondary }
-                        Rectangle { width: 14; height: 2; radius: 1; color: toggleMouseArea.containsMouse ? CompanyTheme.textPrimary : CompanyTheme.textSecondary }
-                    }
-                }
 
                 Text {
                     visible: root.isExpanded
@@ -117,10 +128,7 @@ Rectangle {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            root.closeRequested()
-                            root.isExpanded = false
-                        }
+                        onClicked: root.closeRequested()
                     }
                 }
             }
@@ -130,20 +138,9 @@ Rectangle {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                // Only toggle if not clicking the close button area
-                onClicked: (mouse) => {
-                    if (root.isExpanded && mouse.x > width - 36) {
-                        root.closeRequested()
-                        root.isExpanded = false
-                    } else {
-                        root.isExpanded = !root.isExpanded
-                    }
-                }
+                onClicked: root.closeRequested()
             }
 
-            ToolTip.visible: toggleMouseArea.containsMouse && !root.isExpanded
-            ToolTip.delay: 400
-            ToolTip.text: qsTr("Toggle Sidebar")
         }
 
         // Section Divider
@@ -181,7 +178,7 @@ Rectangle {
                         { id: "IR_CAM",      title: qsTr("IR Camera"),         icon: "video" },
                         { id: "THERMAL_CAM", title: qsTr("Thermal Camera"),    icon: "video" },
                         { id: "SYSTEM",      title: qsTr("System"),            icon: "settings" }
-                    ]
+                    ].filter(item => !(root._vioUi && item.id === "THERMAL_CAM"))
 
                     delegate: Rectangle {
                         id: opItem
@@ -196,22 +193,9 @@ Rectangle {
                         readonly property bool isHovered: opMouseArea.containsMouse
 
                         color: {
-                            if (isSelected) return CompanyTheme.bgCardHover
-                            if (isHovered) return CompanyTheme.bgCard
+                            if (isSelected) return CompanyTheme.primary
+                            if (isHovered) return CompanyTheme.hoverRed
                             return "transparent"
-                        }
-                        border.color: isSelected ? CompanyTheme.borderActive : "transparent"
-                        border.width: 1
-
-                        // Left active indicator
-                        Rectangle {
-                            anchors.left: parent.left
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 3
-                            height: 18
-                            radius: 1.5
-                            color: CompanyTheme.textLight
-                            visible: opItem.isSelected
                         }
 
                         RowLayout {
@@ -272,7 +256,7 @@ Rectangle {
                 }
 
                 // ============================================================
-                // 2. FLIGHT CONTROL (ARM/DISARM, HOLD, RTL, LAND)
+                // 2. FLIGHT CONTROL (FLIGHT MODE, ARM/DISARM, HOLD, RTL, LAND)
                 // ============================================================
                 Text {
                     visible: root.isExpanded
@@ -284,6 +268,40 @@ Rectangle {
                     font.pointSize: 8
                     font.bold: true
                     font.letterSpacing: 0.8
+                }
+
+                // Flight Mode Selector (Wired to Vehicle.flightModes / Vehicle.flightMode)
+                ComboBox {
+                    id: sidebarFlightModeCombo
+                    visible: root.isExpanded && root._hasVehicle && CompanyTelemetry.activeVehicle && CompanyTelemetry.activeVehicle.flightModeSetAvailable
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 30
+                    model: (CompanyTelemetry.activeVehicle && CompanyTelemetry.activeVehicle.flightModes) ? CompanyTelemetry.activeVehicle.flightModes : []
+                    currentIndex: {
+                        if (!CompanyTelemetry.activeVehicle || !CompanyTelemetry.activeVehicle.flightModes) return -1
+                        return CompanyTelemetry.activeVehicle.flightModes.indexOf(CompanyTelemetry.flightMode)
+                    }
+                    onActivated: (index) => {
+                        if (CompanyTelemetry.activeVehicle && CompanyTelemetry.activeVehicle.flightModes && index >= 0 && index < CompanyTelemetry.activeVehicle.flightModes.length) {
+                            CompanyTelemetry.activeVehicle.flightMode = CompanyTelemetry.activeVehicle.flightModes[index]
+                        }
+                    }
+                    background: Rectangle {
+                        radius: CompanyTheme.radiusSm
+                        color: CompanyTheme.bgCardSecondary
+                        border.color: sidebarFlightModeCombo.pressed ? CompanyTheme.primary : CompanyTheme.borderCard
+                        border.width: 1
+                    }
+                    contentItem: Text {
+                        leftPadding: 8
+                        rightPadding: 22
+                        text: CompanyTelemetry.flightMode !== "" ? CompanyTelemetry.flightMode.toUpperCase() : qsTr("SELECT MODE")
+                        color: CompanyTheme.primary
+                        font.pointSize: 8
+                        font.bold: true
+                        verticalAlignment: Text.AlignVCenter
+                        elide: Text.ElideRight
+                    }
                 }
 
                 // Control 1: ARM / DISARM
@@ -560,10 +578,10 @@ Rectangle {
                     }
                 }
 
-                // Control 5: EMERGENCY MOTOR STOP (E-STOP)
+                // Control 5: EMERGENCY MOTOR STOP (E-STOP — ground/bench only, disabled while airborne)
                 Rectangle {
                     id: estopCtrl
-                    readonly property bool isActionAvailable: root._hasVehicle && root._isArmed
+                    readonly property bool isActionAvailable: root._hasVehicle && root._isArmed && !CompanyTelemetry.flying
 
                     Layout.fillWidth: true
                     Layout.preferredHeight: 32
@@ -608,7 +626,7 @@ Rectangle {
                     MouseArea {
                         id: estopMouseArea
                         anchors.fill: parent
-                        hoverEnabled: estopCtrl.isActionAvailable
+                        hoverEnabled: true
                         cursorShape: estopCtrl.isActionAvailable ? Qt.PointingHandCursor : Qt.ArrowCursor
                         onClicked: {
                             if (estopCtrl.isActionAvailable) {
@@ -622,6 +640,7 @@ Rectangle {
                     ToolTip.text: {
                         if (!root._hasVehicle) return qsTr("No vehicle connected")
                         if (!root._isArmed) return qsTr("Vehicle is disarmed")
+                        if (CompanyTelemetry.flying) return qsTr("Disabled while airborne (use HOLD, LAND, or RTL)")
                         return qsTr("EMERGENCY MOTOR KILL: Immediately cut motor power (Requires confirmation)")
                     }
                 }
@@ -688,7 +707,111 @@ Rectangle {
                 }
 
                 // ============================================================
-                // 3. VEHICLE (PARAMETERS, VEHICLE SETUP)
+                // 3. PRECISION GNSS (RTK CORRECTIONS, PPK RECORDING)
+                // ============================================================
+                Text {
+                    visible: root.isExpanded
+                    Layout.leftMargin: CompanyTheme.spacingSm
+                    Layout.topMargin: 2
+                    Layout.bottomMargin: 1
+                    text: qsTr("PRECISION GNSS")
+                    color: CompanyTheme.textMuted
+                    font.pointSize: 8
+                    font.bold: true
+                    font.letterSpacing: 0.8
+                }
+
+                Repeater {
+                    model: ["RTK", "PPK"]
+
+                    delegate: Rectangle {
+                        id: gnssCtrl
+                        required property string modelData
+
+                        readonly property bool isRtk: modelData === "RTK"
+                        readonly property bool isOn: isRtk ? root._rtkOn : PpkGpsLogger.isLogging
+                        readonly property string statusText: isRtk ? root._rtkStatus : (isOn ? qsTr("REC %1").arg(PpkGpsLogger.roverEpochs) : qsTr("OFF"))
+                        readonly property color accent: {
+                            if (!isOn) return gnssMouseArea.containsMouse ? CompanyTheme.textPrimary : CompanyTheme.textSecondary
+                            if (!isRtk) return CompanyTheme.danger
+                            return root._rtkSupplying ? CompanyTheme.success : CompanyTheme.warning
+                        }
+
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 32
+                        implicitHeight: 32
+                        radius: CompanyTheme.radiusSm
+                        color: {
+                            if (isOn) return Qt.rgba(accent.r, accent.g, accent.b, gnssMouseArea.containsMouse ? 0.28 : 0.16)
+                            return gnssMouseArea.containsMouse ? CompanyTheme.bgCardHover : "transparent"
+                        }
+                        border.color: isOn ? accent : (gnssMouseArea.containsMouse ? CompanyTheme.borderActive : "transparent")
+                        border.width: 1
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: root.isExpanded ? CompanyTheme.spacingSm : 0
+                            anchors.rightMargin: root.isExpanded ? CompanyTheme.spacingSm : 0
+                            spacing: CompanyTheme.spacingSm
+
+                            Item {
+                                Layout.preferredWidth: root.isExpanded ? 20 : parent.width
+                                Layout.fillHeight: true
+
+                                IconVector {
+                                    anchors.centerIn: parent
+                                    name: gnssCtrl.isRtk ? "satellite" : (gnssCtrl.isOn ? "stop" : "record")
+                                    size: 15
+                                    color: gnssCtrl.accent
+                                }
+                            }
+
+                            Text {
+                                visible: root.isExpanded
+                                text: gnssCtrl.modelData
+                                color: CompanyTheme.textPrimary
+                                font.pointSize: CompanyTheme.fontSmall
+                                font.bold: true
+                                Layout.fillWidth: true
+                            }
+
+                            Text {
+                                visible: root.isExpanded
+                                text: gnssCtrl.statusText
+                                color: gnssCtrl.accent
+                                font.pointSize: 8
+                                font.bold: true
+                            }
+                        }
+
+                        MouseArea {
+                            id: gnssMouseArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: gnssCtrl.isRtk ? root._toggleRtk() : root._togglePpk()
+                        }
+
+                        ToolTip.visible: gnssMouseArea.containsMouse && !root.isExpanded
+                        ToolTip.delay: 300
+                        ToolTip.text: {
+                            if (isRtk) return isOn ? qsTr("Stop RTK corrections") : qsTr("Start RTK corrections from the base station")
+                            return isOn ? qsTr("Stop and save PPK recording") : qsTr("Start PPK recording")
+                        }
+                    }
+                }
+
+                // Section Divider
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 1
+                    Layout.topMargin: 4
+                    Layout.bottomMargin: 2
+                    color: CompanyTheme.borderCard
+                }
+
+                // ============================================================
+                // 4. VEHICLE (PARAMETERS, VEHICLE SETUP)
                 // ============================================================
                 Text {
                     visible: root.isExpanded
@@ -721,20 +844,9 @@ Rectangle {
                         readonly property bool isHovered: vehicleMouseArea.containsMouse
 
                         color: {
-                            if (isSelected) return CompanyTheme.primaryDim
-                            if (isHovered) return CompanyTheme.bgCard
+                            if (isSelected) return CompanyTheme.primary
+                            if (isHovered) return CompanyTheme.hoverRed
                             return "transparent"
-                        }
-
-                        // Left active indicator
-                        Rectangle {
-                            anchors.left: parent.left
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 3
-                            height: 18
-                            radius: 1.5
-                            color: CompanyTheme.primary
-                            visible: vehicleItem.isSelected
                         }
 
                         RowLayout {
@@ -751,7 +863,7 @@ Rectangle {
                                     anchors.centerIn: parent
                                     name: vehicleItem.modelData.icon
                                     size: 15
-                                    color: vehicleItem.isSelected ? CompanyTheme.primary : (vehicleItem.isHovered ? CompanyTheme.textPrimary : CompanyTheme.textSecondary)
+                                    color: vehicleItem.isSelected ? CompanyTheme.textLight : (vehicleItem.isHovered ? CompanyTheme.textPrimary : CompanyTheme.textSecondary)
                                 }
                             }
 
@@ -796,7 +908,7 @@ Rectangle {
                 }
 
                 // ============================================================
-                // 4. TOOLS (MISSION/PLAN, ANALYSIS/FLEET, LOGS, SETTINGS)
+                // 5. TOOLS (MISSION/PLAN, ANALYSIS/FLEET, LOGS, SETTINGS)
                 // ============================================================
                 Text {
                     visible: root.isExpanded
@@ -813,8 +925,8 @@ Rectangle {
                 Repeater {
                     model: [
                         { id: 2, title: qsTr("Mission / Plan"), icon: "missions" },
-                        { id: 3, title: qsTr("Analysis / Fleet"), icon: "fleet" },
-                        { id: 4, title: qsTr("Logs"),            icon: "logs" },
+                        { id: 3, title: qsTr("Fleet Cloud"),     icon: "fleet" },
+                        { id: 4, title: qsTr("Analyze & Logs"),  icon: "logs" },
                         { id: 5, title: qsTr("Settings"),        icon: "settings" }
                     ]
 
@@ -831,20 +943,9 @@ Rectangle {
                         readonly property bool isHovered: toolMouseArea.containsMouse
 
                         color: {
-                            if (isSelected) return CompanyTheme.primaryDim
-                            if (isHovered) return CompanyTheme.bgCard
+                            if (isSelected) return CompanyTheme.primary
+                            if (isHovered) return CompanyTheme.hoverRed
                             return "transparent"
-                        }
-
-                        // Left active indicator
-                        Rectangle {
-                            anchors.left: parent.left
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 3
-                            height: 18
-                            radius: 1.5
-                            color: CompanyTheme.primary
-                            visible: toolItem.isSelected
                         }
 
                         RowLayout {
@@ -861,7 +962,7 @@ Rectangle {
                                     anchors.centerIn: parent
                                     name: toolItem.modelData.icon
                                     size: 15
-                                    color: toolItem.isSelected ? CompanyTheme.primary : (toolItem.isHovered ? CompanyTheme.textPrimary : CompanyTheme.textSecondary)
+                                    color: toolItem.isSelected ? CompanyTheme.textLight : (toolItem.isHovered ? CompanyTheme.textPrimary : CompanyTheme.textSecondary)
                                 }
                             }
 

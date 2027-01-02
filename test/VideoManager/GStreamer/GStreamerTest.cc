@@ -628,6 +628,69 @@ void GStreamerTest::_testRecordingSinkAcceptsElementaryStreams()
     QVERIFY2(linked, qPrintable(QStringLiteral("Recording sink rejected %1").arg(capsString)));
 }
 
+void GStreamerTest::_testRecordingSurvivesStreamEndBeforeFirstFrame()
+{
+    for (const char* factoryName : {"appsrc", "valve", "h264parse", "splitmuxsink", "mp4mux"}) {
+        GstElementFactory* factory = gst_element_factory_find(factoryName);
+        if (!factory) {
+            QSKIP(qPrintable(
+                QStringLiteral("Required GStreamer factory is unavailable: %1").arg(QString::fromLatin1(factoryName))));
+        }
+        gst_object_unref(factory);
+    }
+
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    GstElement* pipeline = gst_pipeline_new("no-frame-recording-test");
+    QVERIFY(pipeline);
+    const auto pipelineCleanup = qScopeGuard([&] {
+        (void) gst_element_set_state(pipeline, GST_STATE_NULL);
+        gst_object_unref(pipeline);
+    });
+
+    GstCaps* caps = gst_caps_from_string("video/x-h264,stream-format=byte-stream,alignment=au");
+    GstElement* source = gst_element_factory_make("appsrc", nullptr);
+    GstElement* valve = gst_element_factory_make("valve", nullptr);
+    GstElement* fileSink = GstVideoReceiver::_makeFileSink(
+        QDir(tempDir.path()).filePath(QStringLiteral("no-frame.mp4")), VideoReceiver::FILE_FORMAT_MP4, caps);
+    QVERIFY(source);
+    QVERIFY(valve);
+    QVERIFY(fileSink);
+    g_object_set(source, "caps", caps, "format", GST_FORMAT_TIME, nullptr);
+    gst_clear_caps(&caps);
+    gst_bin_add_many(GST_BIN(pipeline), source, valve, fileSink, nullptr);
+    QVERIFY(gst_element_link_many(source, valve, fileSink, nullptr));
+
+    // Counts what the guard lets through: the end of stream must not reach the recorder
+    std::atomic<int> endsOfStream{0};
+    const auto countEos = +[](GstPad*, GstPadProbeInfo* info, gpointer data) -> GstPadProbeReturn {
+        if (GST_EVENT_TYPE(gst_pad_probe_info_get_event(info)) == GST_EVENT_EOS) {
+            static_cast<std::atomic<int>*>(data)->fetch_add(1);
+        }
+        return GST_PAD_PROBE_OK;
+    };
+    GstVideoReceiver receiver;
+    GstPad* valveSink = gst_element_get_static_pad(valve, "sink");
+    GstPad* valveSrc = gst_element_get_static_pad(valve, "src");
+    GstPad* recorderSink = gst_element_get_static_pad(fileSink, "sink");
+    std::atomic<int> recorderEnds{0};
+    (void) gst_pad_add_probe(valveSink, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, countEos, &endsOfStream, nullptr);
+    (void) gst_pad_add_probe(
+        valveSrc, static_cast<GstPadProbeType>(GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM),
+        GstVideoReceiver::_keyframeWatch, &receiver, nullptr);
+    (void) gst_pad_add_probe(recorderSink, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, countEos, &recorderEnds, nullptr);
+    gst_clear_object(&valveSink);
+    gst_clear_object(&valveSrc);
+    gst_clear_object(&recorderSink);
+
+    QVERIFY(gst_element_set_state(pipeline, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE);
+    QVERIFY(gst_app_src_end_of_stream(GST_APP_SRC(source)) == GST_FLOW_OK);
+    QTRY_COMPARE_WITH_TIMEOUT(endsOfStream.load(), 1, 2000);
+    (void) gst_element_set_state(pipeline, GST_STATE_NULL);
+    QCOMPARE(recorderEnds.load(), 0);
+    QVERIFY(!receiver._recordingHasFrames);
+}
+
 void GStreamerTest::_testRecordingSinkFinalizesMidStreamH265Mp4()
 {
     for (const char* factoryName : {"appsrc", "h265parse", "tee", "queue", "fakesink", "valve", "splitmuxsink",
@@ -851,6 +914,7 @@ void GStreamerTest::_testRecordingSinkAcceptsElementaryStreams_data()
 
 QGC_GST_SKIP_TEST(_testRecordingSinkAcceptsElementaryStreams)
 QGC_GST_SKIP_TEST(_testRecordingSinkFinalizesMidStreamH265Mp4)
+QGC_GST_SKIP_TEST(_testRecordingSurvivesStreamEndBeforeFirstFrame)
 QGC_GST_SKIP_TEST(_testBindDebugLevelFactRejectsNullContext)
 QGC_GST_SKIP_TEST(_testRuntimeVersionCheck)
 QGC_GST_SKIP_TEST(_testAppsinkFrameDelivery)

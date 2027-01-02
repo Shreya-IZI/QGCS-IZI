@@ -13,6 +13,7 @@
 #include "ParameterManager.h"
 #include "QGCMath.h"
 #include "Vehicle.h"
+#include "VehicleLinkManager.h"
 
 void ParameterManagerTest::cleanup()
 {
@@ -98,6 +99,62 @@ void ParameterManagerTest::_requestListNoResponse()
     QVERIFY_NO_SIGNAL_WAIT(spyProgress, TestTimeout::shortMs());
     QVERIFY_NO_SIGNAL_WAIT(spyParamsReady, ParameterManager::kTestMaxInitialRequestTimeMs);
     verifyExpectedLogMessage();
+}
+
+/// The link drops during the initial request, and the parameters load by themselves once it is back
+void ParameterManagerTest::_asksAgainWhenLinkReturns()
+{
+    QVERIFY2(!_mockLink, "MockLink already connected");
+    _mockLink = MockLink::startAPMArduCopterMockLink(MockConfiguration::OptionNone);
+    _mockLink->mockLinkFTP()->setParamPckEnabled(false);
+    QTRY_VERIFY_WITH_TIMEOUT(MultiVehicleManager::instance()->activeVehicle(), TestTimeout::mediumMs());
+    _mockLink->setCommLost(true);
+    Vehicle* const vehicle = MultiVehicleManager::instance()->activeVehicle();
+    ParameterManager* const params = vehicle->parameterManager();
+    // Other things the app asks on connect go unanswered too
+    ignoreLogMessage("API.QGCApplication.AppMessage", QtDebugMsg, QRegularExpression(".*"));
+    ignoreLogMessage("Vehicle.MavCommandQueue", QtWarningMsg, QRegularExpression("Giving up sending command"));
+
+    QTRY_VERIFY_WITH_TIMEOUT(vehicle->vehicleLinkManager()->communicationLost(), TestTimeout::longMs());
+    QTRY_VERIFY_WITH_TIMEOUT(params->_requestAgainTimer.isActive(), TestTimeout::longMs());
+    // Nothing is sent into a dead link
+    _mockLink->clearReceivedMavlinkMessageCounts();
+    QTest::qWait(ParameterManager::kTestRequestAgainMs + 500);
+    QCOMPARE(_mockLink->receivedMavlinkMessageCount(MAVLINK_MSG_ID_PARAM_REQUEST_LIST), 0);
+    QVERIFY(!params->parametersReady());
+
+    _mockLink->setCommLost(false);
+    QTRY_VERIFY_WITH_TIMEOUT(!vehicle->vehicleLinkManager()->communicationLost(), TestTimeout::longMs());
+    QCOMPARE(params->_requestAgainTimer.interval(), ParameterManager::kLinkRegainedSettleMs);
+    QTRY_VERIFY_WITH_TIMEOUT(params->parametersReady(), TestTimeout::longMs());
+    QVERIFY(!params->missingParameters());
+    QVERIFY(!params->_requestAgainTimer.isActive());
+}
+
+/// The link is fine but the vehicle does not answer: ask now and then, tell the user once, leave a flying one alone
+void ParameterManagerTest::_asksAgainWhileSilent()
+{
+    QVERIFY2(!_mockLink, "MockLink already connected");
+    _mockLink = MockLink::startPX4MockLink(MockConfiguration::OptionNone, MockConfiguration::FailParamNoResponseToRequestList);
+    _mockLink->mockLinkFTP()->setParamPckEnabled(false);
+    QTRY_VERIFY_WITH_TIMEOUT(MultiVehicleManager::instance()->activeVehicle(), TestTimeout::mediumMs());
+    Vehicle* const vehicle = MultiVehicleManager::instance()->activeVehicle();
+    ParameterManager* const params = vehicle->parameterManager();
+    expectAppMessage(QRegularExpression("did not respond to request for parameters"));
+    QTRY_VERIFY_WITH_TIMEOUT(params->_requestAgainTimer.isActive(), TestTimeout::longMs());
+    verifyExpectedLogMessage();
+
+    // A second message would fail the test, as no other is expected
+    _mockLink->clearReceivedMavlinkMessageCounts();
+    QTRY_VERIFY_WITH_TIMEOUT(_mockLink->receivedMavlinkMessageCount(MAVLINK_MSG_ID_PARAM_REQUEST_LIST) > 0,
+                             ParameterManager::kTestRequestAgainMs + 2000);
+    QTRY_VERIFY_WITH_TIMEOUT(params->_requestAgainTimer.isActive(), TestTimeout::longMs());
+
+    _mockLink->setArmed(true);
+    QTRY_VERIFY_WITH_TIMEOUT(vehicle->armed(), TestTimeout::mediumMs());
+    _mockLink->clearReceivedMavlinkMessageCounts();
+    QTest::qWait(ParameterManager::kTestRequestAgainMs + 500);
+    QCOMPARE(_mockLink->receivedMavlinkMessageCount(MAVLINK_MSG_ID_PARAM_REQUEST_LIST), 0);
 }
 
 // MockLink will fail to send a param on initial request, it will also fail to send it on subsequent

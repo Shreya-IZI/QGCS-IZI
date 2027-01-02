@@ -26,6 +26,7 @@ class ParameterManager : public QObject
     Q_PROPERTY(bool     pendingWrites               READ pendingWrites              NOTIFY pendingWritesChanged)            ///< true: There are still pending write updates against the vehicle
     Q_PROPERTY(bool     parameterDownloadSkipped    READ parameterDownloadSkipped   NOTIFY parameterDownloadSkippedChanged) ///< true: Parameter download was intentionally skipped (e.g. flying)
     friend class ParameterEditorController;
+    friend class ParameterManagerTest;
 
 public:
     ParameterManager(Vehicle *vehicle);
@@ -114,6 +115,9 @@ public:
     static constexpr int kTestHashCheckTimeoutMs = 200;             ///< Shortened _HASH_CHECK timeout in unit tests (MockLink responds instantly)
     static constexpr int kParamRequestListTimeoutMs = 5000;        ///< Timeout for PARAM_REQUEST_LIST response
     static constexpr int kTestInitialRequestIntervalMs = 500;       ///< Timer interval for initial request in test mode
+    static constexpr int kRequestAgainMs = 30000;                   ///< Pause before asking a silent vehicle for its parameters again
+    static constexpr int kTestRequestAgainMs = 3000;                ///< Same, in unit tests
+    static constexpr int kLinkRegainedSettleMs = 1000;              ///< Wait after the link returns, so the vehicle state is current
     /// Maximum time to wait for initial request retries to exhaust in tests
     static constexpr int kTestMaxInitialRequestTimeMs = (kMaxInitialRequestListRetry + 1) * kTestInitialRequestIntervalMs + 1000;
 
@@ -147,6 +151,8 @@ private:
     void _startParameterDownload(uint8_t componentId);
     void _hashCheckTimeout();
     void _paramRequestListTimeout();
+    /// Starts over with the initial request after the vehicle did not answer it
+    void _requestAgain();
     /// Translates ParameterManager::defaultComponentId to real component id if needed
     int _actualComponentId(int componentId) const;
     void _mavlinkParamRequestRead(int componentId, const QString &paramName, int paramIndex, bool notifyFailure);
@@ -232,6 +238,8 @@ private:
 
     QTimer _hashCheckTimer;
     QTimer _paramRequestListTimer;
+    QTimer _requestAgainTimer;                  ///< Runs only after the initial request was given up
+    bool _noResponseReported = false;           ///< true: the user was told that the vehicle does not answer
     QTimer _waitingParamTimeoutTimer;
 
     Fact _defaultFact;   ///< Used to return default fact, when parameter not found

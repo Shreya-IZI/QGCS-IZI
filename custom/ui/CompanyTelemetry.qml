@@ -2,7 +2,9 @@ pragma Singleton
 pragma ComponentBehavior: Bound
 // qmllint disable unqualified
 
+import QtCore
 import QtQuick
+import QtPositioning
 import QGroundControl
 import Company.UI
 
@@ -19,6 +21,7 @@ Item {
     // Internal FactGroup and Link helpers (null-guarded)
     readonly property var _battery:      (hasVehicle && activeVehicle.batteries && activeVehicle.batteries.count > 0) ? activeVehicle.batteries.get(0) : null
     readonly property var _gps:          (hasVehicle && activeVehicle.gps) ? activeVehicle.gps : null
+    readonly property var _gps2:         (hasVehicle && activeVehicle.gps2) ? activeVehicle.gps2 : null
     readonly property var _linkMgr:      (hasVehicle && activeVehicle.vehicleLinkManager) ? activeVehicle.vehicleLinkManager : null
     readonly property var _gimbalMgr:    (hasVehicle && activeVehicle.gimbalController) ? activeVehicle.gimbalController : null
     readonly property var _activeGimbal: (_gimbalMgr && _gimbalMgr.activeGimbal) ? _gimbalMgr.activeGimbal : null
@@ -118,8 +121,27 @@ Item {
 
     readonly property real   gpsHdop:            (_gps && _gps.hdop && !isNaN(_gps.hdop.value)) ? _gps.hdop.value : NaN
     readonly property string gpsHdopStr:         !isNaN(gpsHdop) ? gpsHdop.toFixed(2) : "--"
+    readonly property string hdopStr:            gpsHdopStr
     readonly property real   gpsVdop:            (_gps && _gps.vdop && !isNaN(_gps.vdop.value)) ? _gps.vdop.value : NaN
     readonly property string gpsVdopStr:         !isNaN(gpsVdop) ? gpsVdop.toFixed(2) : "--"
+
+    // Secondary GNSS Receiver (GPS 2)
+    readonly property bool   hasGps2:            _gps2 !== null
+    readonly property int    gps2Lock:           (_gps2 && _gps2.lock && !isNaN(_gps2.lock.rawValue)) ? Number(_gps2.lock.rawValue) : 0
+    readonly property int    gps2Satellites:     (_gps2 && _gps2.count && !isNaN(_gps2.count.rawValue) && _gps2.count.rawValue >= 0) ? Number(_gps2.count.rawValue) : 0
+    readonly property bool   gps2IsRtkFixed:     gps2Lock === 6
+    readonly property bool   gps2IsRtkFloat:     gps2Lock === 5
+    readonly property string gps2FixType: {
+        if (!hasVehicle || !hasGps2) return "--"
+        if (gps2IsRtkFixed) return "3D RTK FIX"
+        if (gps2IsRtkFloat) return "3D RTK FLOAT"
+        if (gps2Lock === 4) return "DGPS"
+        if (gps2Lock === 3) return "3D FIX"
+        if (gps2Lock === 2) return "2D FIX"
+        return "NO FIX"
+    }
+    readonly property real   gps2Hdop:           (_gps2 && _gps2.hdop && !isNaN(_gps2.hdop.value)) ? _gps2.hdop.value : NaN
+    readonly property string gps2HdopStr:        !isNaN(gps2Hdop) ? gps2Hdop.toFixed(2) : "--"
 
     // Ground Station RTK Base Receiver Facts (QGroundControl.gpsRtk)
     readonly property var    _gpsRtk:            QGroundControl.gpsRtk
@@ -134,7 +156,7 @@ Item {
     readonly property bool   hasValidCoord:      coordinate !== null && !isNaN(coordinate.latitude) && !isNaN(coordinate.longitude) && (coordinate.latitude !== 0 || coordinate.longitude !== 0)
     readonly property real   latitude:           hasValidCoord ? coordinate.latitude : NaN
     readonly property real   longitude:          hasValidCoord ? coordinate.longitude : NaN
-    readonly property string coordString:        hasValidCoord ? (coordinate.latitude.toFixed(6) + "°, " + coordinate.longitude.toFixed(6) + "°") : (hasVehicle ? qsTr("Awaiting GPS Fix...") : qsTr("Standby for Telemetry"))
+    readonly property string coordString:        hasValidCoord ? positionText(latitude, longitude, 6) : (hasVehicle ? qsTr("Awaiting GPS Fix...") : qsTr("Standby for Telemetry"))
 
     readonly property var    homeCoordinate:     (hasVehicle && activeVehicle.homePosition && activeVehicle.homePosition.isValid) ? activeVehicle.homePosition : null
     readonly property bool   hasHomeCoord:       homeCoordinate !== null && !isNaN(homeCoordinate.latitude) && !isNaN(homeCoordinate.longitude) && (homeCoordinate.latitude !== 0 || homeCoordinate.longitude !== 0)
@@ -211,6 +233,8 @@ Item {
         }
     }
 
+    /// No heartbeats are arriving, so displayed values are old. Unlike communicationLost this skips the grace window.
+    readonly property bool   telemetryStale:        _rawCommLost
     readonly property bool   communicationLost:     hasVehicle ? (_rawCommLost && !_commGraceActive) : false
     readonly property bool   communicationValid:    hasVehicle ? (!_rawCommLost || _commGraceActive) : false
 
@@ -242,13 +266,13 @@ Item {
     readonly property bool   hasGimbal:             _activeGimbal !== null || (typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface !== null)
     readonly property real   gimbalPitch:           (_activeGimbal && _activeGimbal.absolutePitch && !isNaN(_activeGimbal.absolutePitch.rawValue)) ? _activeGimbal.absolutePitch.rawValue : ((typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface) ? CompanyPayloadInterface.pitch : NaN)
     readonly property string gimbalPitchStr:        !isNaN(gimbalPitch) ? (gimbalPitch.toFixed(1) + "°") : "--"
-    readonly property real   gimbalYaw:             (_activeGimbal && _activeGimbal.absoluteYaw && !isNaN(_activeGimbal.absoluteYaw.rawValue)) ? _activeGimbal.absoluteYaw.rawValue : ((typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface) ? CompanyPayloadInterface.yaw : NaN)
+    readonly property real   gimbalYaw:             (_activeGimbal && _activeGimbal.absoluteYaw && !isNaN(_activeGimbal.absoluteYaw.rawValue)) ? _activeGimbal.absoluteYaw.rawValue : ((typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface) ? (((heading || 0) + CompanyPayloadInterface.yaw + 540.0) % 360.0 - 180.0) : NaN)
     readonly property string gimbalYawStr:          !isNaN(gimbalYaw) ? (gimbalYaw.toFixed(1) + "°") : "--"
     readonly property real   gimbalRoll:            (_activeGimbal && _activeGimbal.absoluteRoll && !isNaN(_activeGimbal.absoluteRoll.rawValue)) ? _activeGimbal.absoluteRoll.rawValue : ((typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface) ? CompanyPayloadInterface.roll : NaN)
     readonly property string gimbalRollStr:         !isNaN(gimbalRoll) ? (gimbalRoll.toFixed(1) + "°") : "--"
 
     // Detailed Gimbal Movement & State
-    readonly property real   gimbalBodyYaw:         (_activeGimbal && _activeGimbal.bodyYaw && !isNaN(_activeGimbal.bodyYaw.rawValue)) ? _activeGimbal.bodyYaw.rawValue : 0.0
+    readonly property real   gimbalBodyYaw:         (_activeGimbal && _activeGimbal.bodyYaw && !isNaN(_activeGimbal.bodyYaw.rawValue)) ? _activeGimbal.bodyYaw.rawValue : ((typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface) ? CompanyPayloadInterface.yaw : 0.0)
     readonly property string gimbalBodyYawStr:      gimbalBodyYaw.toFixed(1) + "°"
     readonly property real   gimbalPitchRate:       _activeGimbal ? _activeGimbal.pitchRate : 0.0
     readonly property real   gimbalYawRate:         _activeGimbal ? _activeGimbal.yawRate : 0.0
@@ -256,48 +280,201 @@ Item {
     readonly property bool   gimbalRetracted:       _activeGimbal ? _activeGimbal.retracted : false
     readonly property bool   gimbalHaveControl:     _activeGimbal ? _activeGimbal.gimbalHaveControl : false
     readonly property string gimbalMotionState: {
-        if (!_activeGimbal) return "OFFLINE"
+        if (!_activeGimbal) {
+            return payloadGimbalAvailable ? (_payloadIface.isStabilized ? "STABILIZED" : "ONLINE") : "OFFLINE"
+        }
         if (_activeGimbal.retracted) return "RETRACTED"
         if (Math.abs(_activeGimbal.pitchRate) > 0.5 || Math.abs(_activeGimbal.yawRate) > 0.5) return "SLEWING"
         if (_activeGimbal.yawLock) return "YAW LOCK"
         return "STABILIZED"
     }
 
+    readonly property var _payloadIface: (typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface) ? CompanyPayloadInterface : ((typeof companyPayload !== "undefined" && companyPayload) ? companyPayload : null)
+    // Gimbal reachable only through the payload link (e.g. Gremsy VIO on the camera network), not the vehicle
+    readonly property bool payloadGimbalAvailable: _activeGimbal === null && _payloadIface !== null && !_payloadIface.isSimulation && _payloadIface.cameraConnected
+
+    function sendPayloadGimbalAngles(pitchDeg, yawDeg) {
+        if (payloadGimbalAvailable) {
+            _payloadIface.setPitchYaw(pitchDeg, yawDeg)
+        }
+    }
+
+    function sendPayloadGimbalRate(pitchRateDegS, yawRateDegS) {
+        if (payloadGimbalAvailable) {
+            _payloadIface.setGimbalRate(pitchRateDegS, yawRateDegS)
+        }
+    }
+
+    function stopTracking() {
+        if (_payloadIface) {
+            _payloadIface.stopTracking()
+        }
+    }
+
+    /// Compass direction the camera keeps while the drone turns, or NaN if it turns with the drone
+    readonly property real heldDirection: payloadGimbalAvailable ? _payloadIface.heldDirection
+                                          : (_activeGimbal && _activeGimbal.yawLock ? (_activeGimbal.absoluteYaw.rawValue + 360) % 360 : NaN)
+    readonly property bool headingKnown: hasVehicle && !communicationLost && activeVehicle.heading && !isNaN(activeVehicle.heading.rawValue)
+
+    /// Points the camera at a compass direction. Returns why it cannot, or an empty text.
+    function pointGimbalToward(pitchDeg, directionDeg, hold) {
+        if (!headingKnown) return qsTr("Drone heading unknown")
+        var fromNose = (directionDeg - heading + 540) % 360 - 180
+        if (payloadGimbalAvailable) {
+            stopTracking()
+            if (!hold) _payloadIface.setPitchYaw(pitchDeg, fromNose)
+            else if (!_payloadIface.holdDirection(pitchDeg, directionDeg)) return qsTr("The camera cannot hold a direction now")
+            return ""
+        }
+        if (!_activeGimbal || !_gimbalMgr) return qsTr("No gimbal that reports its direction")
+        stopTracking()
+        if (hold) _gimbalMgr.sendPitchAbsoluteYaw(pitchDeg, (directionDeg + 540) % 360 - 180, true)
+        else _gimbalMgr.sendPitchBodyYaw(pitchDeg, fromNose, true)
+        return ""
+    }
+
+    function endGimbalHold() {
+        if (payloadGimbalAvailable) _payloadIface.endHold()
+        else if (_activeGimbal && _gimbalMgr) _gimbalMgr.sendPitchBodyYaw(gimbalPitch, gimbalBodyYaw, true)
+    }
+
     function centerGimbal() {
-        if (_gimbalMgr && _gimbalMgr.centerGimbal) {
+        stopTracking()
+        if (payloadGimbalAvailable) {
+            _payloadIface.center()
+        } else if (_gimbalMgr && _gimbalMgr.centerGimbal) {
             _gimbalMgr.centerGimbal()
         }
     }
 
+    function resetGimbal() {
+        stopTracking()
+        if (payloadGimbalAvailable) {
+            _payloadIface.resetGimbal()
+        } else if (_gimbalMgr) {
+            if (_gimbalMgr.sendGimbalRate) {
+                _gimbalMgr.sendGimbalRate(0.0, 0.0)
+            }
+            if (_gimbalMgr.centerGimbal) {
+                _gimbalMgr.centerGimbal()
+            }
+        }
+    }
+
     function pointGimbalNadir() {
-        if (_gimbalMgr && _gimbalMgr.sendPitchBodyYaw) {
+        stopTracking()
+        if (payloadGimbalAvailable) {
+            sendPayloadGimbalAngles(-90.0, 0.0)
+        } else if (_gimbalMgr && _gimbalMgr.sendPitchBodyYaw) {
             _gimbalMgr.sendPitchBodyYaw(-90.0, 0.0)
         }
     }
 
     function pointGimbalHorizon() {
-        if (_gimbalMgr && _gimbalMgr.sendPitchBodyYaw) {
+        stopTracking()
+        if (payloadGimbalAvailable) {
+            sendPayloadGimbalAngles(0.0, 0.0)
+        } else if (_gimbalMgr && _gimbalMgr.sendPitchBodyYaw) {
             _gimbalMgr.sendPitchBodyYaw(0.0, 0.0)
         }
     }
 
+    function pointGimbalOblique() {
+        stopTracking()
+        if (payloadGimbalAvailable) {
+            sendPayloadGimbalAngles(-45.0, 0.0)
+        } else if (_gimbalMgr && _gimbalMgr.sendPitchBodyYaw) {
+            _gimbalMgr.sendPitchBodyYaw(-45.0, 0.0)
+        }
+    }
+
     // ========================================================================
-    // 10. Camera & Sensor FOV Telemetry
+    // 10. Camera & Sensor FOV Telemetry (HFOV, VFOV, DFOV, IR FOV, Swath, GSD)
     // ========================================================================
-    readonly property real   rgbHfov:               (QGroundControl.videoManager.hfov > 1.0) ? QGroundControl.videoManager.hfov : (_activeCamera && _activeCamera.currentStreamInstance && _activeCamera.currentStreamInstance.hfov > 0 ? _activeCamera.currentStreamInstance.hfov : ((typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface && CompanyPayloadInterface.fov > 0.1) ? CompanyPayloadInterface.fov : NaN))
+    // Sensor views measured by the payload follow its zoom; the ones in the stream description do not.
+    // They stay at the last reported value while the camera link is down.
+    readonly property bool   _hasRealPayload:       _payloadIface !== null && !_payloadIface.isSimulation
+    readonly property real   rgbHfov:               (_hasRealPayload && _payloadIface.eoFov > 0.1) ? _payloadIface.eoFov : ((QGroundControl.videoManager.hfov > 1.0) ? QGroundControl.videoManager.hfov : (_activeCamera && _activeCamera.currentStreamInstance && _activeCamera.currentStreamInstance.hfov > 0 ? _activeCamera.currentStreamInstance.hfov : ((typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface && CompanyPayloadInterface.fov > 0.1) ? CompanyPayloadInterface.fov : NaN)))
     readonly property bool   hasRgbHfov:            !isNaN(rgbHfov) && rgbHfov > 1.0
-    readonly property string rgbHfovStr:            hasRgbHfov ? (rgbHfov.toFixed(1) + "°") : "N/A"
+    readonly property real   effectiveRgbHfov:      hasRgbHfov ? rgbHfov : (2.0 * Math.atan(6.4 / (2.0 * Math.max(1.0, focalLengthMm))) * 180.0 / Math.PI)
+    readonly property real   effectiveRgbVfov:      2.0 * Math.atan(Math.tan((effectiveRgbHfov * 0.5) * Math.PI / 180.0) * (9.0 / 16.0)) * 180.0 / Math.PI
+    readonly property real   effectiveRgbDfov: {
+        var th = Math.tan((effectiveRgbHfov * 0.5) * Math.PI / 180.0)
+        var tv = Math.tan((effectiveRgbVfov * 0.5) * Math.PI / 180.0)
+        return 2.0 * Math.atan(Math.sqrt(th * th + tv * tv)) * 180.0 / Math.PI
+    }
+    // View of the sensor on screen
+    readonly property bool   irShown:               _hasRealPayload && _payloadIface.activeSensor === "IR"
+    readonly property real   shownHfov:             (irShown && hasThermalHfov) ? thermalHfov : rgbHfov
+    readonly property string rgbHfovStr:            effectiveRgbHfov.toFixed(1) + "°"
+    readonly property string rgbVfovStr:            effectiveRgbVfov.toFixed(1) + "°"
+    readonly property string rgbDfovStr:            effectiveRgbDfov.toFixed(1) + "°"
 
-    readonly property real   thermalHfov:           (QGroundControl.videoManager.thermalHfov > 1.0) ? QGroundControl.videoManager.thermalHfov : NaN
+    readonly property real   thermalHfov:           (_hasRealPayload && _payloadIface.irFov > 0.1) ? _payloadIface.irFov : (QGroundControl.videoManager.thermalHfov > 1.0) ? QGroundControl.videoManager.thermalHfov : NaN
     readonly property bool   hasThermalHfov:        !isNaN(thermalHfov) && thermalHfov > 1.0
-    readonly property string thermalHfovStr:         hasThermalHfov ? (thermalHfov.toFixed(1) + "°") : "N/A"
+    readonly property real   effectiveThermalHfov:  hasThermalHfov ? thermalHfov : 32.0
+    readonly property real   effectiveThermalVfov:  2.0 * Math.atan(Math.tan((effectiveThermalHfov * 0.5) * Math.PI / 180.0) * 0.75) * 180.0 / Math.PI
+    readonly property string thermalHfovStr:        effectiveThermalHfov.toFixed(1) + "°"
+    readonly property string thermalVfovStr:        effectiveThermalVfov.toFixed(1) + "°"
 
-    readonly property bool   canZoom:               (_activeCamera !== null && _activeCamera.hasZoom) || (typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface !== null) || (typeof companyPayload !== "undefined" && companyPayload !== null)
+    // Live Ground Swath / Footprint & Estimated GSD at current slant range
+    readonly property real   liveSlantRangeM: {
+        if (hasLrfDistance) return lrfDistance
+        if (targetGeoValid && !isNaN(targetGroundDistM)) {
+            var h = !isNaN(altitudeRelative) ? Math.max(1.0, altitudeRelative) : 25.0
+            return Math.sqrt(targetGroundDistM * targetGroundDistM + h * h)
+        }
+        return !isNaN(altitudeRelative) && altitudeRelative > 1.0 ? altitudeRelative : 30.0
+    }
+    readonly property real   liveSwathWidthM:       2.0 * liveSlantRangeM * Math.tan((effectiveRgbHfov * 0.5) * Math.PI / 180.0)
+    readonly property real   liveSwathHeightM:      2.0 * liveSlantRangeM * Math.tan((effectiveRgbVfov * 0.5) * Math.PI / 180.0)
+    readonly property real   liveGsdCmPerPx:        (liveSwathWidthM / 1920.0) * 100.0
+
+    readonly property bool   canZoom:               (_activeCamera !== null && _activeCamera.hasZoom) || (typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface !== null && CompanyPayloadInterface.cameraConnected) || (typeof companyPayload !== "undefined" && companyPayload !== null && companyPayload.cameraConnected)
+    // The camera magnifies by itself, so the picture must not be enlarged on top of that
+    readonly property bool   cameraZooms:           (_activeCamera !== null && _activeCamera.hasZoom) || (_hasRealPayload && _payloadIface.cameraConnected)
     readonly property real   zoomLevel:             (_activeCamera !== null && _activeCamera.hasZoom) ? _activeCamera.zoomLevel : ((typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface) ? CompanyPayloadInterface.zoom : ((typeof companyPayload !== "undefined" && companyPayload) ? companyPayload.zoom : NaN))
     readonly property string zoomLevelStr:          canZoom ? (!isNaN(zoomLevel) ? (zoomLevel.toFixed(1) + "x") : "--") : "--"
 
     readonly property bool   canCapturePhoto:       _activeCamera !== null ? _activeCamera.capturesPhotos : ((typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface) ? CompanyPayloadInterface.capturesPhotos : ((typeof companyPayload !== "undefined" && companyPayload) ? companyPayload.capturesPhotos : QGroundControl.videoManager.decoding))
     readonly property bool   canRecordVideo:        _activeCamera !== null ? _activeCamera.capturesVideo : ((typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface) ? CompanyPayloadInterface.capturesVideo : ((typeof companyPayload !== "undefined" && companyPayload) ? companyPayload.capturesVideo : QGroundControl.videoManager.decoding))
+
+    // Focal Length, f-number & Magnetometer Telemetry for Video HUD
+    readonly property real   focalLengthMm:         (typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface && CompanyPayloadInterface.focalLength > 0.1) ? CompanyPayloadInterface.focalLength : (!isNaN(zoomLevel) ? (4.8 * zoomLevel) : 4.8)
+    readonly property string focalLengthStr:        focalLengthMm.toFixed(1) + " mm"
+    readonly property string fNumberStr:            "f/2.8"
+    readonly property bool   hasMag:                (typeof CompanyCsvLogger !== "undefined" && CompanyCsvLogger) ? CompanyCsvLogger.hasMag : false
+    readonly property real   magX:                  (typeof CompanyCsvLogger !== "undefined" && CompanyCsvLogger) ? CompanyCsvLogger.lastMagX : 0.0
+    readonly property real   magY:                  (typeof CompanyCsvLogger !== "undefined" && CompanyCsvLogger) ? CompanyCsvLogger.lastMagY : 0.0
+    readonly property real   magZ:                  (typeof CompanyCsvLogger !== "undefined" && CompanyCsvLogger) ? CompanyCsvLogger.lastMagZ : 0.0
+    readonly property string magStr:                hasMag ? (magX.toFixed(0) + ", " + magY.toFixed(0) + ", " + magZ.toFixed(0) + " mG") : "N/A"
+
+    // ========================================================================
+    // 10C. High Wind Failsafe & Auto-RTL Monitoring
+    // ========================================================================
+    readonly property real   windSpeedMs:           (hasVehicle && activeVehicle.wind && activeVehicle.wind.speed && !isNaN(activeVehicle.wind.speed.rawValue)) ? activeVehicle.wind.speed.rawValue : NaN
+    readonly property bool   hasWindData:           !isNaN(windSpeedMs) && windSpeedMs >= 0.0
+    readonly property string windSpeedStr:          hasWindData ? (windSpeedMs.toFixed(1) + " m/s") : "0.0 m/s"
+    readonly property real   highWindThresholdMs:   CompanyNetworkSettings.highWindLimitMs
+    readonly property bool   highWindAutoRtlEnabled: CompanyNetworkSettings.highWindRtlEnabled
+    property bool            _highWindRtlTriggered: false
+    readonly property bool   isHighWind:            hasWindData && windSpeedMs >= highWindThresholdMs
+
+    onIsHighWindChanged: {
+        if (isHighWind) {
+            if (highWindAutoRtlEnabled && CrewStation.flightAllowed && hasVehicle && isAirborne && !_highWindRtlTriggered) {
+                _highWindRtlTriggered = true
+                addCustomMessage(qsTr("HIGH WIND FAILSAFE (%1 >= %2 m/s) — Triggering Auto-RTL").arg(windSpeedMs.toFixed(1)).arg(highWindThresholdMs.toFixed(0)), "ERROR")
+                if (activeVehicle) {
+                    activeVehicle.guidedModeRTL(false)
+                }
+            } else {
+                addCustomMessage(qsTr("High wind warning: %1 (threshold %2 m/s)").arg(windSpeedStr).arg(highWindThresholdMs.toFixed(0)), "WARNING")
+            }
+        } else {
+            _highWindRtlTriggered = false
+        }
+    }
 
     // ========================================================================
     // 10B. Laser Rangefinder (LRF) Telemetry
@@ -308,26 +485,202 @@ Item {
         if (_distSensors.rotationNone && !isNaN(_distSensors.rotationNone.rawValue) && _distSensors.rotationNone.rawValue > 0.05) {
             return _distSensors.rotationNone.rawValue
         }
-        if (_distSensors.rotationPitch270 && !isNaN(_distSensors.rotationPitch270.rawValue) && _distSensors.rotationPitch270.rawValue > 0.05) {
-            return _distSensors.rotationPitch270.rawValue
-        }
         return NaN
     }
+    // Points straight down from the drone, so it says nothing about how far the camera's target is
+    readonly property real   heightSensorM:         (_distSensors && _distSensors.rotationPitch270 && _distSensors.rotationPitch270.rawValue > 0.05) ? _distSensors.rotationPitch270.rawValue : NaN
     readonly property bool   isMavlinkLrf:          !isNaN(_mavlinkLrfDist)
     readonly property real   lrfDistance:           isMavlinkLrf ? _mavlinkLrfDist : ((typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface && CompanyPayloadInterface.lrfValid) ? CompanyPayloadInterface.lrfDistance : NaN)
     readonly property bool   hasLrfDistance:        !isNaN(lrfDistance) && lrfDistance > 0.01
     readonly property string lrfDistanceStr:        hasLrfDistance ? (lrfDistance.toFixed(1) + " m") : "N/A"
 
     // ========================================================================
+    // 10D. VIO Camera Target Geolocation (LRF Slant-Range + AGL Ray Projection)
+    // ========================================================================
+    readonly property real   targetWorldAzimuthDeg: ((heading || 0) + (gimbalBodyYaw || 0) + 360.0) % 360.0
+    readonly property real   _targetPitchAbsDeg:    Math.min(89.5, Math.max(0.0, Math.abs(gimbalPitch || 0)))
+    readonly property real   _targetPitchRad:       _targetPitchAbsDeg * Math.PI / 180.0
+    readonly property string targetGeoSource:       hasLrfDistance ? "LRF" : ((gimbalPitch < -5.0 && altitudeRelative > 1.0) ? "AGL" : "NONE")
+    // Near the horizon a small angle error moves the target by kilometres
+    readonly property real   maxTargetDistM:        5000.0
+    readonly property real   targetGroundDistM: {
+        if (hasLrfDistance) {
+            return Math.min(3000.0, Math.max(0.5, lrfDistance * Math.cos(_targetPitchRad)))
+        }
+        if (gimbalPitch < -5.0 && !isNaN(altitudeRelative) && altitudeRelative > 1.0) {
+            var distance = altitudeRelative / Math.tan(_targetPitchRad)
+            return distance > maxTargetDistM ? NaN : Math.max(0.5, distance)
+        }
+        return NaN
+    }
+    readonly property var targetGeoCoord: {
+        if (!hasVehicle || !activeVehicle.coordinate || !activeVehicle.coordinate.isValid) {
+            return QtPositioning.coordinate()
+        }
+        if (isNaN(targetGroundDistM) || targetGroundDistM <= 0.1) {
+            return QtPositioning.coordinate()
+        }
+        var projected = activeVehicle.coordinate.atDistanceAndAzimuth(targetGroundDistM, targetWorldAzimuthDeg)
+        var droneAmsl = !isNaN(altitudeAMSL) ? altitudeAMSL : 0.0
+        var targetAlt = hasLrfDistance
+            ? (droneAmsl - lrfDistance * Math.sin(_targetPitchRad))
+            : (droneAmsl - (!isNaN(altitudeRelative) ? altitudeRelative : 0.0))
+        return QtPositioning.coordinate(projected.latitude, projected.longitude, targetAlt)
+    }
+    readonly property bool   targetGeoValid:        targetGeoCoord.isValid && (Math.abs(targetGeoCoord.latitude) > 0.00001 || Math.abs(targetGeoCoord.longitude) > 0.00001)
+    readonly property string targetAltStr:          targetGeoValid ? (targetGeoCoord.altitude.toFixed(1) + " m") : "--"
+
+    readonly property string locationProblem: {
+        if (!hasVehicle) return qsTr("No drone connected")
+        if (!hasValidCoord) return qsTr("Waiting for GPS (%1)").arg(gpsCountStr)
+        return ""
+    }
+    readonly property string targetLocationProblem: {
+        if (locationProblem !== "") return locationProblem
+        if (targetGeoValid) return ""
+        if (altitudeRelative <= 1.0) return qsTr("Drone is on the ground")
+        if (!(gimbalPitch < -5.0)) return qsTr("Point the camera down")
+        return qsTr("Too far away")
+    }
+
+    property alias cameraFootprintEnabled: mapOverlaySettings.cameraFootprintEnabled
+
+    Settings {
+        id: mapOverlaySettings
+        category: "Company_MapOverlays"
+        property bool cameraFootprintEnabled: true
+    }
+
+    // Ground the camera sees: far left, far right, near right, near left. Empty when none, switched off, or its angle is unknown.
+    readonly property var cameraFootprint: {
+        // The locator reads these itself, so name them here to follow their changes
+        void [gimbalPitch, gimbalRoll, gimbalBodyYaw, heading, altitudeRelative]
+        if (!cameraFootprintEnabled || !hasVehicle || !hasValidCoord || !coordinate.isValid) return []
+        return TargetLocator.footprint(irShown ? effectiveThermalHfov : effectiveRgbHfov,
+                                       irShown ? effectiveThermalVfov : effectiveRgbVfov,
+                                       hasLrfDistance ? lrfDistance : NaN)
+    }
+
+    // In the coordinate system chosen in the settings
+    function positionText(latitude, longitude, decimals) {
+        return CoordinateDisplay.format(CoordinateDisplay.system, Number(latitude), Number(longitude), decimals)
+    }
+    // Empty for latitude and longitude, and outside the grid
+    function gridPosition(latitude, longitude) {
+        return CoordinateDisplay.toGrid(CoordinateDisplay.system, latitude, longitude)
+    }
+
+    // In the units chosen in the settings
+    function heightText(meters) {
+        return QGroundControl.unitsConversion.metersToAppSettingsVerticalDistanceUnits(meters).toFixed(0) + " "
+            + QGroundControl.unitsConversion.appSettingsVerticalDistanceUnitsString
+    }
+    function distanceText(meters) {
+        return QGroundControl.unitsConversion.metersToAppSettingsHorizontalDistanceUnits(meters).toFixed(0) + " "
+            + QGroundControl.unitsConversion.appSettingsHorizontalDistanceUnitsString
+    }
+
+    property var    pinnedTargetCoord: QtPositioning.coordinate()
+    property string _pinnedTargetSource: ""
+    readonly property string pinnedTargetLabel: pinnedTargetCoord && pinnedTargetCoord.isValid
+        ? positionText(pinnedTargetCoord.latitude, pinnedTargetCoord.longitude, 6) + " (" + _pinnedTargetSource + ")" : ""
+
+    function pinCurrentTarget() {
+        if (!targetGeoValid) {
+            return false
+        }
+        _pinTarget(targetGeoCoord, targetGeoSource)
+        return true
+    }
+
+    // The locator uses the laser only when the camera looks far enough down
+    readonly property bool locatesWithLaser: hasLrfDistance && gimbalPitch <= -5.0
+
+    // Direction relative to the camera axis, as tangents. Returns the location, or null if there is none.
+    function locateToward(right, down) {
+        var found = TargetLocator.locate(right, down, hasLrfDistance ? lrfDistance : NaN)
+        return found.latitude === undefined ? null : found
+    }
+
+    // The same, and marks it on the map
+    function pinTargetToward(right, down) {
+        var found = locateToward(right, down)
+        if (!found) {
+            return null
+        }
+        _pinTarget(QtPositioning.coordinate(found.latitude, found.longitude, found.altitude),
+                   locatesWithLaser ? "LRF" : "AGL")
+        return found
+    }
+
+    function _pinTarget(coord, source) {
+        _pinnedTargetSource = source
+        pinnedTargetCoord = QtPositioning.coordinate(coord.latitude, coord.longitude, coord.altitude)
+        _pinFromPayloadPilot = false
+        CrewStation.sharePin(pinnedTargetCoord)
+        addCustomMessage(qsTr("Target pinned [%1]: %2 @ %3").arg(source).arg(positionText(coord.latitude, coord.longitude, 6)).arg(coord.altitude.toFixed(1) + " m"), "INFO")
+        if (typeof CompanyCsvLogger !== "undefined" && CompanyCsvLogger) {
+            CompanyCsvLogger.logSnapshotEvent(
+                "TARGET_PIN_" + source,
+                coord.latitude,
+                coord.longitude,
+                coord.altitude,
+                0.0,
+                isNaN(pitch) ? 0.0 : pitch,
+                isNaN(roll) ? 0.0 : roll,
+                isNaN(heading) ? 0.0 : heading,
+                gimbalPitch,
+                gimbalRoll,
+                gimbalYaw,
+                hasRgbHfov ? rgbHfov : 0.0
+            )
+        }
+    }
+
+    property bool _pinFromPayloadPilot: false
+
+    Connections {
+        target: CrewStation
+        function onPinReceived(coordinate) {
+            root._pinFromPayloadPilot = true
+            root._pinnedTargetSource = qsTr("PAYLOAD PILOT")
+            root.pinnedTargetCoord = coordinate
+            root.addCustomMessage(qsTr("Target pinned by the payload pilot: %1")
+                .arg(root.positionText(coordinate.latitude, coordinate.longitude, 6)), "INFO")
+        }
+        function onPinCleared() {
+            if (root._pinFromPayloadPilot) root.clearPinnedTarget()
+        }
+        function onNotice(text, warning) {
+            root.addCustomMessage(text, warning ? "WARNING" : "INFO")
+            root.say(text)
+        }
+    }
+
+    function clearPinnedTarget() {
+        CrewStation.clearPin()
+        pinnedTargetCoord = QtPositioning.coordinate()
+    }
+
+    // ========================================================================
     // 11. Authoritative Time Reference
     // ========================================================================
     // Synchronized to drone GPS epoch via MAVLink SYSTEM_TIME & GPS_RAW_INT.
-    // Seamlessly falls back to local GCS UTC when vehicle GPS time is not yet established.
+    // Runs on from the last message without contact. Local GCS UTC only until the first one.
     readonly property bool   hasDroneGpsTime:       (typeof CompanyCsvLogger !== "undefined" && CompanyCsvLogger !== null) ? CompanyCsvLogger.hasDroneGpsTime : false
-    readonly property string timeSourceLabel:       hasDroneGpsTime ? "DRONE GPS UTC" : "LOCAL GCS UTC"
+    // "DRONE", "DRONE (held)" without contact, or "PC"
+    readonly property string timeSource:            (typeof CompanyCsvLogger !== "undefined" && CompanyCsvLogger !== null) ? CompanyCsvLogger.timeSource : "PC"
     readonly property real   currentDroneTimeMs:    (typeof CompanyCsvLogger !== "undefined" && CompanyCsvLogger !== null) ? CompanyCsvLogger.currentDroneTimeMs : Date.now()
     readonly property string droneTimestampHmsMs:   (typeof CompanyCsvLogger !== "undefined" && CompanyCsvLogger !== null) ? CompanyCsvLogger.formattedHmsMs : ""
     readonly property string droneTimestampFull:    (typeof CompanyCsvLogger !== "undefined" && CompanyCsvLogger !== null) ? CompanyCsvLogger.droneUtcTimestamp : ""
+
+    // Live millisecond-interpolated UTC epoch (avoids stale cached property between 1 Hz MAVLink SYSTEM_TIME packets)
+    function getCurrentDroneTimeMs() {
+        if (typeof CompanyCsvLogger !== "undefined" && CompanyCsvLogger !== null && typeof CompanyCsvLogger.liveDroneTimeMs === "function") {
+            return CompanyCsvLogger.liveDroneTimeMs()
+        }
+        return Date.now()
+    }
 
     // ========================================================================
     // 12. Voice & Audio Annunciator (Speech Synthesis)
@@ -458,12 +811,61 @@ Item {
     property int errorCount: 0
     property var messageHistory: []
 
+    signal customMessageAdded(string text, string severity)
+
+    function addCustomMessage(text, severity) {
+        var clean = String(text || "").trim()
+        if (clean.length === 0) return
+        var sev = severity ? String(severity).toUpperCase() : "INFO"
+        if (sev !== "ERROR" && sev !== "WARNING" && sev !== "INFO") sev = "INFO"
+
+        latestWarningText = clean
+        latestWarningSeverity = sev
+        if (sev === "ERROR") {
+            errorCount++
+        } else if (sev === "WARNING") {
+            warningCount++
+        }
+
+        var list = messageHistory.slice(0, 49)
+        list.unshift({
+            text: clean,
+            timestamp: Qt.formatDateTime(new Date(), "hh:mm:ss"),
+            severity: sev
+        })
+        messageHistory = list
+        customMessageAdded(clean, sev)
+    }
+
     function resetMessages() {
         if (hasVehicle && activeVehicle.resetAllMessages) {
             activeVehicle.resetAllMessages()
         }
         warningCount = 0
         errorCount = 0
+        messageHistory = []
+        latestWarningText = ""
+        latestWarningSeverity = ""
+    }
+
+    onActiveVehicleChanged: {
+        if (activeVehicle && activeVehicle.formattedMessages && activeVehicle.formattedMessages !== "" && messageHistory.length === 0) {
+            var lines = activeVehicle.formattedMessages.replace(/<[^>]*>/g, "\n").split("\n")
+            var seeded = []
+            for (var i = lines.length - 1; i >= 0 && seeded.length < 50; i--) {
+                var ln = lines[i].trim()
+                if (ln.length > 0) {
+                    seeded.push({
+                        text: ln,
+                        timestamp: Qt.formatDateTime(new Date(), "hh:mm:ss"),
+                        severity: "INFO"
+                    })
+                }
+            }
+            if (seeded.length > 0) {
+                messageHistory = seeded
+            }
+        }
     }
 
     Connections {
@@ -472,26 +874,13 @@ Item {
         function onNewFormattedMessage(formattedMessage) {
             var plain = formattedMessage.replace(/<[^>]*>/g, "").trim()
             if (plain.length > 0) {
-                root.latestWarningText = plain
-                var isErr = root.activeVehicle ? root.activeVehicle.messageTypeError : false
-                var isWarn = root.activeVehicle ? root.activeVehicle.messageTypeWarning : false
-                if (isErr) {
-                    root.latestWarningSeverity = "ERROR"
-                    root.errorCount++
-                } else if (isWarn) {
-                    root.latestWarningSeverity = "WARNING"
-                    root.warningCount++
-                } else {
-                    root.latestWarningSeverity = "INFO"
+                var sev = "INFO"
+                if (root.activeVehicle && root.activeVehicle.messageTypeError) {
+                    sev = "ERROR"
+                } else if (root.activeVehicle && root.activeVehicle.messageTypeWarning) {
+                    sev = "WARNING"
                 }
-
-                var list = root.messageHistory.slice(0, 49)
-                list.unshift({
-                    text: plain,
-                    timestamp: Qt.formatDateTime(new Date(), "hh:mm:ss"),
-                    severity: root.latestWarningSeverity
-                })
-                root.messageHistory = list
+                root.addCustomMessage(plain, sev)
             }
         }
     }

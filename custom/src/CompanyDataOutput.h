@@ -1,11 +1,17 @@
 #pragma once
 
+#include <array>
+
+#include <QtCore/QElapsedTimer>
+#include <QtCore/QJsonObject>
 #include <QtCore/QLoggingCategory>
 #include <QtCore/QObject>
 #include <QtCore/QPointer>
 #include <QtCore/QString>
 #include <QtCore/QTimer>
 #include <QtNetwork/QUdpSocket>
+
+#include "MAVLinkLib.h"
 
 Q_DECLARE_LOGGING_CATEGORY(CompanyDataOutputLog)
 
@@ -14,10 +20,11 @@ class CompanyNetworkSettings;
 
 /// Software-side UDP telemetry broadcast output for Chandipur DRDO evaluation.
 /// Transmits rate-governed (1, 2, 5, 10 Hz) unified telemetry datagrams to the
-/// configured target IP and port. Reuses decoded values from CompanyCsvLogger
-/// without duplicate MAVLink decoding.
+/// configured target IP and port. Values come from CompanyCsvLogger; this class
+/// tracks how long ago each group arrived, so the receiver can tell live from old data.
+/// Values that are not known are sent as null.
 ///
-/// NOTE: Uses a clearly labeled evaluation test schema ("IZI_TEST_TELEMETRY_V1")
+/// NOTE: Uses a clearly labeled evaluation test schema ("IZI_TEST_TELEMETRY_V2")
 /// pending final production DRDO ICD specification.
 class CompanyDataOutput : public QObject
 {
@@ -51,6 +58,9 @@ public:
     Q_INVOKABLE void stopOutput();
     Q_INVOKABLE void sendSinglePacket();
 
+    /// Height in the standard atmosphere (1013.25 hPa at sea level) at which this pressure is found
+    [[nodiscard]] static double pressureAltitudeM(double pressureHpa);
+
 signals:
     void streamingChanged(bool streaming);
     void metricsChanged();
@@ -65,6 +75,26 @@ private slots:
     void _onActiveVehicleChanged(Vehicle *vehicle);
 
 private:
+    friend class CompanyDataOutputTest;
+
+    enum Group
+    {
+        Position,
+        Satellites,
+        Attitude,
+        GimbalAngles,
+        Rangefinder,
+        Pressure,
+        Magnetometer,
+        GroupCount,
+    };
+
+    void       _onVehicleMessage(const mavlink_message_t& message);
+    void       _forgetVehicleData();
+    /// "live", "old" or "none", and the age. Returns false if nothing ever arrived.
+    bool       _describe(Group group, QJsonObject& object) const;
+    [[nodiscard]] bool _live(Group group) const;
+
     void       _updateTimerRate(int rateHz);
     QByteArray _buildTelemetryPayload(Vehicle *vehicle);
     void       _transmitPacket();
@@ -84,5 +114,8 @@ private:
     QString    _lastPacketSample;
 
     QPointer<Vehicle> _activeVehicle;
+    std::array<QElapsedTimer, GroupCount> _received;
+    double _lrfDistanceM = 0.0;
+    bool _gimbalOnVehicleLink = false;
     CompanyNetworkSettings* _networkSettings = nullptr;
 };

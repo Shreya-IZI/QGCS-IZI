@@ -15,6 +15,7 @@
 #include "GStreamerHelpers.h"
 #include "GstSourceFactory.h"
 #include "QGCLoggingCategory.h"
+#include "QGCNetworkHelper.h"
 #include "QGCQVideoSinkController.h"
 
 #include <QtCore/QDateTime>
@@ -111,6 +112,12 @@ void GstVideoReceiver::start(uint32_t timeout)
 
     if (_uri.isEmpty()) {
         qCDebug(GstVideoReceiverLog) << "Failed because URI is not specified";
+        emit onStartComplete(STATUS_INVALID_URL);
+        return;
+    }
+
+    if (const QString host = QUrl(_uri).host(); !host.isEmpty() && QGCNetworkHelper::isBlocked(host)) {
+        qCWarning(GstVideoReceiverLog) << "Video from the internet is blocked:" << host;
         emit onStartComplete(STATUS_INVALID_URL);
         return;
     }
@@ -341,7 +348,7 @@ void GstVideoReceiver::stop()
             gboolean recordingValveClosed = TRUE;
             g_object_get(_recorderValve, "drop", &recordingValveClosed, nullptr);
 
-            if (!recordingValveClosed) {
+            if (!recordingValveClosed && _recordingHasFrames) {
                 (void) gst_element_send_event(_pipeline, gst_event_new_eos());
 
                 // Wait for splitmuxsink to actually finalize its current fragment. async-finalize
@@ -565,6 +572,12 @@ void GstVideoReceiver::startRecording(const QString &videoFile, FILE_FORMAT form
         return;
     }
 
+    if (!_streaming) {
+        qCWarning(GstVideoReceiverLog) << "Cannot record without video" << _uri;
+        emit onStartRecordingComplete(STATUS_INVALID_STATE);
+        return;
+    }
+
     if (_recording) {
         qCDebug(GstVideoReceiverLog) << "Already recording!" << _uri;
         emit onStartRecordingComplete(STATUS_INVALID_STATE);
@@ -637,7 +650,10 @@ void GstVideoReceiver::startRecording(const QString &videoFile, FILE_FORMAT form
     // Install a probe on the recording branch to drop buffers until we hit our first keyframe
     // When we hit our first keyframe, we can offset the timestamps appropriately according to the first keyframe time
     // This will ensure the first frame is a keyframe at t=0, and decoding can begin immediately on playback
-    _keyframeWatchId = gst_pad_add_probe(probepad, GST_PAD_PROBE_TYPE_BUFFER, _keyframeWatch, this, nullptr);
+    _recordingHasFrames = false;
+    _keyframeWatchId = gst_pad_add_probe(
+        probepad, static_cast<GstPadProbeType>(GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM),
+        _keyframeWatch, this, nullptr);
     if (_keyframeWatchId == 0) {
         qCCritical(GstVideoReceiverLog) << "gst_pad_add_probe(_keyframeWatch) failed" << _uri;
         failRecordingStart();
@@ -674,6 +690,12 @@ void GstVideoReceiver::stopRecording()
     g_object_set(_recorderValve,
                  "drop", TRUE,
                  nullptr);
+
+    if (!_recordingHasFrames) {
+        _recordingStopRequested = true;
+        _shutdownRecordingBranch();
+        return;
+    }
 
     _removingRecorder = true;
 
@@ -1241,6 +1263,39 @@ bool GstVideoReceiver::_addVideoSink(GstPad *pad)
     return true;
 }
 
+void GstVideoReceiver::_noteStreamTime(GstPad *pad, GstBuffer *buffer)
+{
+    if (!buffer || !GST_BUFFER_PTS_IS_VALID(buffer)) {
+        return;
+    }
+    const GstClockTime pts = GST_BUFFER_PTS(buffer);
+
+    // Live sources stamp a frame with its arrival on the pipeline's clock. What has passed since then is the time in the
+    // jitter buffer, which must not count.
+    qint64 waitedMs = 0;
+    GstElement *element = gst_pad_get_parent_element(pad);
+    GstEvent *segmentEvent = gst_pad_get_sticky_event(pad, GST_EVENT_SEGMENT, 0);
+    if (element && segmentEvent) {
+        const GstSegment *segment = nullptr;
+        gst_event_parse_segment(segmentEvent, &segment);
+        const GstClockTime now = gst_element_get_current_running_time(element);
+        const GstClockTime arrived = (segment->format == GST_FORMAT_TIME)
+                                         ? gst_segment_to_running_time(segment, GST_FORMAT_TIME, pts)
+                                         : GST_CLOCK_TIME_NONE;
+        if (GST_CLOCK_TIME_IS_VALID(now) && GST_CLOCK_TIME_IS_VALID(arrived)) {
+            const qint64 waited = GST_CLOCK_DIFF(arrived, now) / qint64(GST_MSECOND);
+            // Otherwise the source counts its time in some other way
+            constexpr qint64 kMaxWaitMs = 3000;
+            waitedMs = ((waited >= 0) && (waited <= kMaxWaitMs)) ? waited : 0;
+        }
+    }
+    gst_clear_event(&segmentEvent);
+    gst_clear_object(&element);
+
+    _streamZeroMs.store(QDateTime::currentMSecsSinceEpoch() - waitedMs - qint64(pts / GST_MSECOND),
+                        std::memory_order_relaxed);
+}
+
 void GstVideoReceiver::_noteTeeFrame()
 {
     _lastSourceFrameTime.store(QDateTime::currentSecsSinceEpoch(), std::memory_order_relaxed);
@@ -1641,10 +1696,9 @@ void GstVideoReceiver::_onNewPad(GstElement *element, GstPad *pad, gpointer data
 
 GstPadProbeReturn GstVideoReceiver::_teeProbe(GstPad *pad, GstPadProbeInfo *info, gpointer user_data)
 {
-    Q_UNUSED(pad); Q_UNUSED(info)
-
     if (user_data) {
         GstVideoReceiver *pThis = static_cast<GstVideoReceiver*>(user_data);
+        pThis->_noteStreamTime(pad, gst_pad_probe_info_get_buffer(info));
         pThis->_noteTeeFrame();
     }
 
@@ -1715,7 +1769,19 @@ GstPadProbeReturn GstVideoReceiver::_keyframeWatch(GstPad *pad, GstPadProbeInfo 
         return GST_PAD_PROBE_DROP;
     }
 
+    if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM) {
+        const GstEvent* event = gst_pad_probe_info_get_event(info);
+        const bool started = static_cast<const GstVideoReceiver*>(user_data)->_recordingHasFrames;
+        return (!started && (GST_EVENT_TYPE(event) == GST_EVENT_EOS)) ? GST_PAD_PROBE_DROP : GST_PAD_PROBE_OK;
+    }
+
+    GstVideoReceiver *pThis = static_cast<GstVideoReceiver*>(user_data);
     GstBuffer *buf = gst_pad_probe_info_get_buffer(info);
+    if (pThis->_recordingHasFrames) {
+        pThis->_noteRecordedFrame(buf);
+        return GST_PAD_PROBE_OK;
+    }
+
     if (GST_BUFFER_FLAG_IS_SET(buf, GST_BUFFER_FLAG_DELTA_UNIT)) {
         // wait for a keyframe
         return GST_PAD_PROBE_DROP;
@@ -1726,10 +1792,27 @@ GstPadProbeReturn GstVideoReceiver::_keyframeWatch(GstPad *pad, GstPadProbeInfo 
 
     qCDebug(GstVideoReceiverLog) << "Got keyframe, stop dropping buffers";
 
-    GstVideoReceiver *pThis = static_cast<GstVideoReceiver*>(user_data);
+    pThis->_recordingHasFrames = true;
+    pThis->_recordingFirstPts = buf->pts;
+    pThis->_recordingLastPts = GST_CLOCK_TIME_NONE;
     emit pThis->recordingStarted(pThis->recordingOutput());
+    pThis->_noteRecordedFrame(buf);
 
-    return GST_PAD_PROBE_REMOVE;
+    // Stays until the recording ends, to report every frame
+    return GST_PAD_PROBE_OK;
+}
+
+void GstVideoReceiver::_noteRecordedFrame(const GstBuffer *buffer)
+{
+    // One frame may come in several buffers
+    if (!GST_BUFFER_PTS_IS_VALID(buffer) || !GST_CLOCK_TIME_IS_VALID(_recordingFirstPts) ||
+        (GST_BUFFER_PTS(buffer) == _recordingLastPts)) {
+        return;
+    }
+    _recordingLastPts = GST_BUFFER_PTS(buffer);
+    const qint64 arrivalMs = frameArrivalMs(qint64(_recordingLastPts / GST_USECOND));
+    emit frameRecorded(GST_CLOCK_DIFF(_recordingFirstPts, _recordingLastPts) / qint64(GST_USECOND),
+                       (arrivalMs < 0) ? QDateTime::currentMSecsSinceEpoch() : arrivalMs);
 }
 
 GstVideoWorker::GstVideoWorker(QObject *parent)

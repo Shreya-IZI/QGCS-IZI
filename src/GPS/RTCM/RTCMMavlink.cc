@@ -108,6 +108,8 @@ void RTCMMavlink::RTCMDataUpdate(QByteArrayView data)
         return;
     }
 
+    emit rawRtcmReceived(data.toByteArray());
+
     _rateTracker.recordBytes(data.size());
     if (_rateTracker.rateUpdated()) {
         qCDebug(RTCMMavlinkLog) << QStringLiteral("RTCM bandwidth: %1 kB/s").arg(_rateTracker.kBps(), 0, 'f', 3);

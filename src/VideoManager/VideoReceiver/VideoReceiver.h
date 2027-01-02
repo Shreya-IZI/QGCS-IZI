@@ -30,11 +30,19 @@ public:
     QString name() const { return _name; }
     QString uri() const { return _uri; }
     bool started() const { return _started; }
+    bool decoding() const { return _decoding.load(); }
     bool lowLatency() const { return _lowLatency; }
     int rtpJitterLatencyMs() const { return _rtpJitterLatencyMs; }
     bool autoReconnect() const { return _autoReconnect; }
     QGCVideoStreamInfo *videoStreamInfo() { return _videoStreamInfo; }
     QString recordingOutput() const { return _recordingOutput; }
+    /// This computer's UTC time in ms at which the frame with this stream time arrived, or -1 if not known.
+    /// Does not include the time the frame spends in buffers and in the decoder afterwards.
+    qint64 frameArrivalMs(qint64 streamTimeUs) const
+    {
+        const qint64 zeroMs = _streamZeroMs.load(std::memory_order_relaxed);
+        return ((zeroMs < 0) || (streamTimeUs < 0)) ? -1 : (zeroMs + (streamTimeUs / 1000));
+    }
 
     virtual void setSink(VideoSinkHandle sink) { if (sink != _sink) { _sink = sink; emit sinkChanged(_sink); } }
     virtual void setWidget(QQuickItem *widget) { if (widget != _widget) { _widget = widget; emit widgetChanged(_widget); } }
@@ -52,7 +60,8 @@ public:
         FILE_FORMAT_MKV = FILE_FORMAT_MIN,
         FILE_FORMAT_MOV,
         FILE_FORMAT_MP4,
-        FILE_FORMAT_MAX = FILE_FORMAT_MP4
+        FILE_FORMAT_AVI,
+        FILE_FORMAT_MAX = FILE_FORMAT_AVI
     };
     Q_ENUM(FILE_FORMAT)
     static bool isValidFileFormat(FILE_FORMAT format) { return ((format >= FILE_FORMAT_MIN) && (format <= FILE_FORMAT_MAX)); }
@@ -75,6 +84,8 @@ signals:
     void decodingChanged(bool active);
     void recordingChanged(bool active);
     void recordingStarted(const QString &filename);
+    /// For every frame written to the recording. The position is counted from the start of the file.
+    void frameRecorded(qint64 positionUs, qint64 arrivalMs);
     void videoSizeChanged(QSize size);
 
     void sinkChanged(VideoSinkHandle sink);
@@ -131,6 +142,8 @@ protected:
     // Written on streaming threads (pad probes), read/written by the watchdog on the worker thread.
     std::atomic<qint64> _lastSourceFrameTime = 0;
     std::atomic<qint64> _lastVideoFrameTime = 0;
+    // Computer time at stream time 0. Written on the streaming thread.
+    std::atomic<qint64> _streamZeroMs = -1;
     int _statsTickCounter = 0;
     QTimer _watchdogTimer;
     uint32_t _timeout = 0;

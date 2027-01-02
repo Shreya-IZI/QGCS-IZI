@@ -25,6 +25,7 @@ public:
     QGCOptions *options() override;
     void paletteOverride(const QString &colorName, QGCPalette::PaletteColorInfo_t &colorInfo) override;
     void createRootWindow(QQmlApplicationEngine *qmlEngine) override;
+    QString videoTimeText(qint64 arrivalMs) const override;
 
 private:
     TetherOptions *_options = nullptr;

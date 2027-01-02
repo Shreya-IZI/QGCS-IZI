@@ -4,8 +4,10 @@
 #include "QGCCorePlugin.h"
 
 class CustomOptions;
+class CompanyPayloadInterface;
+class GremsyVioPayloadAdapter;
 class QQmlApplicationEngine;
-class SimulatedPayloadAdapter;
+class VideoFrameMirror;
 
 Q_DECLARE_LOGGING_CATEGORY(CustomPluginLog)
 
@@ -21,10 +23,14 @@ public:
 
     // Overrides from QGCCorePlugin
     QGCOptions *options() override;
+    void adjustSettingMetaData(const QString &settingsGroup, FactMetaData &metaData, bool &userVisible) override;
     void paletteOverride(const QString &colorName, QGCPalette::PaletteColorInfo_t &colorInfo) override;
     void createRootWindow(QQmlApplicationEngine *qmlEngine) override;
+    QString videoTimeText(qint64 arrivalMs) const override;
 
 private:
     CustomOptions *_options = nullptr;
-    SimulatedPayloadAdapter *_payloadAdapter = nullptr;
+    CompanyPayloadInterface *_payloadAdapter = nullptr;
+    GremsyVioPayloadAdapter *_vioAdapter = nullptr;
+    VideoFrameMirror *_pipVideoMirror = nullptr;
 };

@@ -120,6 +120,9 @@ public:
     /// Allows the plugin to override the release of VideoSink.
     virtual void releaseVideoSink(void *sink);
 
+    /// Date and time shown for a video frame that arrived at this UTC time of this computer
+    virtual QString videoTimeText(qint64 arrivalMs) const;
+
     /// Allows the plugin to see all mavlink traffic to a vehicle
     /// @return true: Allow vehicle to continue processing, false: Vehicle should not process message
     virtual bool mavlinkMessage(Vehicle *vehicle, LinkInterface *link, const mavlink_message_t &message) { Q_UNUSED(vehicle); Q_UNUSED(link); Q_UNUSED(message); return true; }

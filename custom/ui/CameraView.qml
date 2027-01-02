@@ -3,7 +3,9 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtCore
 import QtMultimedia
+import QtPositioning
 import QGroundControl
 import QGroundControl.Controls
 import Company.UI
@@ -15,30 +17,116 @@ Item {
     property string currentMode: "RGB_ONLY"
     property bool showGimbalPad: false
     property bool hasMapPip: false
+    property real mapPipClearance: 292
+    // Keeps the camera name clear of the small map in the bottom-left corner
+    readonly property real _badgeLeftMargin: CompanyTheme.spacingMd + (hasMapPip ? mapPipClearance : 0)
     property bool showHudOverlay: true
+    property bool measuring: false
+
+    onCurrentModeChanged: measureOverlay.clear()
+
+    function toggleMeasuring() {
+        measuring = !measuring
+        toastText.text = measuring ? qsTr("MEASURE: CLICK TWO POINTS ON THE GROUND") : qsTr("MEASURE OFF")
+        toastAnim.restart()
+    }
+
+    Connections {
+        target: CrewStation
+        // While the camera can still be stopped
+        function onCameraControlEnding() { gimbalControlPanel.sendGimbalMove(0, 0, true) }
+    }
+
+    // With a separate payload pilot, only one station has the camera at a time
+    function cameraLocked() {
+        if (CrewStation.cameraAllowed) return false
+        CrewStation.notifyCameraBlocked()
+        return true
+    }
+
+    // Two pictures share the stream, so its centre is not the camera's
+    readonly property bool _dualPicture: _vioUi && _payload !== null && _payload.cameraView === "DUAL"
+
+    function noLocationReason() {
+        return CompanyTelemetry.locationProblem !== "" ? CompanyTelemetry.locationProblem
+             : !CompanyCsvLogger.hasLiveGimbalAttitude() ? qsTr("Camera angle unknown")
+             : qsTr("Too close to the horizon or too low")
+    }
 
     focus: true
     Component.onCompleted: root.forceActiveFocus()
-    onVisibleChanged: if (visible) root.forceActiveFocus()
+    onVisibleChanged: {
+        if (visible) {
+            root.forceActiveFocus()
+        } else {
+            root.releaseGimbalKeys()
+        }
+    }
+    // A key released while focus is elsewhere never reaches this view, and the gimbal keeps slewing until told to stop
+    onActiveFocusChanged: if (!activeFocus) root.releaseGimbalKeys()
+
+    Connections {
+        target: Qt.application
+        function onStateChanged() {
+            if (Qt.application.state !== Qt.ApplicationActive) {
+                root.releaseGimbalKeys()
+            }
+        }
+    }
 
     // ------------------------------------------------------------------------
     // Operator Keyboard Hotkeys for Tactical Gimbal & Camera
     // ------------------------------------------------------------------------
+    property bool _keyUp: false
+    property bool _keyDown: false
+    property bool _keyLeft: false
+    property bool _keyRight: false
+
+    function _sendKeyGimbalRate() {
+        var pitch = ((_keyUp ? 1 : 0) - (_keyDown ? 1 : 0)) * gimbalControlPanel.pitchSpeed
+        var yaw = ((_keyRight ? 1 : 0) - (_keyLeft ? 1 : 0)) * gimbalControlPanel.panSpeed
+        gimbalControlPanel.sendGimbalMove(pitch, yaw, true)
+    }
+
+    function _setGimbalKey(key, held) {
+        if (key === Qt.Key_Up || key === Qt.Key_W) {
+            _keyUp = held
+        } else if (key === Qt.Key_Down || key === Qt.Key_S) {
+            _keyDown = held
+        } else if (key === Qt.Key_Left || key === Qt.Key_A) {
+            _keyLeft = held
+        } else if (key === Qt.Key_Right || key === Qt.Key_D) {
+            _keyRight = held
+        } else {
+            return false
+        }
+        _sendKeyGimbalRate()
+        return true
+    }
+
+    function releaseGimbalKeys() {
+        if (!(_keyUp || _keyDown || _keyLeft || _keyRight)) {
+            return
+        }
+        _keyUp = false
+        _keyDown = false
+        _keyLeft = false
+        _keyRight = false
+        _sendKeyGimbalRate()
+    }
+
     Keys.onPressed: function(event) {
         if (event.isAutoRepeat) return
-        var pSpeed = gimbalControlPanel.pitchSpeed
-        var ySpeed = gimbalControlPanel.panSpeed
-        if (event.key === Qt.Key_Up || event.key === Qt.Key_W) {
-            gimbalControlPanel.sendGimbalMove(pSpeed, 0, true)
+        if (root._setGimbalKey(event.key, true)) {
             event.accepted = true
-        } else if (event.key === Qt.Key_Down || event.key === Qt.Key_S) {
-            gimbalControlPanel.sendGimbalMove(-pSpeed, 0, true)
+        } else if ((event.key === Qt.Key_X || event.key === Qt.Key_C || event.key === Qt.Key_N) && root.cameraLocked()) {
             event.accepted = true
-        } else if (event.key === Qt.Key_Left || event.key === Qt.Key_A) {
-            gimbalControlPanel.sendGimbalMove(0, -ySpeed, true)
-            event.accepted = true
-        } else if (event.key === Qt.Key_Right || event.key === Qt.Key_D) {
-            gimbalControlPanel.sendGimbalMove(0, ySpeed, true)
+        } else if (event.key === Qt.Key_X) {
+            root.releaseGimbalKeys()
+            gimbalControlPanel.lastMove = null
+            CompanyTelemetry.resetGimbal()
+            toastText.text = qsTr("GIMBAL RESET")
+            toastAnim.restart()
             event.accepted = true
         } else if (event.key === Qt.Key_C) {
             gimbalControlPanel.centerGimbalPos()
@@ -46,7 +134,7 @@ Item {
             toastAnim.restart()
             event.accepted = true
         } else if (event.key === Qt.Key_N) {
-            gimbalControlPanel.sendGimbalMove(-90, 0, false)
+            gimbalControlPanel.movePreset(-90, NaN)
             toastText.text = qsTr("GIMBAL NADIR (-90°)")
             toastAnim.restart()
             event.accepted = true
@@ -64,16 +152,18 @@ Item {
             toastText.text = root.showHudOverlay ? qsTr("HUD OVERLAY ENABLED") : qsTr("HUD OVERLAY HIDDEN")
             toastAnim.restart()
             event.accepted = true
+        } else if (event.key === Qt.Key_M) {
+            root.toggleMeasuring()
+            event.accepted = true
+        } else if (event.key === Qt.Key_Escape && measureOverlay.points.length > 0) {
+            measureOverlay.clear()
+            event.accepted = true
         }
     }
 
     Keys.onReleased: function(event) {
         if (event.isAutoRepeat) return
-        if (event.key === Qt.Key_Up || event.key === Qt.Key_W ||
-            event.key === Qt.Key_Down || event.key === Qt.Key_S ||
-            event.key === Qt.Key_Left || event.key === Qt.Key_A ||
-            event.key === Qt.Key_Right || event.key === Qt.Key_D) {
-            gimbalControlPanel.sendGimbalMove(0, 0, true)
+        if (root._setGimbalKey(event.key, false)) {
             event.accepted = true
         }
     }
@@ -95,7 +185,7 @@ Item {
 
     Timer {
         id: reconnectDelayTimer
-        interval: 500
+        interval: 100
         repeat: false
         onTriggered: QGroundControl.videoManager.startVideo()
     }
@@ -124,8 +214,14 @@ Item {
     readonly property bool _isNarrow: width < 1024 || ScreenTools.isMobile
     readonly property var _netSettings: (typeof CompanyNetworkSettings !== "undefined" && CompanyNetworkSettings) ? CompanyNetworkSettings : (typeof companyNetworkSettings !== "undefined" ? companyNetworkSettings : null)
 
+    // Chandipur VIO G1 camera UI: view/palette switch on the camera, one RTSP stream (undefined in Tethered)
+    readonly property bool _vioUi: typeof iziVioCameraUi !== "undefined" && iziVioCameraUi === true
+    readonly property var _payload: (typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface) ? CompanyPayloadInterface : (typeof companyPayload !== "undefined" ? companyPayload : null)
+    readonly property bool _vioCameraConnected: _vioUi && _payload !== null && _payload.cameraConnected
+    readonly property var rgbVideoSink: rgbVideoOutput.videoSink
+
     readonly property bool _isRgbActive: QGroundControl.videoManager.decoding
-    readonly property bool _isThermalActive: QGroundControl.videoManager.hasThermal && QGroundControl.videoManager.decoding
+    readonly property bool _isThermalActive: QGroundControl.videoManager.hasThermal || QGroundControl.videoManager.thermalDecoding
 
     // ------------------------------------------------------------------------
     // Authoritative Millisecond Video Timestamp (Synced to Drone GPS Epoch)
@@ -133,6 +229,8 @@ Item {
     property string utcTimestampStr: ""
     property string hmsMsTimestampStr: ""
     property string utcDateStr: ""
+    /// The readings panel shows the time beside the map too
+    property bool clockNeeded: false
 
     function _padNumber(n, len) {
         var s = String(n);
@@ -143,12 +241,11 @@ Item {
     Timer {
         id: utcTimer
         interval: 100 // 10 Hz refresh to prevent GC pressure and event-loop lag
-        running: root.visible
+        running: (root.visible || root.clockNeeded)
         repeat: true
+        triggeredOnStart: true
         onTriggered: {
-            var nowMs = CompanyTelemetry.hasDroneGpsTime ?
-                CompanyTelemetry.currentDroneTimeMs :
-                Date.now();
+            var nowMs = CompanyTelemetry.getCurrentDroneTimeMs();
             var d = new Date(nowMs);
             var y = d.getUTCFullYear();
             var mo = _padNumber(d.getUTCMonth() + 1, 2);
@@ -196,6 +293,9 @@ Item {
         if (cam && cam.currentStreamInstance && cam.currentStreamInstance.resolution && cam.currentStreamInstance.resolution.width > 0) {
             return cam.currentStreamInstance.resolution.width + "x" + cam.currentStreamInstance.resolution.height;
         }
+        if (root._vioUi) {
+            return "--";
+        }
         return (root._isRgbActive || root._isThermalActive) ? "1920x1080" : "--";
     }
 
@@ -204,6 +304,9 @@ Item {
         if (cam && cam.currentStreamInstance && cam.currentStreamInstance.framerate > 0) {
             return Math.round(cam.currentStreamInstance.framerate) + " FPS";
         }
+        if (root._vioUi) {
+            return "-- FPS";
+        }
         return (root._isRgbActive || root._isThermalActive) ? "30 FPS" : "-- FPS";
     }
 
@@ -211,13 +314,24 @@ Item {
     // Action Handlers
     // ------------------------------------------------------------------------
     function triggerSnapshot() {
+        // Taken first so the photo names and log entries of this press share one timestamp
+        var captureMs = CompanyCsvLogger.snapshotTimeMs();
+        var fileName = "IZI_SNAP_" + CompanyCsvLogger.snapshotFileStamp() + ".jpg";
+        var captureCoord = QtPositioning.coordinate();
+        if (CompanyTelemetry.hasVehicle && CompanyTelemetry.activeVehicle.coordinate.isValid) {
+            var droneCoord = CompanyTelemetry.activeVehicle.coordinate;
+            captureCoord = QtPositioning.coordinate(droneCoord.latitude, droneCoord.longitude, CompanyTelemetry.altitudeAMSL);
+        }
+        // A connected camera logs the photo itself; otherwise the PC copy is the only one
+        var logPcCopy = root._vioUi && !root._vioCameraConnected;
         shutterFlashAnim.restart();
         toastText.text = qsTr("CAPTURING SNAPSHOT...");
         toastAnim.restart();
 
         // 1. Send drone hardware trigger if active
+        // In VIO mode the payload adapter triggers the camera SD photo itself
         var cam = CompanyTelemetry._activeCamera;
-        if (cam && cam.capturesPhotos) {
+        if (!root._vioUi && cam && cam.capturesPhotos) {
             cam.takePhoto();
         }
 
@@ -237,15 +351,17 @@ Item {
         }
 
         if (targetDir && targetDir !== "") {
-            var now = new Date();
-            function pad(n) { return (n < 10 ? "0" : "") + n; }
-            var dateStamp = now.getFullYear() + pad(now.getMonth() + 1) + pad(now.getDate()) + "_" + pad(now.getHours()) + pad(now.getMinutes()) + pad(now.getSeconds());
-            var fileName = "IZI_SNAP_" + dateStamp + ".jpg";
             var fullPath = targetDir + "/" + fileName;
 
             videoCanvas.grabToImage(function(result) {
                 var success = result.saveToFile(fullPath);
                 if (success) {
+                    if (captureCoord.isValid && (captureCoord.latitude !== 0 || captureCoord.longitude !== 0)) {
+                        ImageAcquisitionManager.geotagImage(fullPath, captureCoord, captureMs);
+                    }
+                    if (logPcCopy) {
+                        CompanyCsvLogger.logVehicleSnapshot(fileName, captureMs);
+                    }
                     toastText.text = qsTr("SAVED TO STORAGE: ") + fileName;
                     toastAnim.restart();
                     if (typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface && CompanyPayloadInterface.notifyMediaScan) {
@@ -257,6 +373,29 @@ Item {
     }
 
     function toggleRecording() {
+        if (root._vioUi) {
+            // PC recording (VideoManager) and camera SD recording are started/stopped together
+            var cameraRecording = root._payload !== null && root._payload.isRecording;
+            if (QGroundControl.videoManager.recording || cameraRecording) {
+                if (QGroundControl.videoManager.recording) {
+                    QGroundControl.videoManager.stopRecording();
+                }
+                if (cameraRecording) {
+                    root._payload.stopRecording();
+                }
+            } else {
+                if (QGroundControl.videoManager.streaming) {
+                    QGroundControl.videoManager.startRecording();
+                } else {
+                    toastText.text = qsTr("NO VIDEO - NOT RECORDING ON PC");
+                    toastAnim.restart();
+                }
+                if (root._payload && !root._payload.isRecording) {
+                    root._payload.startRecording();
+                }
+            }
+            return;
+        }
         var cam = CompanyTelemetry._activeCamera;
         if (QGroundControl.videoManager.recording) {
             QGroundControl.videoManager.stopRecording();
@@ -276,7 +415,124 @@ Item {
         }
     }
 
+    // Enlarges the received picture, which also pushes the camera's own on-screen readings out of view.
+    // Only for cameras that cannot zoom themselves.
+    property real digitalZoom: 1.0
+    readonly property bool _digitalZoomed: digitalZoom > 1.01
+    readonly property string _zoomText: CompanyTelemetry.cameraZooms ? CompanyTelemetry.zoomLevelStr : (digitalZoom.toFixed(1) + "x")
+
+    Connections {
+        target: CompanyTelemetry
+        function onCameraZoomsChanged() {
+            if (CompanyTelemetry.cameraZooms) {
+                root.digitalZoom = 1.0;
+            }
+        }
+    }
+
+    function _isVioViewSelected(viewId) {
+        if (!root._payload) {
+            return false;
+        }
+        var view = root._payload.cameraView;
+        return view === viewId || (viewId === "PIP" && view === "PIP_IR");
+    }
+
+    // The VIO composes EO / IR / split / PiP itself, so the GCS keeps one full-screen stream
+    function selectVioView(viewId) {
+        if (root.cameraLocked()) return;
+        if (!root._payload) {
+            return;
+        }
+        root._payload.setCameraView(viewId);
+        var labels = { "EO": qsTr("NORMAL / EO VIEW"), "IR": qsTr("IR VIEW"), "DUAL": qsTr("DUAL SPLIT VIEW"),
+                       "PIP": qsTr("PICTURE-IN-PICTURE (EO MAIN)"), "PIP_IR": qsTr("PICTURE-IN-PICTURE (IR MAIN)") };
+        toastText.text = (labels[viewId] || viewId) + (root._vioCameraConnected ? "" : qsTr(" - CAMERA NOT CONNECTED"));
+        toastAnim.restart();
+    }
+
+    function selectVioPalette(paletteId, label) {
+        if (root.cameraLocked()) return;
+        if (!root._payload) {
+            return;
+        }
+        root._payload.setThermalPalette(paletteId);
+        toastText.text = qsTr("IR PALETTE: ") + label;
+        toastAnim.restart();
+    }
+
+    // Where a point on videoCanvas lies relative to the camera axis, as tangents (distance off-axis per unit ahead).
+    // Null outside the picture.
+    function viewOffsetAt(canvasX, canvasY) {
+        var inThermal = thermalFrame.visible && thermalFrame.contains(thermalFrame.mapFromItem(videoCanvas, canvasX, canvasY));
+        var output = inThermal ? thermalVideoOutput : rgbVideoOutput;
+        if (output.sourceRect.width <= 0 || output.contentRect.width <= 0 || (!inThermal && !rgbFrame.visible)) {
+            return null;
+        }
+        // mapFromItem removes the digital zoom, so this is a position on the unzoomed picture
+        var point = output.mapFromItem(videoCanvas, canvasX, canvasY);
+        var picture = output.contentRect;
+        var halfWidth = picture.width / 2;
+        var dx = point.x - (picture.x + halfWidth);
+        var dy = point.y - (picture.y + picture.height / 2);
+        if (Math.abs(dx) > halfWidth || Math.abs(dy) > picture.height / 2) {
+            return null;
+        }
+        if (root._vioUi && root._payload && root._payload.cameraView === "DUAL") {
+            // Two full pictures share the stream, each half as wide
+            halfWidth /= 2;
+            dx += dx < 0 ? halfWidth : -halfWidth;
+        }
+        var vioFov = root._vioCameraConnected && root._payload.fov > 0.1;
+        var hfov = vioFov ? root._payload.fov
+                          : (inThermal ? CompanyTelemetry.effectiveThermalHfov : CompanyTelemetry.effectiveRgbHfov);
+        if (!inThermal) {
+            var offset = LensCalibration.offsetAt(0.5 + dx / (2 * halfWidth), 0.5 + dy / picture.height,
+                                                  picture.height / (2 * halfWidth), hfov,
+                                                  vioFov || CompanyTelemetry.hasRgbHfov);
+            return { right: offset.x, down: offset.y };
+        }
+        var scale = Math.tan(hfov * Math.PI / 360) / halfWidth;
+        return { right: dx * scale, down: dy * scale };
+    }
+
+    // Pitch and nose-relative yaw the gimbal has now, or null when it should report them but does not
+    function currentGimbalAngles() {
+        var gimbal = CompanyTelemetry._activeGimbal;
+        var pitch = NaN;
+        var yaw = NaN;
+        if (gimbal) {
+            pitch = gimbal.absolutePitch.rawValue;
+            yaw = gimbal.bodyYaw.rawValue;
+        } else if (CompanyCsvLogger.hasLiveGimbalAttitude()) {
+            pitch = CompanyCsvLogger.lastGimbalPitch();
+            yaw = CompanyCsvLogger.lastGimbalBodyYaw();
+        } else if (!CompanyTelemetry.payloadGimbalAvailable) {
+            // Simple mounts never report their angle; the last commanded one is the best estimate
+            pitch = gimbalControlPanel.targetPitchDeg;
+            yaw = gimbalControlPanel.targetYawDeg;
+        }
+        return isNaN(pitch) || isNaN(yaw) ? null : { pitch: pitch, yaw: yaw };
+    }
+
+    // Gimbal angles that centre a point seen off-axis. Adding the offsets directly would be wrong once the camera
+    // looks down, where a small sideways offset needs a large yaw.
+    function anglesToward(pitchDeg, yawDeg, right, down) {
+        var pitch = pitchDeg * Math.PI / 180;
+        var forward = Math.cos(pitch) + down * Math.sin(pitch);
+        var up = Math.sin(pitch) - down * Math.cos(pitch);
+        var yaw = yawDeg + Math.atan2(right, forward) * 180 / Math.PI;
+        return {
+            pitch: Math.atan2(up, Math.sqrt(right * right + forward * forward)) * 180 / Math.PI,
+            yaw: yaw - 360 * Math.round(yaw / 360)
+        };
+    }
+
     function stepZoom(direction) {
+        if (!CompanyTelemetry.cameraZooms) {
+            var step = direction > 0 ? 0.5 : -0.5;
+            digitalZoom = Math.max(1.0, Math.min(8.0, Math.round((digitalZoom + step) * 10) / 10));
+        }
         var cam = CompanyTelemetry._activeCamera;
         if (cam && cam.hasZoom) {
             cam.stepZoom(direction);
@@ -316,6 +572,38 @@ Item {
         }
     }
 
+    Connections {
+        target: CompanyTelemetry._payloadIface
+        function onDirectionHoldFailed(reason) {
+            gimbalControlPanel.showMessage(reason.toUpperCase())
+        }
+        function onTargetTrackingFailed(reason) {
+            toastText.text = reason.toUpperCase();
+            toastAnim.restart();
+        }
+    }
+
+    Connections {
+        target: ChangeDetector
+        function onChangeDetected(change) {
+            var place = change.hasGeo ? "~" + CompanyTelemetry.positionText(change.latitude, change.longitude, 5)
+                                      : qsTr("LOCATION UNKNOWN")
+            toastText.text = qsTr("CHANGE DETECTED - ") + place + (change.photoPath === "" ? qsTr(" - PHOTO NOT SAVED") : "")
+            toastAnim.restart()
+        }
+    }
+
+    // Surface VIO command failures (no ACK, rejected parameter) to the operator
+    Connections {
+        target: (typeof gremsyVio !== "undefined" && gremsyVio) ? gremsyVio : null
+        function onLastErrorChanged() {
+            if (gremsyVio.lastError !== "") {
+                toastText.text = gremsyVio.lastError;
+                toastAnim.restart();
+            }
+        }
+    }
+
     // ------------------------------------------------------------------------
     // Deep Tactical Background
     // ------------------------------------------------------------------------
@@ -332,19 +620,6 @@ Item {
         anchors.fill: parent
 
         // --------------------------------------------------------------------
-        // Superimposed Video Tactical HUD Overlay (Attitude Horizon & Flight Data)
-        // --------------------------------------------------------------------
-        AttitudeHorizonHUD {
-            id: videoHudOverlay
-            anchors.centerIn: parent
-            width: root._isNarrow ? 260 : 320
-            height: root._isNarrow ? 180 : 220
-            z: 22
-            visible: root.showHudOverlay && (root.currentMode !== "STANDBY") && CompanyTelemetry.hasVehicle
-            opacity: 0.88
-        }
-
-        // --------------------------------------------------------------------
         // Tap-to-Point / POI Target Acquisition Handler
         // Double-click on live video centers the gimbal on the targeted point
         // --------------------------------------------------------------------
@@ -352,35 +627,207 @@ Item {
             id: roiMouseArea
             anchors.fill: parent
             z: 8
-            onClicked: root.forceActiveFocus()
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            onClicked: (mouse) => {
+                root.forceActiveFocus()
+                if (mouse.button === Qt.RightButton) pinAt(mouse.x, mouse.y)
+                else if (root.measuring) measureAt(mouse.x, mouse.y)
+            }
+
+            function measureAt(x, y) {
+                if (measureOverlay.addPoint(x - measureOverlay.x, y - measureOverlay.y)) return
+                toastText.text = qsTr("CANNOT MEASURE HERE - ")
+                    + (measureOverlay.directionAt(x - measureOverlay.x, y - measureOverlay.y)
+                       ? root.noLocationReason() : measureOverlay.pictureProblem()).toUpperCase()
+                toastAnim.restart()
+            }
+            onPressAndHold: (mouse) => {
+                if (mouse.button === Qt.LeftButton) pinAt(mouse.x, mouse.y)
+            }
+
+            // Marks the point's position on the map without moving the camera
+            function pinAt(x, y) {
+                var offset = root.viewOffsetAt(x, y)
+                var found = offset ? CompanyTelemetry.pinTargetToward(offset.right, offset.down) : null
+                if (!offset) {
+                    toastText.text = qsTr("NO VIDEO AT THIS POINT")
+                } else if (!found) {
+                    toastText.text = qsTr("NO LOCATION - ") + root.noLocationReason().toUpperCase()
+                } else {
+                    toastText.text = qsTr("PINNED: ") + (found.approximate ? "~" : "")
+                        + CompanyTelemetry.positionText(found.latitude, found.longitude, 6)
+                    roiLockReticle.x = x - roiLockReticle.width / 2
+                    roiLockReticle.y = y - roiLockReticle.height / 2
+                    roiLockReticle.visible = true
+                    roiAnim.restart()
+                }
+                toastAnim.restart()
+            }
+
             onDoubleClicked: (mouse) => {
-                if (!CompanyTelemetry.hasVehicle) return
-                var cx = videoCanvas.width / 2.0
-                var cy = videoCanvas.height / 2.0
-                var relX = (mouse.x - cx) / cx
-                var relY = (mouse.y - cy) / cy
+                // A measuring click must not move the camera
+                if (mouse.button !== Qt.LeftButton || root.measuring || root.cameraLocked()) return
+                if (!CompanyTelemetry.hasVehicle && !CompanyTelemetry.payloadGimbalAvailable) return
+                var offset = root.viewOffsetAt(mouse.x, mouse.y)
+                if (!offset) {
+                    toastText.text = qsTr("NO VIDEO AT THIS POINT")
+                    toastAnim.restart()
+                    return
+                }
+                var gimbal = root.currentGimbalAngles()
+                if (!gimbal) {
+                    toastText.text = qsTr("GIMBAL ANGLE UNKNOWN - CANNOT AIM")
+                    toastAnim.restart()
+                    return
+                }
+                var target = root.anglesToward(gimbal.pitch, gimbal.yaw, offset.right, offset.down)
 
-                var fovH = (typeof CompanyTelemetry.fov !== "undefined" && CompanyTelemetry.fov > 1.0) ? CompanyTelemetry.fov : 45.0
-                var fovV = fovH * (videoCanvas.height / Math.max(1, videoCanvas.width))
-
-                var deltaYaw = relX * (fovH / 2.0)
-                var deltaPitch = -relY * (fovV / 2.0)
-
-                var curPitch = CompanyTelemetry.gimbalPitchDeg || 0
-                var curYaw = CompanyTelemetry.gimbalBodyYawDeg || 0
-
-                var targetPitch = Math.max(-90, Math.min(25, curPitch + deltaPitch))
-                var targetYaw = curYaw + deltaYaw
-
-                gimbalControlPanel.sendGimbalMove(targetPitch, targetYaw, false)
+                var pitch = Math.max(-90, Math.min(25, target.pitch))
+                var following = gimbalControlPanel.trackOnClick && CompanyTelemetry._hasRealPayload && CompanyTelemetry._payloadIface.trackTarget(pitch, target.yaw)
+                if (!following) {
+                    gimbalControlPanel.sendGimbalMove(pitch, target.yaw, false)
+                }
 
                 roiLockReticle.x = mouse.x - roiLockReticle.width / 2
                 roiLockReticle.y = mouse.y - roiLockReticle.height / 2
                 roiLockReticle.visible = true
                 roiAnim.restart()
 
-                toastText.text = qsTr("TARGET ACQUIRED: POINTING GIMBAL")
+                if (following) {
+                    return
+                }
+                toastText.text = !gimbalControlPanel.trackOnClick ? qsTr("CENTERING ON THIS POINT")
+                                 : root._vioCameraConnected && root._payload.cameraView === "DUAL"
+                                 ? qsTr("POINTING GIMBAL - TRACKING NEEDS A SINGLE VIEW") : qsTr("TARGET ACQUIRED: POINTING GIMBAL")
                 toastAnim.restart()
+            }
+        }
+
+        MeasureOverlay {
+            id: measureOverlay
+            readonly property bool thermal: !rgbFrame.visible
+            readonly property Item frame: thermal ? thermalFrame : rgbFrame
+            readonly property bool vioFov: root._vioCameraConnected && root._payload.fov > 0.1
+
+            x: frame.x
+            y: frame.y
+            width: frame.width
+            height: frame.height
+            z: 10
+            visible: root.measuring && (thermal ? root._isThermalActive : root._isRgbActive)
+            approximate: !vioFov && !(thermal ? CompanyTelemetry.hasThermalHfov : CompanyTelemetry.hasRgbHfov)
+            unitsPerMeter: QGroundControl.unitsConversion.metersToAppSettingsHorizontalDistanceUnits(1)
+            unitName: QGroundControl.unitsConversion.appSettingsHorizontalDistanceUnitsString
+            rangeSource: CompanyTelemetry.locatesWithLaser ? qsTr("Range from laser") : qsTr("Range from height and camera angle")
+            positionText: (latitude, longitude) => CompanyTelemetry.positionText(latitude, longitude, 6)
+            directionAt: function(x, y) {
+                if (root._dualPicture) return null
+                var canvasX = x + measureOverlay.x
+                var canvasY = y + measureOverlay.y
+                // The small thermal picture lies on top of this one
+                if (!thermal && thermalFrame.visible
+                        && thermalFrame.contains(thermalFrame.mapFromItem(videoCanvas, canvasX, canvasY))) return null
+                return root.viewOffsetAt(canvasX, canvasY)
+            }
+            locateToward: function(right, down) { return CompanyTelemetry.locateToward(right, down) }
+            missingReason: function() {
+                return directionAt(width / 2, height / 2) ? root.noLocationReason() : pictureProblem()
+            }
+            function pictureProblem() {
+                return root._dualPicture ? qsTr("Choose a single camera view")
+                     : directionAt(width / 2, height / 2) ? qsTr("Outside the measured picture") : qsTr("No video")
+            }
+            onPointsLost: {
+                toastText.text = qsTr("MEASUREMENT CLEARED - THE PICTURE MOVED")
+                toastAnim.restart()
+            }
+        }
+
+        Rectangle {
+            id: trackingBar
+            readonly property string phase: CompanyTelemetry._payloadIface ? CompanyTelemetry._payloadIface.targetTracking : ""
+            readonly property bool locked: phase === "TRACKING"
+
+            visible: phase !== ""
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 104
+            z: 26
+            implicitWidth: trackingRow.implicitWidth + 24
+            implicitHeight: 44
+            radius: CompanyTheme.radiusLg
+            color: CompanyTheme.bgOverlayDark
+            border.color: locked ? CompanyTheme.success : CompanyTheme.warning
+            border.width: 1
+
+            RowLayout {
+                id: trackingRow
+                anchors.centerIn: parent
+                spacing: 12
+
+                Text {
+                    text: trackingBar.locked ? qsTr("Tracking target")
+                          : (trackingBar.phase === "AIMING" ? qsTr("Moving to target…") : qsTr("Locking on…"))
+                    color: trackingBar.locked ? CompanyTheme.success : CompanyTheme.warning
+                    font.family: ScreenTools.normalFontFamily
+                    font.pointSize: CompanyTheme.fontBody
+                    font.weight: Font.DemiBold
+                }
+
+                ReadingsButton {
+                    label: qsTr("Stop tracking")
+                    selected: true
+                    onClicked: CompanyTelemetry.stopTracking()
+                }
+            }
+        }
+
+        Rectangle {
+            id: laserBar
+            readonly property var payload: CompanyTelemetry._payloadIface
+            readonly property bool confirmed: payload !== null && payload.laserRateHz > 0
+            readonly property int secondsLeft: payload !== null ? payload.laserSecondsLeft : -1
+            readonly property bool endsSoon: confirmed && secondsLeft >= 0 && secondsLeft <= 30
+
+            onEndsSoonChanged: if (endsSoon) CompanyTelemetry.say(qsTr("Laser turns off in 30 seconds"))
+
+            visible: payload !== null && payload.laserMayBeOn
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 156
+            z: 26
+            implicitWidth: laserRow.implicitWidth + 24
+            implicitHeight: 44
+            radius: CompanyTheme.radiusLg
+            color: CompanyTheme.bgOverlayDark
+            border.color: CompanyTheme.danger
+            border.width: 2
+
+            RowLayout {
+                id: laserRow
+                anchors.centerIn: parent
+                spacing: 12
+
+                Text {
+                    text: !laserBar.confirmed ? qsTr("LASER MAY BE ON")
+                          : laserBar.endsSoon ? qsTr("LASER ON - off in %1 s").arg(laserBar.secondsLeft) : qsTr("LASER ON")
+                    color: CompanyTheme.danger
+                    font.family: ScreenTools.normalFontFamily
+                    font.pointSize: CompanyTheme.fontBody
+                    font.weight: Font.Bold
+                }
+
+                ReadingsButton {
+                    label: qsTr("Keep on")
+                    visible: laserBar.endsSoon
+                    onClicked: laserBar.payload.setLaserRate(laserBar.payload.laserRateHz)
+                }
+
+                ReadingsButton {
+                    label: qsTr("Turn off")
+                    selected: true
+                    onClicked: laserBar.payload.setLaserRate(0)
+                }
             }
         }
 
@@ -451,10 +898,84 @@ Item {
                 id: rgbVideoOutput
                 objectName: "videoContent"
                 anchors.fill: parent
+                scale: root.digitalZoom
+                transformOrigin: Item.Center
                 fillMode: QGroundControl.settingsManager.videoSettings.videoFit.rawValue === 2
                           ? VideoOutput.PreserveAspectCrop
                           : VideoOutput.PreserveAspectFit
                 visible: true // Keep VideoOutput mounted in scene graph so QVideoSink receives frames
+                Component.onCompleted: {
+                    if (typeof SeaSplashDetector !== "undefined" && SeaSplashDetector) {
+                        SeaSplashDetector.videoSink = rgbVideoOutput.videoSink
+                    }
+                    ChangeDetector.videoSink = rgbVideoOutput.videoSink
+                }
+            }
+
+            // Things that appeared, disappeared or moved
+            Repeater {
+                model: ChangeDetector.boxes
+
+                delegate: Rectangle {
+                    required property rect modelData
+                    readonly property rect _picture: rgbVideoOutput.contentRect
+                    readonly property real _zoom: rgbVideoOutput.scale
+                    readonly property real _margin: 5
+
+                    x: rgbVideoOutput.width / 2 + (_picture.x + modelData.x * _picture.width - rgbVideoOutput.width / 2) * _zoom - _margin
+                    y: rgbVideoOutput.height / 2 + (_picture.y + modelData.y * _picture.height - rgbVideoOutput.height / 2) * _zoom - _margin
+                    width: modelData.width * _picture.width * _zoom + 2 * _margin
+                    height: modelData.height * _picture.height * _zoom + 2 * _margin
+                    color: "transparent"
+                    border.color: CompanyTheme.warning
+                    border.width: 2
+                    radius: 4
+                    z: 12
+                }
+            }
+
+            // Live Sea Splash Bounding Box & Crosshair Overlay
+            Rectangle {
+                // Follows the picture inside the video item, which may have black bars and digital zoom
+                readonly property rect _picture: rgbVideoOutput.contentRect
+                readonly property rect _box: SeaSplashDetector.activeBoxNorm
+                readonly property real _zoom: rgbVideoOutput.scale
+                visible: SeaSplashDetector.splashActive && _box.width > 0
+                x: rgbVideoOutput.width / 2 + (_picture.x + _box.x * _picture.width - rgbVideoOutput.width / 2) * _zoom
+                y: rgbVideoOutput.height / 2 + (_picture.y + _box.y * _picture.height - rgbVideoOutput.height / 2) * _zoom
+                width: _box.width * _picture.width * _zoom
+                height: _box.height * _picture.height * _zoom
+                color: Qt.rgba(0.94, 0.27, 0.27, 0.16)
+                border.color: "#EF4444"
+                border.width: 2.5
+                radius: 4
+                z: 12
+
+                Rectangle {
+                    anchors.bottom: parent.top
+                    anchors.bottomMargin: 4
+                    anchors.left: parent.left
+                    height: 20
+                    width: splashBoxLbl.implicitWidth + 12
+                    radius: 4
+                    color: Qt.rgba(0.75, 0.12, 0.12, 0.92)
+                    Text {
+                        id: splashBoxLbl
+                        anchors.centerIn: parent
+                        text: {
+                            if (typeof SeaSplashDetector === "undefined" || !SeaSplashDetector || !SeaSplashDetector.latestSplash) return "SPLASH"
+                            var s = SeaSplashDetector.latestSplash
+                            var name = s.simulated ? qsTr("TEST SPLASH") : qsTr("SPLASH (%1)").arg(s.size || "")
+                            return name + " • " + (s.hasGeo
+                                ? qsTr("%1 (%2m)").arg((s.approximate ? "~" : "") + CompanyTelemetry.positionText(s.latitude, s.longitude, 5)).arg(Math.round(s.distanceM || 0))
+                                : qsTr("LOCATION UNKNOWN"))
+                        }
+                        color: "#FFFFFF"
+                        font.pointSize: 7.5
+                        font.bold: true
+                        font.family: "Monospace"
+                    }
+                }
             }
 
             // Optical Center Reticle (RGB)
@@ -463,7 +984,7 @@ Item {
                 anchors.centerIn: parent
                 width: 28
                 height: 28
-                visible: root._isRgbActive
+                visible: root._isRgbActive && !root.measuring
                 z: 15
 
                 // Top tick
@@ -545,27 +1066,27 @@ Item {
 
                     Rectangle {
                         Layout.alignment: Qt.AlignHCenter
-                        Layout.preferredWidth: 160
-                        Layout.preferredHeight: 28
-                        radius: CompanyTheme.radiusSm
-                        color: CompanyTheme.primaryDim
-                        border.color: CompanyTheme.borderActive
-                        border.width: 1
+                        Layout.preferredWidth: 170
+                        Layout.preferredHeight: 36
+                        radius: height / 2
+                        color: connectStreamMouse.containsMouse ? CompanyTheme.primaryHover : CompanyTheme.primary
 
                         RowLayout {
                             anchors.centerIn: parent
                             spacing: 6
-                            IconVector { name: "refresh"; size: 12; color: CompanyTheme.primary }
+                            IconVector { name: "refresh"; size: 12; color: CompanyTheme.textLight }
                             Text {
                                 text: qsTr("CONNECT STREAM")
-                                color: CompanyTheme.primary
+                                color: CompanyTheme.textLight
                                 font.pointSize: CompanyTheme.fontTiny
                                 font.bold: true
                             }
                         }
 
                         MouseArea {
+                            id: connectStreamMouse
                             anchors.fill: parent
+                            hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
                                 var vs = QGroundControl.settingsManager.videoSettings
@@ -588,8 +1109,8 @@ Item {
             Rectangle {
                 anchors.bottom: parent.bottom
                 anchors.left: parent.left
-                anchors.bottomMargin: 62 + osdBottomLeft.height + 6
-                anchors.leftMargin: CompanyTheme.spacingMd
+                anchors.bottomMargin: 62
+                anchors.leftMargin: root._badgeLeftMargin
                 z: 10
                 height: 22
                 radius: CompanyTheme.radiusSm
@@ -669,6 +1190,8 @@ Item {
                 id: thermalVideoOutput
                 objectName: "thermalVideo"
                 anchors.fill: parent
+                scale: root.digitalZoom
+                transformOrigin: Item.Center
                 fillMode: QGroundControl.settingsManager.videoSettings.videoFit.rawValue === 2
                           ? VideoOutput.PreserveAspectCrop
                           : VideoOutput.PreserveAspectFit
@@ -681,7 +1204,7 @@ Item {
                 anchors.centerIn: parent
                 width: root.currentMode === "PIP" ? 18 : 28
                 height: root.currentMode === "PIP" ? 18 : 28
-                visible: root._isThermalActive && root.currentMode !== "PIP"
+                visible: root._isThermalActive && root.currentMode !== "PIP" && !(root.measuring && measureOverlay.thermal)
                 z: 15
 
                 // Top tick
@@ -762,6 +1285,66 @@ Item {
                         visible: root.currentMode !== "PIP"
                     }
 
+                    // Direct Thermal / IR Stream URL Input & Connect
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        visible: root.currentMode !== "PIP"
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            height: 28
+                            radius: CompanyTheme.radiusSm
+                            color: CompanyTheme.bgInput
+                            border.color: thermalUrlInput.activeFocus ? CompanyTheme.primary : CompanyTheme.borderCard
+                            border.width: 1
+
+                            TextInput {
+                                id: thermalUrlInput
+                                anchors.fill: parent
+                                anchors.margins: 6
+                                verticalAlignment: TextInput.AlignVCenter
+                                color: CompanyTheme.textPrimary
+                                font.family: CompanyTheme.fontMono
+                                font.pointSize: CompanyTheme.fontTiny
+                                selectByMouse: true
+                                text: root._netSettings ? root._netSettings.thermalVideoUrl : "rtsp://192.168.144.240:554/stream=1"
+                            }
+                        }
+
+                        Rectangle {
+                            height: 28
+                            implicitWidth: connectThermalTxt.implicitWidth + 16
+                            radius: CompanyTheme.radiusSm
+                            color: connectThermalMouse.containsMouse ? CompanyTheme.primaryHover : CompanyTheme.primary
+
+                            Text {
+                                id: connectThermalTxt
+                                anchors.centerIn: parent
+                                text: qsTr("CONNECT IR")
+                                color: CompanyTheme.textLight
+                                font.bold: true
+                                font.pointSize: CompanyTheme.fontTiny
+                            }
+
+                            MouseArea {
+                                id: connectThermalMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    var url = thermalUrlInput.text.trim()
+                                    if (url === "") return
+                                    if (root._netSettings) {
+                                        root._netSettings.thermalVideoUrl = url
+                                    }
+                                    QGroundControl.videoManager.thermalVideoUrl = url
+                                    QGroundControl.videoManager.startVideo()
+                                }
+                            }
+                        }
+                    }
+
                     RowLayout {
                         Layout.alignment: Qt.AlignHCenter
                         spacing: 8
@@ -823,9 +1406,9 @@ Item {
                 anchors.bottom: root.currentMode === "PIP" ? undefined : parent.bottom
                 anchors.top: root.currentMode === "PIP" ? parent.top : undefined
                 anchors.left: parent.left
-                anchors.bottomMargin: root.currentMode === "PIP" ? 0 : (62 + (osdBottomLeft.visible ? (osdBottomLeft.height + 6) : 0))
+                anchors.bottomMargin: root.currentMode === "PIP" ? 0 : 62
                 anchors.topMargin: root.currentMode === "PIP" ? 6 : 0
-                anchors.leftMargin: root.currentMode === "PIP" ? 6 : CompanyTheme.spacingMd
+                anchors.leftMargin: root.currentMode === "PIP" ? 6 : root._badgeLeftMargin
                 z: 10
                 height: root.currentMode === "PIP" ? 20 : 22
                 radius: CompanyTheme.radiusSm
@@ -866,854 +1449,40 @@ Item {
         anchors.fill: parent
         z: 25
 
-        // --------------------------------------------------------------------
-        // TOP-LEFT OSD: Vehicle & Positioning Telemetry
-        // Offset below DashboardView sub-navigation switcher (topMargin: 52)
-        // --------------------------------------------------------------------
-        Rectangle {
-            id: osdTopLeft
-            visible: CompanyTelemetry.hasVehicle
-            anchors.top: parent.top
-            anchors.left: parent.left
-            anchors.topMargin: root._isNarrow ? 82 : 52
-            anchors.leftMargin: CompanyTheme.spacingMd
-            radius: CompanyTheme.radiusSm
-            color: CompanyTheme.bgOverlayDark
-            border.color: CompanyTheme.borderCard
-            border.width: 1
-            implicitWidth: osdTopLeftLayout.implicitWidth + 16
-            implicitHeight: osdTopLeftLayout.implicitHeight + 12
-            width: implicitWidth
-            height: implicitHeight
-
-            ColumnLayout {
-                id: osdTopLeftLayout
-                anchors.centerIn: parent
-                spacing: 4
-
-                // Row 1: UAS ID + Mode + Armed Status
-                RowLayout {
-                    spacing: 6
-                    Rectangle {
-                        width: 6
-                        height: 6
-                        radius: 3
-                        color: CompanyTelemetry.hasVehicle ? (CompanyTelemetry.armed ? CompanyTheme.error : CompanyTheme.warning) : CompanyTheme.textMuted
-                    }
-                    Text {
-                        text: CompanyTelemetry.hasVehicle ? ("UAS #" + String(CompanyTelemetry.vehicleId).padStart(2, "0")) : "UAS --"
-                        color: CompanyTheme.primary
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.bold: true
-                        font.family: "Monospace"
-                    }
-                    Text {
-                        text: "•"
-                        color: CompanyTheme.borderCard
-                        font.pointSize: CompanyTheme.fontTiny
-                    }
-                    Text {
-                        text: CompanyTelemetry.flightMode !== "" ? CompanyTelemetry.flightMode : (CompanyTelemetry.hasVehicle ? "STANDBY" : "DISCONNECTED")
-                        color: CompanyTheme.textPrimary
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.bold: true
-                        font.family: "Monospace"
-                    }
-                    Text {
-                        text: CompanyTelemetry.armed ? qsTr("[ARMED]") : qsTr("[DISARMED]")
-                        color: CompanyTelemetry.armed ? CompanyTheme.error : CompanyTheme.textMuted
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.family: "Monospace"
-                    }
-                }
-
-                // Row 2: Lat / Lon Coordinates
-                RowLayout {
-                    spacing: 8
-                    Text {
-                        text: "LAT: " + (CompanyTelemetry.hasValidCoord ? CompanyTelemetry.latitude.toFixed(6) + "°" : "--")
-                        color: CompanyTheme.textSecondary
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.family: "Monospace"
-                    }
-                    Text {
-                        text: "LON: " + (CompanyTelemetry.hasValidCoord ? CompanyTelemetry.longitude.toFixed(6) + "°" : "--")
-                        color: CompanyTheme.textSecondary
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.family: "Monospace"
-                    }
-                }
-
-                // Row 3: AGL / AMSL Altitudes
-                RowLayout {
-                    spacing: 8
-                    Text {
-                        text: "AGL: " + CompanyTelemetry.altitudeRelativeStr
-                        color: CompanyTheme.textPrimary
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.bold: true
-                        font.family: "Monospace"
-                    }
-                    Text {
-                        text: "AMSL: " + CompanyTelemetry.altitudeAMSLStr
-                        color: CompanyTheme.textSecondary
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.family: "Monospace"
-                    }
-                }
-
-                // Row 4: Power & GPS Telemetry (Field Testing Requirements)
-                RowLayout {
-                    spacing: 8
-                    Text {
-                        text: {
-                            if (!CompanyTelemetry.hasBattery) return "BAT: --"
-                            var s = "BAT: " + CompanyTelemetry.batteryVoltageStr + " • " + CompanyTelemetry.batteryPercentStr
-                            if (CompanyTelemetry.hasBatteryConsumed) {
-                                s += " • " + CompanyTelemetry.batteryConsumedMahStr
-                            }
-                            if (CompanyTelemetry.hasBatteryTimeRemaining) {
-                                s += " (" + CompanyTelemetry.batteryEnduranceShortStr + ")"
-                            }
-                            return s
-                        }
-                        color: {
-                            if (!CompanyTelemetry.hasBattery) return CompanyTheme.textMuted
-                            if (CompanyTelemetry.isCriticalEndurance || CompanyTelemetry.batteryPercent <= 15) return CompanyTheme.danger
-                            if (CompanyTelemetry.isLowEndurance || CompanyTelemetry.batteryPercent <= 25) return CompanyTheme.warning
-                            return CompanyTheme.textPrimary
-                        }
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.bold: true
-                        font.family: "Monospace"
-                    }
-                    Text {
-                        text: "•"
-                        color: CompanyTheme.borderCard
-                        font.pointSize: CompanyTheme.fontTiny
-                    }
-                    Text {
-                        text: "GPS: " + (CompanyTelemetry.hasVehicle ? (CompanyTelemetry.gpsSatellites + " Sats • " + (CompanyTelemetry.gpsLockString !== "" && CompanyTelemetry.gpsLockString !== "--" ? CompanyTelemetry.gpsLockString : "No Fix")) : "--")
-                        color: CompanyTelemetry.gpsLock >= 3 ? CompanyTheme.textPrimary : CompanyTheme.warning
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.family: "Monospace"
-                    }
-                }
+        // Here and not in the canvas, which photos are taken of
+        Item {
+            x: rgbFrame.x
+            y: rgbFrame.y
+            width: rgbFrame.width
+            height: rgbFrame.height
+            VideoTimeLabel {
+                videoSink: rgbVideoOutput.videoSink
+                active: root.visible && rgbFrame.visible && root._isRgbActive
+                marginTop: 126
+                marginBottom: 92
+                marginLeft: _bottom ? root._badgeLeftMargin : CompanyTheme.spacingMd
+                marginRight: root.currentMode === "SIDE_BY_SIDE" ? CompanyTheme.spacingMd : 68
+            }
+        }
+        Item {
+            x: thermalFrame.x
+            y: thermalFrame.y
+            width: thermalFrame.width
+            height: thermalFrame.height
+            VideoTimeLabel {
+                readonly property bool _inset: root.currentMode === "PIP"
+                videoSink: thermalVideoOutput.videoSink
+                stream: "thermalVideo"
+                active: root.visible && thermalFrame.visible && root._isThermalActive
+                small: _inset
+                marginTop: _inset ? 6 : 126
+                marginBottom: _inset ? 30 : 92
+                marginLeft: _inset ? 6 : (root.currentMode !== "SIDE_BY_SIDE" && _bottom ? root._badgeLeftMargin : CompanyTheme.spacingMd)
+                marginRight: _inset ? 6 : 68
             }
         }
 
 
-        // --------------------------------------------------------------------
-        // TOP-RIGHT OSD: Time, Resolution, FPS & REC Status
-        // --------------------------------------------------------------------
-        Rectangle {
-            id: osdTopRight
-            anchors.top: parent.top
-            anchors.right: parent.right
-            anchors.topMargin: CompanyTheme.spacingMd
-            anchors.rightMargin: CompanyTheme.spacingMd
-            radius: CompanyTheme.radiusSm
-            color: CompanyTheme.bgOverlayDark
-            border.color: CompanyTheme.borderCard
-            border.width: 1
-            implicitWidth: osdTopRightLayout.implicitWidth + 16
-            implicitHeight: osdTopRightLayout.implicitHeight + 12
-            width: implicitWidth
-            height: implicitHeight
-
-            ColumnLayout {
-                id: osdTopRightLayout
-                anchors.centerIn: parent
-                spacing: 4
-
-                // Row 1: Authoritative Video Millisecond Timestamp with Source Tag
-                RowLayout {
-                    Layout.alignment: Qt.AlignRight
-                    spacing: 6
-
-                    Rectangle {
-                        height: 18
-                        radius: CompanyTheme.radiusSm - 1
-                        color: CompanyTelemetry.hasDroneGpsTime ? CompanyTheme.successDim : CompanyTheme.primaryDim
-                        border.color: CompanyTelemetry.hasDroneGpsTime ? CompanyTheme.success : CompanyTheme.primary
-                        border.width: 1
-                        implicitWidth: tagLayout.implicitWidth + 8
-
-                        RowLayout {
-                            id: tagLayout
-                            anchors.centerIn: parent
-                            spacing: 4
-
-                            Rectangle {
-                                width: 5
-                                height: 5
-                                radius: 2.5
-                                color: CompanyTelemetry.hasDroneGpsTime ? CompanyTheme.success : CompanyTheme.primary
-                            }
-
-                            Text {
-                                text: CompanyTelemetry.timeSourceLabel
-                                color: CompanyTelemetry.hasDroneGpsTime ? CompanyTheme.success : CompanyTheme.primary
-                                font.pointSize: 7
-                                font.bold: true
-                                font.family: "Monospace"
-                            }
-                        }
-                    }
-
-                    // Milliseconds Video Timestamp badge (hh:mm:ss:ms)
-                    Rectangle {
-                        height: 18
-                        radius: CompanyTheme.radiusSm - 1
-                        color: CompanyTheme.bgApp
-                        border.color: CompanyTelemetry.hasDroneGpsTime ? CompanyTheme.success : CompanyTheme.accent
-                        border.width: 1
-                        implicitWidth: hmsMsText.implicitWidth + 8
-
-                        Text {
-                            id: hmsMsText
-                            anchors.centerIn: parent
-                            text: root.hmsMsTimestampStr
-                            color: CompanyTheme.accent
-                            font.pointSize: CompanyTheme.fontSmall
-                            font.bold: true
-                            font.family: "Monospace"
-                        }
-                    }
-
-                    Text {
-                        text: root.utcDateStr
-                        color: CompanyTheme.textSecondary
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.family: "Monospace"
-                    }
-                }
-
-                // Row 2: Video Resolution & Stream FPS / Status
-                RowLayout {
-                    Layout.alignment: Qt.AlignRight
-                    spacing: 8
-
-                    Text {
-                        text: root.videoResolutionStr
-                        color: CompanyTheme.textSecondary
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.family: "Monospace"
-                    }
-
-                    Text {
-                        text: root.streamFpsStr
-                        color: CompanyTheme.textSecondary
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.family: "Monospace"
-                    }
-
-                    Rectangle {
-                        width: 6
-                        height: 6
-                        radius: 3
-                        color: (root._isRgbActive || root._isThermalActive) ? CompanyTheme.success : CompanyTheme.warning
-                    }
-
-                    Text {
-                        text: (root._isRgbActive || root._isThermalActive) ? "DECODING" : "STANDBY"
-                        color: (root._isRgbActive || root._isThermalActive) ? CompanyTheme.success : CompanyTheme.warning
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.bold: true
-                        font.family: "Monospace"
-                    }
-                }
-
-                // Row 3: Recording Status Badge (Active when recording)
-                RowLayout {
-                    Layout.alignment: Qt.AlignRight
-                    spacing: 6
-                    visible: QGroundControl.videoManager.recording
-
-                    Rectangle {
-                        id: recPulseDot
-                        width: 8
-                        height: 8
-                        radius: 4
-                        color: CompanyTheme.error
-
-                        SequentialAnimation on opacity {
-                            running: QGroundControl.videoManager.recording
-                            loops: Animation.Infinite
-                            NumberAnimation { from: 1.0; to: 0.2; duration: 500 }
-                            NumberAnimation { from: 0.2; to: 1.0; duration: 500 }
-                        }
-                    }
-
-                    Text {
-                        text: "REC"
-                        color: CompanyTheme.error
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.bold: true
-                        font.family: "Monospace"
-                    }
-
-                    Text {
-                        text: root.recordingElapsedStr
-                        color: CompanyTheme.textPrimary
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.bold: true
-                        font.family: "Monospace"
-                    }
-                }
-            }
-        }
-
-        // --------------------------------------------------------------------
-        // BOTTOM-LEFT OSD: Gimbal Telemetry & Sensor HFOV
-        // Offset above DashboardView bottom telemetry strip (bottomMargin: 62)
-        // --------------------------------------------------------------------
-        Rectangle {
-            id: osdBottomLeft
-            visible: CompanyTelemetry.hasVehicle || root.showGimbalPad || (CompanyTelemetry._activeGimbal !== null)
-            anchors.bottom: parent.bottom
-            anchors.left: parent.left
-            anchors.bottomMargin: 62
-            anchors.leftMargin: root.hasMapPip ? (CompanyTheme.spacingMd + 230) : CompanyTheme.spacingMd
-            radius: CompanyTheme.radiusSm
-            color: CompanyTheme.bgOverlayDark
-            border.color: CompanyTheme.borderCard
-            border.width: 1
-            implicitWidth: osdBottomLeftLayout.implicitWidth + 16
-            implicitHeight: osdBottomLeftLayout.implicitHeight + 12
-            width: implicitWidth
-            height: implicitHeight
-
-            ColumnLayout {
-                id: osdBottomLeftLayout
-                anchors.centerIn: parent
-                spacing: 5
-
-                // Row 1: Gimbal Movement Header, Status Pill & Presets
-                RowLayout {
-                    spacing: 8
-                    Layout.fillWidth: true
-
-                    // Mini Direction Indicator Dial (Drone nose up, gimbal body yaw needle)
-                    Rectangle {
-                        width: 24
-                        height: 24
-                        radius: 12
-                        color: CompanyTheme.bgCard
-                        border.color: CompanyTheme.borderCard
-                        border.width: 1
-
-                        // Drone nose reference tick (top)
-                        Rectangle {
-                            anchors.top: parent.top
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            width: 2
-                            height: 4
-                            color: CompanyTheme.textSecondary
-                        }
-
-                        // Gimbal relative azimuth pointer needle
-                        Item {
-                            anchors.centerIn: parent
-                            width: 20
-                            height: 20
-                            rotation: CompanyTelemetry.gimbalBodyYaw
-
-                            Rectangle {
-                                anchors.top: parent.top
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                width: 2.5
-                                height: 8
-                                radius: 1
-                                color: CompanyTheme.primary
-                            }
-                        }
-                    }
-
-                    Text {
-                        text: qsTr("GIMBAL MOVEMENT")
-                        color: CompanyTheme.textSecondary
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.bold: true
-                        font.letterSpacing: 0.5
-                    }
-
-                    // Motion State Pill (STABILIZED, SLEWING, YAW LOCK, RETRACTED)
-                    Rectangle {
-                        radius: CompanyTheme.radiusSm - 1
-                        height: 18
-                        implicitWidth: gmbStateText.implicitWidth + 8
-                        color: {
-                            var st = CompanyTelemetry.gimbalMotionState
-                            if (st === "SLEWING") return CompanyTheme.warningDim
-                            if (st === "STABILIZED") return CompanyTheme.successDim
-                            if (st === "YAW LOCK") return CompanyTheme.primaryDim
-                            return CompanyTheme.bgCard
-                        }
-                        border.color: {
-                            var st = CompanyTelemetry.gimbalMotionState
-                            if (st === "SLEWING") return CompanyTheme.warning
-                            if (st === "STABILIZED") return CompanyTheme.success
-                            if (st === "YAW LOCK") return CompanyTheme.primary
-                            return CompanyTheme.borderCard
-                        }
-                        border.width: 1
-
-                        Text {
-                            id: gmbStateText
-                            anchors.centerIn: parent
-                            text: CompanyTelemetry.gimbalMotionState
-                            color: {
-                                var st = CompanyTelemetry.gimbalMotionState
-                                if (st === "SLEWING") return CompanyTheme.warning
-                                if (st === "STABILIZED") return CompanyTheme.success
-                                if (st === "YAW LOCK") return CompanyTheme.primary
-                                return CompanyTheme.textMuted
-                            }
-                            font.pointSize: 7.5
-                            font.bold: true
-                        }
-                    }
-
-                    // Gimbal Center Preset Action
-                    Rectangle {
-                        height: 18
-                        implicitWidth: gmbCenterText.implicitWidth + 8
-                        radius: CompanyTheme.radiusSm - 1
-                        color: gmbCenterMouse.containsMouse ? CompanyTheme.bgCardHover : CompanyTheme.bgCard
-                        border.color: gmbCenterMouse.containsMouse ? CompanyTheme.borderActive : CompanyTheme.borderCard
-                        border.width: 1
-
-                        Text {
-                            id: gmbCenterText
-                            anchors.centerIn: parent
-                            text: qsTr("CENTER")
-                            color: CompanyTheme.textPrimary
-                            font.pointSize: 7.5
-                            font.bold: true
-                        }
-
-                        MouseArea {
-                            id: gmbCenterMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: CompanyTelemetry.centerGimbal()
-                        }
-                    }
-
-                    // Nadir (-90°) Preset Action
-                    Rectangle {
-                        height: 18
-                        implicitWidth: gmbNadirText.implicitWidth + 8
-                        radius: CompanyTheme.radiusSm - 1
-                        color: gmbNadirMouse.containsMouse ? CompanyTheme.bgCardHover : CompanyTheme.bgCard
-                        border.color: gmbNadirMouse.containsMouse ? CompanyTheme.borderActive : CompanyTheme.borderCard
-                        border.width: 1
-
-                        Text {
-                            id: gmbNadirText
-                            anchors.centerIn: parent
-                            text: qsTr("NADIR -90°")
-                            color: CompanyTheme.textPrimary
-                            font.pointSize: 7.5
-                            font.bold: true
-                        }
-
-                        MouseArea {
-                            id: gmbNadirMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: CompanyTelemetry.pointGimbalNadir()
-                        }
-                    }
-                }
-
-                // Row 2: Comprehensive Angles (Pitch, Body Yaw, World Yaw, Roll)
-                RowLayout {
-                    spacing: 12
-                    Text {
-                        text: "PITCH: " + CompanyTelemetry.gimbalPitchStr + (!isNaN(CompanyTelemetry.gimbalPitch) && CompanyTelemetry.gimbalPitch <= -85 ? " (NADIR)" : (!isNaN(CompanyTelemetry.gimbalPitch) && Math.abs(CompanyTelemetry.gimbalPitch) <= 5 ? " (LEVEL)" : ""))
-                        color: CompanyTheme.textPrimary
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.bold: true
-                        font.family: "Monospace"
-                    }
-                    Text {
-                        text: "REL YAW: " + CompanyTelemetry.gimbalBodyYawStr
-                        color: CompanyTheme.primary
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.bold: true
-                        font.family: "Monospace"
-                    }
-                    Text {
-                        text: "WORLD YAW: " + CompanyTelemetry.gimbalYawStr
-                        color: CompanyTheme.textSecondary
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.family: "Monospace"
-                    }
-                    Text {
-                        text: "ROLL: " + CompanyTelemetry.gimbalRollStr
-                        color: CompanyTheme.textMuted
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.family: "Monospace"
-                    }
-                }
-
-                // Row 3: Motion Rates (Degrees/sec)
-                RowLayout {
-                    spacing: 12
-                    visible: CompanyTelemetry.hasGimbal
-                    Text {
-                        text: "RATE PITCH: " + (CompanyTelemetry.gimbalPitchRate !== 0 ? CompanyTelemetry.gimbalPitchRate.toFixed(1) : "0.0") + "°/s"
-                        color: Math.abs(CompanyTelemetry.gimbalPitchRate) > 0.5 ? CompanyTheme.warning : CompanyTheme.textMuted
-                        font.pointSize: 7.5
-                        font.family: "Monospace"
-                    }
-                    Text {
-                        text: "RATE YAW: " + (CompanyTelemetry.gimbalYawRate !== 0 ? CompanyTelemetry.gimbalYawRate.toFixed(1) : "0.0") + "°/s"
-                        color: Math.abs(CompanyTelemetry.gimbalYawRate) > 0.5 ? CompanyTheme.warning : CompanyTheme.textMuted
-                        font.pointSize: 7.5
-                        font.family: "Monospace"
-                    }
-                }
-
-                // Row 4: Mode-Aware Sensor HFOV
-                RowLayout {
-                    spacing: 10
-                    Text {
-                        visible: root.currentMode !== "THERMAL_ONLY" && root.currentMode !== "THERMAL_CAMERA"
-                        text: "RGB HFOV: " + CompanyTelemetry.rgbHfovStr
-                        color: CompanyTheme.primary
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.bold: true
-                        font.family: "Monospace"
-                    }
-                    Text {
-                        visible: root.currentMode === "SIDE_BY_SIDE" || root.currentMode === "PIP"
-                        text: "|"
-                        color: CompanyTheme.borderCard
-                        font.pointSize: CompanyTheme.fontTiny
-                    }
-                    Text {
-                        visible: root.currentMode === "THERMAL_ONLY" || root.currentMode === "THERMAL_CAMERA" || root.currentMode === "SIDE_BY_SIDE" || root.currentMode === "PIP"
-                        text: "IR HFOV: " + CompanyTelemetry.thermalHfovStr
-                        color: CompanyTheme.accent
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.bold: true
-                        font.family: "Monospace"
-                    }
-                }
-
-                // Row 5: Laser Rangefinder (LRF) & Payload Status
-                RowLayout {
-                    spacing: 10
-                    visible: CompanyTelemetry.hasLrfDistance || (typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface && CompanyPayloadInterface.isSimulation)
-                    Text {
-                        text: "LRF: " + CompanyTelemetry.lrfDistanceStr
-                        color: CompanyTheme.success
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.bold: true
-                        font.family: "Monospace"
-                    }
-                    Text {
-                        visible: CompanyTelemetry.isMavlinkLrf
-                        text: "[REAL-TIME MAVLINK]"
-                        color: CompanyTheme.success
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.bold: true
-                    }
-                    Text {
-                        visible: !CompanyTelemetry.isMavlinkLrf && (typeof CompanyPayloadInterface !== "undefined" && CompanyPayloadInterface && CompanyPayloadInterface.isSimulation)
-                        text: "[SIMULATION]"
-                        color: CompanyTheme.warning
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.bold: true
-                    }
-                }
-            }
-        }
-
-        // --------------------------------------------------------------------
-        // BOTTOM-RIGHT OSD: Tether Live Pilot HUD (Tethered GCS Mode Only)
-        // Offset above DashboardView bottom telemetry strip (bottomMargin: 62)
-        // --------------------------------------------------------------------
-        Rectangle {
-            id: osdTetherBottomRight
-            readonly property var _tether: (typeof SafeTManager !== "undefined" && SafeTManager) ? SafeTManager : (typeof safeTManager !== "undefined" ? safeTManager : null)
-            visible: _tether !== null && _tether.isConnected
-            anchors.bottom: parent.bottom
-            anchors.right: parent.right
-            anchors.bottomMargin: 62
-            anchors.rightMargin: CompanyTheme.spacingMd + (cameraControlToolbar.visible ? 48 : 0)
-            radius: CompanyTheme.radiusSm
-            color: CompanyTheme.bgOverlayDark
-            border.color: {
-                if (!_tether) return CompanyTheme.borderCard
-                if (_tether.highTensionAlarm) return CompanyTheme.danger
-                if (_tether.powerCutoffAlarm) return CompanyTheme.danger
-                if (_tether.lengthLimitAlarm) return CompanyTheme.warning
-                return CompanyTheme.borderCard
-            }
-            border.width: (_tether && (_tether.highTensionAlarm || _tether.powerCutoffAlarm || _tether.lengthLimitAlarm)) ? 1.5 : 1
-            implicitWidth: tetherOsdLayout.implicitWidth + 16
-            implicitHeight: tetherOsdLayout.implicitHeight + 12
-            z: 25
-
-            ColumnLayout {
-                id: tetherOsdLayout
-                anchors.centerIn: parent
-                spacing: 4
-
-                // Row 1: Tether Title, Winch Status & Tension Value
-                RowLayout {
-                    spacing: 8
-                    Layout.fillWidth: true
-
-                    IconVector {
-                        name: "activity"
-                        size: 13
-                        color: {
-                            if (!osdTetherBottomRight._tether) return CompanyTheme.textMuted
-                            if (osdTetherBottomRight._tether.highTensionAlarm) return CompanyTheme.danger
-                            if (osdTetherBottomRight._tether.lengthLimitAlarm) return CompanyTheme.warning
-                            return CompanyTheme.success
-                        }
-                    }
-
-                    Text {
-                        text: qsTr("SAFE-T TETHER")
-                        color: CompanyTheme.textPrimary
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.bold: true
-                        font.letterSpacing: 0.5
-                    }
-
-                    Rectangle {
-                        height: 16
-                        implicitWidth: tetherOsdModeText.implicitWidth + 8
-                        radius: 2
-                        color: {
-                            if (!osdTetherBottomRight._tether) return CompanyTheme.bgCardSecondary
-                            if (osdTetherBottomRight._tether.highTensionAlarm) return Qt.rgba(CompanyTheme.danger.r, CompanyTheme.danger.g, CompanyTheme.danger.b, 0.3)
-                            return CompanyTheme.primaryDim
-                        }
-                        border.color: osdTetherBottomRight._tether && osdTetherBottomRight._tether.highTensionAlarm ? CompanyTheme.danger : CompanyTheme.primary
-                        border.width: 1
-
-                        Text {
-                            id: tetherOsdModeText
-                            anchors.centerIn: parent
-                            text: osdTetherBottomRight._tether ? osdTetherBottomRight._tether.winchStatus : "IDLE"
-                            color: osdTetherBottomRight._tether && osdTetherBottomRight._tether.highTensionAlarm ? CompanyTheme.danger : CompanyTheme.primary
-                            font.pointSize: 6.5
-                            font.bold: true
-                        }
-                    }
-
-                    Item { Layout.fillWidth: true }
-
-                    // Big Tension Display
-                    Text {
-                        text: osdTetherBottomRight._tether ? (osdTetherBottomRight._tether.tensionN.toFixed(1) + " N") : "-- N"
-                        color: {
-                            if (!osdTetherBottomRight._tether) return CompanyTheme.textPrimary
-                            if (osdTetherBottomRight._tether.highTensionAlarm) return CompanyTheme.danger
-                            if (osdTetherBottomRight._tether.tensionN < 25.0) return CompanyTheme.info
-                            return CompanyTheme.success
-                        }
-                        font.pointSize: 11
-                        font.bold: true
-                        font.family: CompanyTheme.fontMono
-                    }
-                }
-
-                // Row 2: Graphical Tension Bar (0 - 150 N)
-                Rectangle {
-                    Layout.fillWidth: true
-                    height: 5
-                    radius: 2.5
-                    color: CompanyTheme.bgInput
-
-                    Rectangle {
-                        height: parent.height
-                        radius: 2.5
-                        width: {
-                            if (!osdTetherBottomRight._tether) return 0
-                            var ratio = Math.min(1.0, Math.max(0.0, osdTetherBottomRight._tether.tensionN / 150.0))
-                            return parent.width * ratio
-                        }
-                        color: {
-                            if (!osdTetherBottomRight._tether) return CompanyTheme.primary
-                            if (osdTetherBottomRight._tether.highTensionAlarm) return CompanyTheme.danger
-                            if (osdTetherBottomRight._tether.tensionN > 80.0) return CompanyTheme.warning
-                            if (osdTetherBottomRight._tether.tensionN < 25.0) return CompanyTheme.info
-                            return CompanyTheme.success
-                        }
-                    }
-                }
-
-                // Row 3: Payout vs Altitude & Station Bus Power
-                RowLayout {
-                    spacing: 10
-                    Layout.fillWidth: true
-
-                    Text {
-                        text: "PAYOUT: " + (osdTetherBottomRight._tether ? (osdTetherBottomRight._tether.tetherLengthM.toFixed(1) + "m") : "--m")
-                        color: CompanyTheme.primary
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.family: CompanyTheme.fontMono
-                        font.bold: true
-                    }
-
-                    Text {
-                        readonly property var _veh: QGroundControl.multiVehicleManager.activeVehicle
-                        text: "ALT: " + (_veh && _veh.altitudeRelative && !isNaN(Number(_veh.altitudeRelative.value)) ? (Number(_veh.altitudeRelative.value).toFixed(1) + "m") : "--m")
-                        color: CompanyTheme.textSecondary
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.family: CompanyTheme.fontMono
-                    }
-
-                    Text {
-                        text: "BUS: " + (osdTetherBottomRight._tether ? (osdTetherBottomRight._tether.stationVoltageV.toFixed(0) + "V • " + osdTetherBottomRight._tether.stationCurrentA.toFixed(1) + "A") : "--V")
-                        color: osdTetherBottomRight._tether && osdTetherBottomRight._tether.powerCutoffAlarm ? CompanyTheme.danger : CompanyTheme.textPrimary
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.family: CompanyTheme.fontMono
-                        font.bold: osdTetherBottomRight._tether && osdTetherBottomRight._tether.powerCutoffAlarm
-                    }
-                }
-
-                // Row 3.5: Cable Speed, Station Power (kW), Hover Duration & Blackbox Log State
-                RowLayout {
-                    spacing: 10
-                    Layout.fillWidth: true
-
-                    Text {
-                        text: "SPD: " + (osdTetherBottomRight._tether ? ((osdTetherBottomRight._tether.cableSpeedMps >= 0 ? "+" : "") + osdTetherBottomRight._tether.cableSpeedMps.toFixed(1) + " m/s") : "0.0 m/s")
-                        color: CompanyTheme.textSecondary
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.family: CompanyTheme.fontMono
-                    }
-
-                    Text {
-                        text: "PWR: " + (osdTetherBottomRight._tether ? (osdTetherBottomRight._tether.stationPowerKW.toFixed(2) + " kW") : "-- kW")
-                        color: CompanyTheme.primary
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.family: CompanyTheme.fontMono
-                        font.bold: true
-                    }
-
-                    Text {
-                        text: "HOVER: " + (osdTetherBottomRight._tether ? osdTetherBottomRight._tether.hoverDurationStr : "00:00:00")
-                        color: CompanyTheme.warning
-                        font.pointSize: CompanyTheme.fontTiny
-                        font.family: CompanyTheme.fontMono
-                        font.bold: true
-                    }
-
-                    Item { Layout.fillWidth: true }
-
-                    // Blackbox REC indicator
-                    RowLayout {
-                        spacing: 4
-                        visible: osdTetherBottomRight._tether && osdTetherBottomRight._tether.isLogging
-                        Rectangle {
-                            width: 6
-                            height: 6
-                            radius: 3
-                            color: CompanyTheme.danger
-                            SequentialAnimation on opacity {
-                                loops: Animation.Infinite
-                                PropertyAnimation { to: 0.2; duration: 600 }
-                                PropertyAnimation { to: 1.0; duration: 600 }
-                            }
-                        }
-                        Text {
-                            text: "LOG"
-                            color: CompanyTheme.danger
-                            font.pointSize: 6.5
-                            font.bold: true
-                        }
-                    }
-                }
-
-                // Row 4: Pilot Quick Tactical Action Buttons
-                RowLayout {
-                    spacing: 6
-                    Layout.fillWidth: true
-
-                    Rectangle {
-                        Layout.fillWidth: true
-                        height: 20
-                        radius: 2
-                        color: autoHover.containsMouse ? CompanyTheme.primaryDim : CompanyTheme.bgCardSecondary
-                        border.color: CompanyTheme.borderCard
-                        border.width: 1
-                        Text {
-                            anchors.centerIn: parent
-                            text: qsTr("AUTO TENSION")
-                            color: CompanyTheme.textPrimary
-                            font.pointSize: 6.5
-                            font.bold: true
-                        }
-                        MouseArea {
-                            id: autoHover
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: if (osdTetherBottomRight._tether) osdTetherBottomRight._tether.setWinchMode("AUTO")
-                        }
-                    }
-
-                    Rectangle {
-                        Layout.fillWidth: true
-                        height: 20
-                        radius: 2
-                        color: holdHover.containsMouse ? CompanyTheme.primaryDim : CompanyTheme.bgCardSecondary
-                        border.color: CompanyTheme.borderCard
-                        border.width: 1
-                        Text {
-                            anchors.centerIn: parent
-                            text: qsTr("HOLD")
-                            color: CompanyTheme.textPrimary
-                            font.pointSize: 6.5
-                            font.bold: true
-                        }
-                        MouseArea {
-                            id: holdHover
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: if (osdTetherBottomRight._tether) osdTetherBottomRight._tether.setWinchMode("HOLD")
-                        }
-                    }
-
-                    Rectangle {
-                        Layout.fillWidth: true
-                        height: 20
-                        radius: 2
-                        color: zeroHover.containsMouse ? CompanyTheme.primaryDim : CompanyTheme.bgCardSecondary
-                        border.color: CompanyTheme.borderCard
-                        border.width: 1
-                        Text {
-                            anchors.centerIn: parent
-                            text: qsTr("ZERO")
-                            color: CompanyTheme.textSecondary
-                            font.pointSize: 6.5
-                            font.bold: true
-                        }
-                        MouseArea {
-                            id: zeroHover
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: if (osdTetherBottomRight._tether) osdTetherBottomRight._tether.zeroCableLength()
-                        }
-                    }
-                }
-            }
-        }
     }
 
     // ========================================================================
@@ -1814,44 +1583,60 @@ Item {
             // 3. Zoom In Button
             Rectangle {
                 id: zoomInBtn
+                readonly property bool _zoomEnabled: CompanyTelemetry.canZoom || root._isRgbActive || root._isThermalActive
                 Layout.preferredWidth: 36
                 Layout.preferredHeight: 36
                 radius: CompanyTheme.radiusSm - 1
-                opacity: CompanyTelemetry.canZoom ? 1.0 : 0.4
-                color: (CompanyTelemetry.canZoom && zoomInMouse.containsMouse) ? CompanyTheme.bgCardHover : "transparent"
-                border.color: (CompanyTelemetry.canZoom && zoomInMouse.containsMouse) ? CompanyTheme.borderActive : "transparent"
+                opacity: _zoomEnabled ? 1.0 : 0.4
+                color: (_zoomEnabled && zoomInMouse.containsMouse) ? CompanyTheme.bgCardHover : "transparent"
+                border.color: (_zoomEnabled && zoomInMouse.containsMouse) ? CompanyTheme.borderActive : "transparent"
                 border.width: 1
 
                 IconVector {
                     anchors.centerIn: parent
                     name: "plus"
                     size: 16
-                    color: CompanyTelemetry.canZoom ? CompanyTheme.textPrimary : CompanyTheme.textMuted
+                    color: zoomInBtn._zoomEnabled ? CompanyTheme.textPrimary : CompanyTheme.textMuted
                 }
 
                 MouseArea {
                     id: zoomInMouse
                     anchors.fill: parent
-                    enabled: CompanyTelemetry.canZoom
+                    enabled: zoomInBtn._zoomEnabled
                     hoverEnabled: true
-                    cursorShape: CompanyTelemetry.canZoom ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    cursorShape: zoomInBtn._zoomEnabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                     onClicked: root.stepZoom(1)
                 }
 
                 ToolTip.visible: zoomInMouse.containsMouse
-                ToolTip.text: CompanyTelemetry.canZoom ? qsTr("Zoom In") : qsTr("Zoom Unavailable")
+                ToolTip.text: zoomInBtn._zoomEnabled ? (root._digitalZoomed ? qsTr("Zoom In (digital, %1)") : qsTr("Zoom In (%1)")).arg(root._zoomText) : qsTr("Zoom Unavailable")
                 ToolTip.delay: 400
             }
 
             // Zoom Level Label (if zoom supported)
             Text {
-                visible: CompanyTelemetry.canZoom
+                visible: zoomInBtn._zoomEnabled
                 Layout.alignment: Qt.AlignHCenter
-                text: CompanyTelemetry.zoomLevelStr
+                text: root._zoomText
                 color: CompanyTheme.primary
                 font.pointSize: 7.5
                 font.bold: true
                 font.family: "Monospace"
+                MouseArea {
+                    anchors.fill: parent
+                    enabled: root._digitalZoomed
+                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    onClicked: root.digitalZoom = 1.0
+                }
+            }
+
+            Text {
+                visible: root._digitalZoomed
+                Layout.alignment: Qt.AlignHCenter
+                text: qsTr("DIGITAL")
+                color: CompanyTheme.warning
+                font.pointSize: 6
+                font.bold: true
             }
 
             // 4. Zoom Out Button
@@ -1860,29 +1645,29 @@ Item {
                 Layout.preferredWidth: 36
                 Layout.preferredHeight: 36
                 radius: CompanyTheme.radiusSm - 1
-                opacity: CompanyTelemetry.canZoom ? 1.0 : 0.4
-                color: (CompanyTelemetry.canZoom && zoomOutMouse.containsMouse) ? CompanyTheme.bgCardHover : "transparent"
-                border.color: (CompanyTelemetry.canZoom && zoomOutMouse.containsMouse) ? CompanyTheme.borderActive : "transparent"
+                opacity: zoomInBtn._zoomEnabled ? 1.0 : 0.4
+                color: (zoomInBtn._zoomEnabled && zoomOutMouse.containsMouse) ? CompanyTheme.bgCardHover : "transparent"
+                border.color: (zoomInBtn._zoomEnabled && zoomOutMouse.containsMouse) ? CompanyTheme.borderActive : "transparent"
                 border.width: 1
 
                 IconVector {
                     anchors.centerIn: parent
                     name: "minus"
                     size: 16
-                    color: CompanyTelemetry.canZoom ? CompanyTheme.textPrimary : CompanyTheme.textMuted
+                    color: zoomInBtn._zoomEnabled ? CompanyTheme.textPrimary : CompanyTheme.textMuted
                 }
 
                 MouseArea {
                     id: zoomOutMouse
                     anchors.fill: parent
-                    enabled: CompanyTelemetry.canZoom
+                    enabled: zoomInBtn._zoomEnabled
                     hoverEnabled: true
-                    cursorShape: CompanyTelemetry.canZoom ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    cursorShape: zoomInBtn._zoomEnabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                     onClicked: root.stepZoom(-1)
                 }
 
                 ToolTip.visible: zoomOutMouse.containsMouse
-                ToolTip.text: CompanyTelemetry.canZoom ? qsTr("Zoom Out") : qsTr("Zoom Unavailable")
+                ToolTip.text: zoomInBtn._zoomEnabled ? (root._digitalZoomed ? qsTr("Zoom Out (digital, %1)") : qsTr("Zoom Out (%1)")).arg(root._zoomText) : qsTr("Zoom Unavailable")
                 ToolTip.delay: 400
             }
 
@@ -1958,6 +1743,39 @@ Item {
                 ToolTip.delay: 400
             }
 
+            // 7. Measure
+            Rectangle {
+                id: measureBtn
+                Layout.preferredWidth: 36
+                Layout.preferredHeight: 36
+                radius: CompanyTheme.radiusSm - 1
+                color: root.measuring ? CompanyTheme.primaryDim : (measureMouse.containsMouse ? CompanyTheme.bgCardHover : "transparent")
+                border.color: root.measuring ? CompanyTheme.primary : (measureMouse.containsMouse ? CompanyTheme.borderActive : "transparent")
+                border.width: 1
+
+                IconVector {
+                    anchors.centerIn: parent
+                    name: "crosshair"
+                    size: 16
+                    color: root.measuring ? CompanyTheme.primary : CompanyTheme.textPrimary
+                }
+
+                MouseArea {
+                    id: measureMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        root.forceActiveFocus()
+                        root.toggleMeasuring()
+                    }
+                }
+
+                ToolTip.visible: measureMouse.containsMouse
+                ToolTip.text: qsTr("Measure distances on the ground (M)")
+                ToolTip.delay: 400
+            }
+
             // Divider
             Rectangle {
                 Layout.preferredWidth: 28
@@ -1966,7 +1784,7 @@ Item {
                 color: CompanyTheme.borderCard
             }
 
-            // 7. Storage & Media Ready Indicator
+            // 8. Storage & Media Ready Indicator
             Rectangle {
                 Layout.preferredWidth: 36
                 Layout.preferredHeight: 28
@@ -2016,9 +1834,9 @@ Item {
         anchors.rightMargin: 12
         anchors.verticalCenter: cameraControlToolbar.verticalCenter
         z: 36
-        width: 220
-        radius: CompanyTheme.radiusSm
-        color: CompanyTheme.bgOverlayDark
+        width: 236
+        radius: 10
+        color: CompanyTheme.bgCardSecondary
         border.color: CompanyTheme.borderActive
         border.width: 1
         implicitHeight: gimbalPanelCol.implicitHeight + 20
@@ -2030,8 +1848,185 @@ Item {
         property string slewMode: "NORM" // "FINE", "NORM", "FAST"
         readonly property real pitchSpeed: slewMode === "FINE" ? 5.0 : (slewMode === "FAST" ? 25.0 : 15.0)
         readonly property real panSpeed:   slewMode === "FINE" ? 7.0 : (slewMode === "FAST" ? 35.0 : 20.0)
+        property real targetPitchDeg: 0.0
+        property real targetYawDeg: 0.0
+        property real activePitchRate: 0.0
+        property real activeYawRate: 0.0
+
+        // Double-clicking the video always centers that point; this also has the camera follow what is there
+        property bool trackOnClick: false
+        // The angles last asked for, so that a second preset pressed during the move builds on them
+        property var lastMove: null
+        property bool savingPosition: false
+        readonly property var savedPositions: {
+            try {
+                var stored = JSON.parse(positionStore.slots)
+                return Array.isArray(stored) ? stored : []
+            } catch (e) {
+                return []
+            }
+        }
+
+        Settings {
+            id: positionStore
+            category: "Company_GimbalPositions"
+            property string slots: "[]"
+        }
+
+        function showMessage(text) {
+            toastText.text = text
+            toastAnim.restart()
+        }
+
+        // NaN keeps that axis where it is, or where it is already going
+        function movePreset(pitch, yaw) {
+            if (isNaN(yaw) && !isNaN(CompanyTelemetry.heldDirection)) {
+                pointToward(CompanyTelemetry.heldDirection, pitch, true)
+                return
+            }
+            var recent = lastMove !== null && Date.now() - lastMove.time < 3000
+            var from = recent ? lastMove : root.currentGimbalAngles()
+            if (!from && (isNaN(pitch) || isNaN(yaw))) {
+                showMessage(qsTr("GIMBAL ANGLE UNKNOWN - CANNOT AIM"))
+                return
+            }
+            sendGimbalMove(isNaN(pitch) ? from.pitch : pitch, isNaN(yaw) ? from.yaw : yaw, false)
+        }
+
+        // Compass direction, not relative to the drone's nose
+        function pointToward(direction, pitch, hold) {
+            if (root.cameraLocked()) return
+            var problem = CompanyTelemetry.pointGimbalToward(pitch, direction, hold)
+            if (problem !== "") {
+                showMessage(problem.toUpperCase())
+                return
+            }
+            lastMove = null
+            gimbalSlewTimer.stop()
+            showMessage((hold ? qsTr("HOLDING %1°") : qsTr("POINTING TO %1°")).arg(Math.round(direction) % 360))
+        }
+
+        function pointToEntered() {
+            var direction = Number(directionInput.text.replace(",", "."))
+            var tilt = tiltInput.text.trim() === "" ? CompanyTelemetry.gimbalPitch : Number(tiltInput.text.replace(",", "."))
+            if (directionInput.text.trim() === "" || !(direction >= 0 && direction <= 360)) {
+                showMessage(qsTr("DIRECTION MUST BE 0 TO 360"))
+            } else if (!(tilt >= -90 && tilt <= 40)) {
+                showMessage(qsTr("TILT MUST BE -90 TO 40"))
+            } else {
+                pointToward(direction, tilt, holdSwitch.checked)
+            }
+        }
+
+        function savePosition(index) {
+            savingPosition = false
+            var angles = root.currentGimbalAngles()
+            if (!angles) {
+                showMessage(qsTr("GIMBAL ANGLE UNKNOWN - NOT SAVED"))
+                return
+            }
+            var camera = CompanyTelemetry._activeCamera
+            var position = { pitch: angles.pitch, yaw: angles.yaw }
+            if (camera && camera.hasZoom) {
+                position.cameraZoom = camera.zoomLevel
+            } else if (CompanyTelemetry.cameraZooms) {
+                // The zoom factor is only relative to the widest view seen so far, the field of view is not
+                position.hfov = CompanyTelemetry._payloadIface.fov
+                position.sensor = CompanyTelemetry._payloadIface.activeSensor
+            } else {
+                position.digitalZoom = root.digitalZoom
+            }
+            var positions = savedPositions.slice()
+            while (positions.length < index) {
+                positions.push(null)
+            }
+            positions[index] = position
+            positionStore.slots = JSON.stringify(positions)
+            showMessage(qsTr("POSITION %1 SAVED").arg(index + 1))
+        }
+
+        function recallPosition(index) {
+            var position = savedPositions[index]
+            if (!position) {
+                showMessage(qsTr("POSITION %1 IS EMPTY - PRESS SAVE FIRST").arg(index + 1))
+                return
+            }
+            sendGimbalMove(position.pitch, position.yaw, false)
+
+            var zoomed = true
+            var camera = CompanyTelemetry._activeCamera
+            if (camera && camera.hasZoom) {
+                zoomed = position.cameraZoom !== undefined
+                if (zoomed) {
+                    camera.zoomLevel = position.cameraZoom
+                }
+            } else if (CompanyTelemetry.cameraZooms) {
+                zoomed = position.hfov !== undefined && position.sensor === CompanyTelemetry._payloadIface.activeSensor
+                         && CompanyTelemetry._payloadIface.zoomToFov(position.hfov)
+            } else {
+                zoomed = position.digitalZoom !== undefined
+                if (zoomed) {
+                    root.digitalZoom = position.digitalZoom
+                }
+            }
+            showMessage(qsTr("MOVING TO POSITION %1").arg(index + 1) + (zoomed ? "" : qsTr(" - ZOOM UNCHANGED")))
+        }
+
+        Timer {
+            id: gimbalSlewTimer
+            interval: 60
+            repeat: true
+            running: false
+            onTriggered: {
+                gimbalControlPanel.targetPitchDeg = Math.max(-90.0, Math.min(45.0, gimbalControlPanel.targetPitchDeg + gimbalControlPanel.activePitchRate * 0.06))
+                gimbalControlPanel.targetYawDeg   = Math.max(-180.0, Math.min(180.0, gimbalControlPanel.targetYawDeg + gimbalControlPanel.activeYawRate * 0.06))
+                if (gimbalControlPanel._activeVehicle && gimbalControlPanel._activeVehicle.sendGimbalControl) {
+                    gimbalControlPanel._activeVehicle.sendGimbalControl(gimbalControlPanel.targetPitchDeg, gimbalControlPanel.targetYawDeg, false)
+                }
+            }
+        }
 
         function sendGimbalMove(pitch, yaw, isRate) {
+            if (!CrewStation.cameraAllowed) {
+                if (!isRate || pitch !== 0 || yaw !== 0) CrewStation.notifyCameraBlocked()
+                return
+            }
+            if (!isRate || pitch !== 0 || yaw !== 0) {
+                CompanyTelemetry.stopTracking()
+                lastMove = isRate ? null : { pitch: pitch, yaw: yaw, time: Date.now() }
+            }
+            if (CompanyTelemetry.payloadGimbalAvailable) {
+                gimbalSlewTimer.stop()
+                if (isRate) {
+                    CompanyTelemetry.sendPayloadGimbalRate(pitch, yaw)
+                } else {
+                    CompanyTelemetry.sendPayloadGimbalAngles(pitch, yaw)
+                }
+                return
+            }
+
+            if (isRate) {
+                activePitchRate = pitch
+                activeYawRate = yaw
+                if (pitch !== 0 || yaw !== 0) {
+                    if (!_activeGimbal) {
+                        // Fallback for ArduPilot / MAV_CMD_DO_MOUNT_CONTROL mounts without Gimbal v2 activeGimbal
+                        targetPitchDeg = Math.max(-90.0, Math.min(45.0, targetPitchDeg + pitch * 0.12))
+                        targetYawDeg   = Math.max(-180.0, Math.min(180.0, targetYawDeg + yaw * 0.12))
+                        if (_activeVehicle && _activeVehicle.sendGimbalControl) {
+                            _activeVehicle.sendGimbalControl(targetPitchDeg, targetYawDeg, false)
+                        }
+                        gimbalSlewTimer.start()
+                    }
+                } else {
+                    gimbalSlewTimer.stop()
+                }
+            } else {
+                gimbalSlewTimer.stop()
+                targetPitchDeg = pitch
+                targetYawDeg = yaw
+            }
+
             if (_activeVehicle && _activeVehicle.sendGimbalControl) {
                 _activeVehicle.sendGimbalControl(pitch, yaw, isRate)
             } else if (_gimbalController) {
@@ -2044,280 +2039,627 @@ Item {
         }
 
         function centerGimbalPos() {
-            if (_activeVehicle && _activeVehicle.centerGimbal) {
+            if (root.cameraLocked()) return
+            lastMove = null
+            CompanyTelemetry.stopTracking()
+            gimbalSlewTimer.stop()
+            targetPitchDeg = 0.0
+            targetYawDeg = 0.0
+            if (CompanyTelemetry.payloadGimbalAvailable) {
+                CompanyTelemetry.centerGimbal()
+            } else if (_activeVehicle && _activeVehicle.centerGimbal) {
                 _activeVehicle.centerGimbal()
             } else if (_gimbalController) {
                 _gimbalController.centerGimbal()
             }
         }
 
+        // Outline (hollow) block arrow pointing up; rotate for the other directions
+        component HollowArrow: Canvas {
+            width: 18
+            height: 18
+            property color strokeColor: CompanyTheme.textPrimary
+            onStrokeColorChanged: requestPaint()
+            onPaint: {
+                const ctx = getContext("2d")
+                ctx.reset()
+                ctx.strokeStyle = strokeColor
+                ctx.lineWidth = 1.6
+                ctx.lineJoin = "round"
+                const w = width
+                const h = height
+                ctx.beginPath()
+                ctx.moveTo(w * 0.5, h * 0.1)
+                ctx.lineTo(w * 0.9, h * 0.5)
+                ctx.lineTo(w * 0.64, h * 0.5)
+                ctx.lineTo(w * 0.64, h * 0.9)
+                ctx.lineTo(w * 0.36, h * 0.9)
+                ctx.lineTo(w * 0.36, h * 0.5)
+                ctx.lineTo(w * 0.1, h * 0.5)
+                ctx.closePath()
+                ctx.stroke()
+            }
+        }
+
+        // Press-and-hold slew button of the direction pad
+        component PadArrowButton: Rectangle {
+            id: padBtn
+            property real arrowRotation: 0
+            signal slewStarted()
+            signal slewStopped()
+            width: 42
+            height: 38
+            radius: 8
+            color: padMouse.pressed ? CompanyTheme.primary : (padMouse.containsMouse ? CompanyTheme.hoverRed : CompanyTheme.bgCardElevated)
+
+            HollowArrow {
+                anchors.centerIn: parent
+                rotation: padBtn.arrowRotation
+            }
+
+            MouseArea {
+                id: padMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onPressed: padBtn.slewStarted()
+                onReleased: padBtn.slewStopped()
+                onCanceled: padBtn.slewStopped()
+            }
+        }
+
+        component AxisTile: Rectangle {
+            id: axisTile
+            property string label
+            property string value
+            Layout.fillWidth: true
+            implicitHeight: 40
+            radius: 8
+            color: CompanyTheme.bgCardElevated
+
+            Column {
+                anchors.centerIn: parent
+                spacing: 1
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: axisTile.label
+                    color: CompanyTheme.textSecondary
+                    font.pointSize: CompanyTheme.fontTiny
+                    font.bold: true
+                    font.letterSpacing: 1
+                }
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: axisTile.value
+                    color: CompanyTheme.textPrimary
+                    font.pointSize: 11
+                    font.bold: true
+                }
+            }
+        }
+
+        component AngleInput: Rectangle {
+            property alias text: angleText.text
+            required property string hint
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            implicitHeight: 28
+            radius: 6
+            color: CompanyTheme.bgInput
+            border.width: 1
+            border.color: angleText.activeFocus ? CompanyTheme.primary : CompanyTheme.borderCard
+            TextInput {
+                id: angleText
+                anchors.fill: parent
+                anchors.leftMargin: 6
+                anchors.rightMargin: 6
+                verticalAlignment: TextInput.AlignVCenter
+                color: CompanyTheme.textPrimary
+                font.pointSize: CompanyTheme.fontSmall
+                selectByMouse: true
+                clip: true
+                maximumLength: 6
+                onAccepted: gimbalControlPanel.pointToEntered()
+            }
+            Text {
+                anchors.fill: angleText
+                verticalAlignment: Text.AlignVCenter
+                visible: angleText.text === ""
+                text: parent.hint
+                color: CompanyTheme.textMuted
+                font.pointSize: CompanyTheme.fontTiny
+                elide: Text.ElideRight
+            }
+        }
+
+        component PresetButton: Rectangle {
+            id: presetBtn
+            property string label
+            property bool warning: false
+            readonly property bool hovered: presetMouse.containsMouse
+            signal clicked()
+            Layout.fillWidth: true
+            implicitHeight: 24
+            radius: 6
+            color: presetMouse.containsMouse ? (warning ? CompanyTheme.warningDim : CompanyTheme.hoverRed)
+                                             : (warning ? "transparent" : CompanyTheme.bgCardElevated)
+            border.color: warning ? CompanyTheme.warning : "transparent"
+            border.width: 1
+
+            Text {
+                anchors.centerIn: parent
+                text: presetBtn.label
+                color: presetBtn.warning ? CompanyTheme.warning : CompanyTheme.textPrimary
+                font.pointSize: CompanyTheme.fontSmall
+                font.bold: true
+            }
+
+            MouseArea {
+                id: presetMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: presetBtn.clicked()
+            }
+        }
+
         ColumnLayout {
             id: gimbalPanelCol
             anchors.centerIn: parent
-            width: parent.width - 16
+            width: parent.width - 20
             spacing: 8
 
             // Header: Title & Close
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 6
+                spacing: 8
 
-                IconVector { name: "sliders"; size: 13; color: CompanyTheme.djiCyan }
+                IconVector { name: "sliders"; size: 13; color: CompanyTheme.primary }
                 Text {
                     text: qsTr("GIMBAL CONTROL")
                     color: CompanyTheme.textPrimary
                     font.bold: true
-                    font.pointSize: CompanyTheme.fontTiny
-                    font.letterSpacing: 0.8
+                    font.pointSize: CompanyTheme.fontSmall
+                    font.letterSpacing: 1
                     Layout.fillWidth: true
                 }
-                Text {
-                    text: "✕"
-                    color: CompanyTheme.textMuted
-                    font.pointSize: 10
-                    font.bold: true
+                // Connection status: green when a gimbal is available, amber when not
+                Rectangle {
+                    readonly property bool connected: !!gimbalControlPanel._activeGimbal || CompanyTelemetry.payloadGimbalAvailable
+                    Layout.preferredWidth: 10
+                    Layout.preferredHeight: 10
+                    radius: 5
+                    color: connected ? CompanyTheme.success : CompanyTheme.warning
+
                     MouseArea {
+                        id: gimbalStatusMouse
                         anchors.fill: parent
+                        anchors.margins: -6
+                        hoverEnabled: true
+                    }
+
+                    ToolTip.visible: gimbalStatusMouse.containsMouse
+                    ToolTip.text: connected ? qsTr("Gimbal connected") : qsTr("Gimbal not connected")
+                }
+                Rectangle {
+                    Layout.preferredWidth: 24
+                    Layout.preferredHeight: 24
+                    radius: 6
+                    color: closeGimbalMouse.containsMouse ? CompanyTheme.tintSoft : "transparent"
+                    Text {
+                        anchors.centerIn: parent
+                        text: "✕"
+                        color: CompanyTheme.textSecondary
+                        font.pointSize: 11
+                    }
+                    MouseArea {
+                        id: closeGimbalMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         onClicked: root.showGimbalPad = false
                     }
                 }
             }
 
-            // Slew Speed Selector (Precision vs Rapid)
+            // Live readout: PAN (relative to the nose), TILT, YAW (absolute heading)
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 3
-
-                Repeater {
-                    model: [
-                        { id: "FINE", label: "FINE 5°/s" },
-                        { id: "NORM", label: "NORM 15°/s" },
-                        { id: "FAST", label: "FAST 25°/s" }
-                    ]
-                    delegate: Rectangle {
-                        id: slewPill
-                        required property var modelData
-                        readonly property bool isCur: gimbalControlPanel.slewMode === modelData.id
-                        Layout.fillWidth: true
-                        height: 20
-                        radius: 3
-                        color: isCur ? CompanyTheme.djiBlue : (slewM.containsMouse ? CompanyTheme.bgCardHover : CompanyTheme.bgCardSecondary)
-                        border.color: isCur ? CompanyTheme.djiCyan : CompanyTheme.borderCard
-                        border.width: 1
-
-                        Text {
-                            anchors.centerIn: parent
-                            text: slewPill.modelData.label
-                            color: isCur ? "#FFFFFF" : CompanyTheme.textSecondary
-                            font.pointSize: 6
-                            font.bold: isCur
-                        }
-
-                        MouseArea {
-                            id: slewM
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: gimbalControlPanel.slewMode = slewPill.modelData.id
-                        }
-                    }
-                }
+                spacing: 8
+                AxisTile { label: qsTr("PAN");  value: CompanyTelemetry.gimbalBodyYawStr }
+                AxisTile { label: qsTr("TILT"); value: CompanyTelemetry.gimbalPitchStr }
+                AxisTile { label: qsTr("YAW");  value: CompanyTelemetry.gimbalYawStr }
             }
 
-            // Live Telemetry Readout (Pitch / Yaw / Roll)
-            Rectangle {
-                Layout.fillWidth: true
-                height: 24
-                radius: 3
-                color: CompanyTheme.bgCard
-                border.color: CompanyTheme.borderCard
-                border.width: 1
-
-                RowLayout {
-                    anchors.centerIn: parent
-                    spacing: 8
-                    Text {
-                        text: "PITCH: " + CompanyTelemetry.gimbalPitchStr
-                        color: CompanyTheme.djiCyan
-                        font.pointSize: 7.5
-                        font.bold: true
-                        font.family: CompanyTheme.fontMono
-                    }
-                    Text {
-                        text: "YAW: " + CompanyTelemetry.gimbalBodyYawStr
-                        color: CompanyTheme.textPrimary
-                        font.pointSize: 7.5
-                        font.bold: true
-                        font.family: CompanyTheme.fontMono
-                    }
-                    Text {
-                        text: "R: " + CompanyTelemetry.gimbalRollStr
-                        color: CompanyTheme.textSecondary
-                        font.pointSize: 7.5
-                        font.family: CompanyTheme.fontMono
-                    }
-                }
-            }
-
-            // D-Pad Cross (Pan Left/Right, Tilt Up/Down)
+            // Direction pad: tilt up/down, pan left/right, center
             GridLayout {
                 Layout.alignment: Qt.AlignHCenter
                 columns: 3
                 rowSpacing: 4
                 columnSpacing: 4
 
-                Item { width: 40; height: 36 }
-
-                // Tilt Up (Pitch Up)
-                Rectangle {
-                    width: 40; height: 36; radius: 3
-                    color: upM.containsMouse ? CompanyTheme.djiBlue : CompanyTheme.bgCardSecondary
-                    border.color: upM.containsMouse ? CompanyTheme.djiCyan : CompanyTheme.borderCard; border.width: 1
-                    Column {
-                        anchors.centerIn: parent
-                        spacing: 1
-                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: "▲"; color: "#FFFFFF"; font.pointSize: 9 }
-                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: qsTr("UP"); color: "#FFFFFF"; font.pointSize: 6; font.bold: true }
-                    }
-                    MouseArea {
-                        id: upM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                        onPressed: gimbalControlPanel.sendGimbalMove(gimbalControlPanel.pitchSpeed, 0, true)
-                        onReleased: gimbalControlPanel.sendGimbalMove(0, 0, true)
-                    }
+                Item { width: 42; height: 38 }
+                PadArrowButton {
+                    arrowRotation: 0
+                    onSlewStarted: gimbalControlPanel.sendGimbalMove(gimbalControlPanel.pitchSpeed, 0, true)
+                    onSlewStopped: gimbalControlPanel.sendGimbalMove(0, 0, true)
                 }
+                Item { width: 42; height: 38 }
 
-                Item { width: 40; height: 36 }
-
-                // Pan Left (Yaw Left)
-                Rectangle {
-                    width: 40; height: 36; radius: 3
-                    color: leftM.containsMouse ? CompanyTheme.djiBlue : CompanyTheme.bgCardSecondary
-                    border.color: leftM.containsMouse ? CompanyTheme.djiCyan : CompanyTheme.borderCard; border.width: 1
-                    Column {
-                        anchors.centerIn: parent
-                        spacing: 1
-                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: "◀"; color: "#FFFFFF"; font.pointSize: 9 }
-                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: qsTr("PAN L"); color: "#FFFFFF"; font.pointSize: 6; font.bold: true }
-                    }
-                    MouseArea {
-                        id: leftM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                        onPressed: gimbalControlPanel.sendGimbalMove(0, -gimbalControlPanel.panSpeed, true)
-                        onReleased: gimbalControlPanel.sendGimbalMove(0, 0, true)
-                    }
+                PadArrowButton {
+                    arrowRotation: 270
+                    onSlewStarted: gimbalControlPanel.sendGimbalMove(0, -gimbalControlPanel.panSpeed, true)
+                    onSlewStopped: gimbalControlPanel.sendGimbalMove(0, 0, true)
                 }
-
-                // Center
                 Rectangle {
-                    width: 40; height: 36; radius: 3
-                    color: centerM.containsMouse ? CompanyTheme.djiBlueHover : CompanyTheme.djiBlue
-                    border.color: CompanyTheme.djiCyan; border.width: 1
+                    width: 42
+                    height: 38
+                    radius: 8
+                    color: centerM.pressed ? Qt.darker(CompanyTheme.primary, 1.3) : (centerM.containsMouse ? CompanyTheme.primaryHover : CompanyTheme.primary)
                     Column {
                         anchors.centerIn: parent
-                        spacing: 1
-                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: "●"; color: "#FFFFFF"; font.pointSize: 8 }
-                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: qsTr("CTR"); color: "#FFFFFF"; font.pointSize: 6; font.bold: true }
+                        spacing: 3
+                        Rectangle {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: 10; height: 10; radius: 5
+                            color: "transparent"
+                            border.color: CompanyTheme.textLight
+                            border.width: 2
+                        }
+                        Text {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            text: qsTr("CENTER")
+                            color: CompanyTheme.textLight
+                            font.pointSize: 6
+                            font.bold: true
+                        }
                     }
                     MouseArea {
-                        id: centerM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                        id: centerM
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
                         onClicked: gimbalControlPanel.centerGimbalPos()
                     }
                 }
-
-                // Pan Right (Yaw Right)
-                Rectangle {
-                    width: 40; height: 36; radius: 3
-                    color: rightM.containsMouse ? CompanyTheme.djiBlue : CompanyTheme.bgCardSecondary
-                    border.color: rightM.containsMouse ? CompanyTheme.djiCyan : CompanyTheme.borderCard; border.width: 1
-                    Column {
-                        anchors.centerIn: parent
-                        spacing: 1
-                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: "▶"; color: "#FFFFFF"; font.pointSize: 9 }
-                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: qsTr("PAN R"); color: "#FFFFFF"; font.pointSize: 6; font.bold: true }
-                    }
-                    MouseArea {
-                        id: rightM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                        onPressed: gimbalControlPanel.sendGimbalMove(0, gimbalControlPanel.panSpeed, true)
-                        onReleased: gimbalControlPanel.sendGimbalMove(0, 0, true)
-                    }
+                PadArrowButton {
+                    arrowRotation: 90
+                    onSlewStarted: gimbalControlPanel.sendGimbalMove(0, gimbalControlPanel.panSpeed, true)
+                    onSlewStopped: gimbalControlPanel.sendGimbalMove(0, 0, true)
                 }
 
-                Item { width: 40; height: 36 }
-
-                // Tilt Down (Pitch Down)
-                Rectangle {
-                    width: 40; height: 36; radius: 3
-                    color: downM.containsMouse ? CompanyTheme.djiBlue : CompanyTheme.bgCardSecondary
-                    border.color: downM.containsMouse ? CompanyTheme.djiCyan : CompanyTheme.borderCard; border.width: 1
-                    Column {
-                        anchors.centerIn: parent
-                        spacing: 1
-                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: "▼"; color: "#FFFFFF"; font.pointSize: 9 }
-                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: qsTr("DOWN"); color: "#FFFFFF"; font.pointSize: 6; font.bold: true }
-                    }
-                    MouseArea {
-                        id: downM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                        onPressed: gimbalControlPanel.sendGimbalMove(-gimbalControlPanel.pitchSpeed, 0, true)
-                        onReleased: gimbalControlPanel.sendGimbalMove(0, 0, true)
-                    }
+                Item { width: 42; height: 38 }
+                PadArrowButton {
+                    arrowRotation: 180
+                    onSlewStarted: gimbalControlPanel.sendGimbalMove(-gimbalControlPanel.pitchSpeed, 0, true)
+                    onSlewStopped: gimbalControlPanel.sendGimbalMove(0, 0, true)
                 }
-
-                Item { width: 40; height: 36 }
+                Item { width: 42; height: 38 }
             }
 
-            // Camera Angle Presets
-            Text {
-                text: qsTr("CAMERA ANGLE PRESETS")
-                color: CompanyTheme.textMuted
-                font.pointSize: 6.5
-                font.bold: true
-                font.letterSpacing: 0.5
-            }
-
-            RowLayout {
+            // Compass direction
+            ColumnLayout {
                 Layout.fillWidth: true
-                spacing: 4
+                spacing: 6
 
-                Rectangle {
-                    Layout.fillWidth: true; height: 24; radius: 3
-                    color: horizM.containsMouse ? CompanyTheme.djiBlue : CompanyTheme.bgCardSecondary
-                    border.color: CompanyTheme.borderCard; border.width: 1
-                    Text { anchors.centerIn: parent; text: "0° LEVEL"; color: "#FFFFFF"; font.pointSize: 7; font.bold: true }
-                    MouseArea {
-                        id: horizM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                        onClicked: gimbalControlPanel.sendGimbalMove(0, 0, false)
-                    }
+                Text {
+                    text: isNaN(CompanyTelemetry.heldDirection) ? qsTr("COMPASS DIRECTION")
+                          : qsTr("HOLDING %1° FROM NORTH").arg(Math.round(CompanyTelemetry.heldDirection) % 360)
+                    color: isNaN(CompanyTelemetry.heldDirection) ? CompanyTheme.textSecondary : CompanyTheme.success
+                    font.pointSize: CompanyTheme.fontTiny
+                    font.bold: true
+                    font.letterSpacing: 1
                 }
-
-                Rectangle {
-                    Layout.fillWidth: true; height: 24; radius: 3
-                    color: tactM.containsMouse ? CompanyTheme.djiBlue : CompanyTheme.bgCardSecondary
-                    border.color: CompanyTheme.borderCard; border.width: 1
-                    Text { anchors.centerIn: parent; text: "-45° TACT"; color: "#FFFFFF"; font.pointSize: 7; font.bold: true }
-                    MouseArea {
-                        id: tactM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                        onClicked: gimbalControlPanel.sendGimbalMove(-45, 0, false)
-                    }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    AngleInput { id: directionInput; hint: qsTr("0–360°") }
+                    AngleInput { id: tiltInput; hint: qsTr("Tilt") }
+                    ReadingsButton { label: qsTr("Point"); selected: true; onClicked: gimbalControlPanel.pointToEntered() }
                 }
-
-                Rectangle {
-                    Layout.fillWidth: true; height: 24; radius: 3
-                    color: nadirM.containsMouse ? CompanyTheme.djiBlue : CompanyTheme.bgCardSecondary
-                    border.color: CompanyTheme.borderCard; border.width: 1
-                    Text { anchors.centerIn: parent; text: "-90° NADIR"; color: "#FFFFFF"; font.pointSize: 7; font.bold: true }
-                    MouseArea {
-                        id: nadirM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                        onClicked: gimbalControlPanel.sendGimbalMove(-90, 0, false)
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    SettingsSwitch {
+                        id: holdSwitch
+                        checked: true
+                        onToggled: {
+                            checked = !checked
+                            if (!checked && !isNaN(CompanyTelemetry.heldDirection) && !root.cameraLocked()) CompanyTelemetry.endGimbalHold()
+                        }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: qsTr("Hold while the drone turns")
+                        color: CompanyTheme.textSecondary
+                        font.pointSize: CompanyTheme.fontTiny
+                        elide: Text.ElideRight
                     }
                 }
             }
 
-            // Hotkey Hint
+            // Slew speed
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 6
+
+                Text {
+                    text: qsTr("SLEW SPEED")
+                    color: CompanyTheme.textSecondary
+                    font.pointSize: CompanyTheme.fontTiny
+                    font.bold: true
+                    font.letterSpacing: 1
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: 26
+                    radius: height / 2
+                    color: CompanyTheme.bgInput
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.margins: 3
+                        spacing: 2
+
+                        Repeater {
+                            model: [
+                                { id: "FINE", label: qsTr("5°/s") },
+                                { id: "NORM", label: qsTr("15°/s") },
+                                { id: "FAST", label: qsTr("25°/s") }
+                            ]
+                            delegate: Rectangle {
+                                id: slewPill
+                                required property var modelData
+                                readonly property bool isCur: gimbalControlPanel.slewMode === modelData.id
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                radius: height / 2
+                                color: isCur ? CompanyTheme.primary : (slewM.containsMouse ? CompanyTheme.tintSoft : "transparent")
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: slewPill.modelData.label
+                                    color: slewPill.isCur ? CompanyTheme.textLight : CompanyTheme.textSecondary
+                                    font.pointSize: CompanyTheme.fontTiny
+                                    font.weight: slewPill.isCur ? Font.Bold : Font.DemiBold
+                                }
+
+                                MouseArea {
+                                    id: slewM
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: gimbalControlPanel.slewMode = slewPill.modelData.id
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // The camera's laser rangefinder
+            ColumnLayout {
+                id: laserControl
+                readonly property var payload: CompanyTelemetry._payloadIface
+                readonly property int rateHz: payload !== null ? payload.laserRateHz : -1
+
+                Layout.fillWidth: true
+                visible: payload !== null && payload.laserSwitchable
+                spacing: 6
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    Text {
+                        text: qsTr("LASER")
+                        color: CompanyTheme.textSecondary
+                        font.pointSize: CompanyTheme.fontTiny
+                        font.bold: true
+                        font.letterSpacing: 1
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignRight
+                        text: laserControl.payload === null || !laserControl.payload.cameraConnected ? qsTr("No camera")
+                              : laserControl.payload.laserPending ? qsTr("Waiting for camera…")
+                              : laserControl.rateHz > 0 ? qsTr("On")
+                              : laserControl.rateHz === 0 ? "" : qsTr("Not reported")
+                        color: laserControl.payload !== null && laserControl.payload.laserMayBeOn ? CompanyTheme.warning
+                                                                                                 : CompanyTheme.textMuted
+                        font.pointSize: CompanyTheme.fontTiny
+                        elide: Text.ElideRight
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+
+                    Repeater {
+                        model: [0, 1, 4, 10]
+                        delegate: ReadingsButton {
+                            required property int modelData
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 1
+                            label: modelData === 0 ? qsTr("Off") : qsTr("%1 Hz").arg(modelData)
+                            selected: laserControl.rateHz === modelData && !laserControl.payload.laserPending
+                            onClicked: laserControl.payload.setLaserRate(modelData)
+                        }
+                    }
+                }
+            }
+
+            // What a double-click on the video does
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: CompanyTelemetry._hasRealPayload
+                spacing: 6
+
+                Text {
+                    text: qsTr("DOUBLE-CLICK ON VIDEO")
+                    color: CompanyTheme.textSecondary
+                    font.pointSize: CompanyTheme.fontTiny
+                    font.bold: true
+                    font.letterSpacing: 1
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+
+                    ReadingsButton {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        label: qsTr("Center")
+                        selected: !gimbalControlPanel.trackOnClick
+                        onClicked: gimbalControlPanel.trackOnClick = false
+                    }
+                    ReadingsButton {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        label: qsTr("Track")
+                        selected: gimbalControlPanel.trackOnClick
+                        onClicked: gimbalControlPanel.trackOnClick = true
+                    }
+                }
+            }
+
+            // Tilt presets
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 6
+
+                Text {
+                    text: qsTr("TILT PRESETS")
+                    color: CompanyTheme.textSecondary
+                    font.pointSize: CompanyTheme.fontTiny
+                    font.bold: true
+                    font.letterSpacing: 1
+                }
+
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: 2
+                    rowSpacing: 4
+                    columnSpacing: 4
+
+                    PresetButton { label: qsTr("0° Level");      onClicked: gimbalControlPanel.movePreset(0, NaN) }
+                    PresetButton { label: qsTr("−45° Tactical"); onClicked: gimbalControlPanel.movePreset(-45, NaN) }
+                    PresetButton { label: qsTr("−90° Nadir");    onClicked: gimbalControlPanel.movePreset(-90, NaN) }
+                    PresetButton {
+                        id: resetPreset
+                        label: qsTr("Reset")
+                        warning: true
+                        onClicked: {
+                            if (root.cameraLocked()) return
+                            gimbalControlPanel.lastMove = null
+                            CompanyTelemetry.resetGimbal()
+                        }
+                        ToolTip.visible: resetPreset.hovered
+                        ToolTip.delay: 300
+                        ToolTip.text: qsTr("Stop movement and return the gimbal to 0° pitch / 0° yaw (forward)")
+                    }
+                }
+            }
+
+            // Pan presets
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 6
+
+                Text {
+                    text: qsTr("PAN PRESETS")
+                    color: CompanyTheme.textSecondary
+                    font.pointSize: CompanyTheme.fontTiny
+                    font.bold: true
+                    font.letterSpacing: 1
+                }
+
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: 2
+                    rowSpacing: 4
+                    columnSpacing: 4
+
+                    PresetButton { label: qsTr("Left 90°");  onClicked: gimbalControlPanel.movePreset(NaN, -90) }
+                    PresetButton { label: qsTr("Right 90°"); onClicked: gimbalControlPanel.movePreset(NaN, 90) }
+                    PresetButton { label: qsTr("Forward");   onClicked: gimbalControlPanel.movePreset(NaN, 0) }
+                    PresetButton {
+                        label: qsTr("Behind")
+                        onClicked: {
+                            // Turns the shorter way round
+                            var angles = root.currentGimbalAngles()
+                            gimbalControlPanel.movePreset(NaN, angles && angles.yaw < 0 ? -180 : 180)
+                        }
+                    }
+                }
+            }
+
+            // Saved positions
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 6
+
+                RowLayout {
+                    Layout.fillWidth: true
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: gimbalControlPanel.savingPosition ? qsTr("CHOOSE A SLOT") : qsTr("SAVED POSITIONS")
+                        color: gimbalControlPanel.savingPosition ? CompanyTheme.warning : CompanyTheme.textSecondary
+                        font.pointSize: CompanyTheme.fontTiny
+                        font.bold: true
+                        font.letterSpacing: 1
+                    }
+                    ReadingsButton {
+                        implicitHeight: 22
+                        label: gimbalControlPanel.savingPosition ? qsTr("Cancel") : qsTr("Save")
+                        selected: gimbalControlPanel.savingPosition
+                        onClicked: gimbalControlPanel.savingPosition = !gimbalControlPanel.savingPosition
+                    }
+                }
+
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: 2
+                    rowSpacing: 4
+                    columnSpacing: 4
+
+                    Repeater {
+                        model: 4
+
+                        delegate: PresetButton {
+                            id: slotButton
+                            required property int index
+                            readonly property var position: gimbalControlPanel.savedPositions[index] || null
+                            Layout.preferredWidth: 1
+                            label: (index + 1) + " · " + (position ? qsTr("P%1° T%2°").arg(Math.round(position.yaw)).arg(Math.round(position.pitch)) : qsTr("empty"))
+                            warning: gimbalControlPanel.savingPosition
+                            onClicked: gimbalControlPanel.savingPosition ? gimbalControlPanel.savePosition(index)
+                                                                         : gimbalControlPanel.recallPosition(index)
+                            ToolTip.visible: hovered && position !== null
+                            ToolTip.delay: 300
+                            ToolTip.text: qsTr("Pan, tilt and zoom")
+                        }
+                    }
+                }
+            }
+
+            // Hotkey hint
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: 1
+                color: CompanyTheme.borderCard
+            }
             Text {
-                Layout.alignment: Qt.AlignHCenter
-                text: qsTr("Keys: ↑/↓/←/→ or WASD | C: Ctr | N: Nadir")
-                color: CompanyTheme.textMuted
-                font.pointSize: 6.5
+                Layout.fillWidth: true
+                text: qsTr("Keys: ↑↓←→ / WASD · C center · N nadir · X reset")
+                color: CompanyTheme.textSecondary
+                font.pointSize: 7
+                wrapMode: Text.WordWrap
+                horizontalAlignment: Text.AlignHCenter
             }
         }
     }
@@ -2329,25 +2671,28 @@ Item {
         id: modeToolbar
         anchors.top: parent.top
         anchors.topMargin: root._isNarrow ? 48 : CompanyTheme.spacingMd
-        anchors.left: root._isNarrow ? parent.left : undefined
-        anchors.leftMargin: root._isNarrow ? CompanyTheme.spacingMd : 0
-        anchors.horizontalCenter: root._isNarrow ? undefined : parent.horizontalCenter
+        // Not anchored: switching between left and centre anchors while resizing leaves the bar stretched
+        x: root._isNarrow ? CompanyTheme.spacingMd : (parent.width - width) / 2
+        width: implicitWidth
         z: 30
-        height: 28
-        radius: CompanyTheme.radiusSm
+        height: 34
+        radius: height / 2
         color: CompanyTheme.bgGlass
-        border.color: CompanyTheme.borderGlass
-        border.width: 1
-        implicitWidth: toolbarLayout.implicitWidth + 4
+        implicitWidth: toolbarLayout.implicitWidth + 8
 
         RowLayout {
             id: toolbarLayout
             anchors.fill: parent
-            anchors.margins: 2
-            spacing: 3
+            anchors.margins: 4
+            spacing: 2
 
             Repeater {
-                model: [
+                model: root._vioUi ? [
+                    { id: "EO",   label: qsTr("NORMAL / EO") },
+                    { id: "IR",   label: qsTr("IR CAMERA") },
+                    { id: "DUAL", label: qsTr("DUAL SPLIT") },
+                    { id: "PIP",  label: qsTr("PIP") }
+                ] : [
                     { id: "EO_CAMERA",      label: qsTr("NORMAL / EO") },
                     { id: "IR_CAMERA",      label: qsTr("IR CAMERA") },
                     { id: "THERMAL_CAMERA", label: qsTr("THERMAL") },
@@ -2359,20 +2704,17 @@ Item {
                     id: modeBtn
                     required property var modelData
 
-                    readonly property bool isSelected: root.currentMode === modeBtn.modelData.id || (modeBtn.modelData.id === "EO_CAMERA" && root.currentMode === "RGB_ONLY") || (modeBtn.modelData.id === "THERMAL_CAMERA" && root.currentMode === "THERMAL_ONLY")
+                    readonly property bool isSelected: root._vioUi ? root._isVioViewSelected(modeBtn.modelData.id) : root.currentMode === modeBtn.modelData.id || (modeBtn.modelData.id === "EO_CAMERA" && root.currentMode === "RGB_ONLY") || (modeBtn.modelData.id === "THERMAL_CAMERA" && root.currentMode === "THERMAL_ONLY")
                     readonly property bool isHovered: modeMouseArea.containsMouse
 
-                    Layout.preferredWidth: root._isNarrow ? 76 : 94
+                    Layout.preferredWidth: root._isNarrow ? 90 : 94
                     Layout.fillHeight: true
-                    radius: CompanyTheme.radiusSm - 1
+                    radius: height / 2
                     color: {
                         if (modeBtn.isSelected) return CompanyTheme.djiBlue
                         if (modeBtn.isHovered) return CompanyTheme.bgCardHover
                         return "transparent"
                     }
-
-                    border.color: modeBtn.isSelected ? CompanyTheme.djiCyan : "transparent"
-                    border.width: 1
 
                     RowLayout {
                         anchors.centerIn: parent
@@ -2388,8 +2730,8 @@ Item {
                         Text {
                             text: modeBtn.modelData.label
                             color: modeBtn.isSelected ? "#FFFFFF" : (modeBtn.isHovered ? CompanyTheme.textPrimary : CompanyTheme.textSecondary)
-                            font.pointSize: 7
-                            font.bold: modeBtn.isSelected
+                            font.pointSize: 7.5
+                            font.weight: modeBtn.isSelected ? Font.Bold : Font.DemiBold
                             font.letterSpacing: 0.5
                         }
                     }
@@ -2400,6 +2742,10 @@ Item {
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         onClicked: {
+                            if (root._vioUi) {
+                                root.selectVioView(modeBtn.modelData.id)
+                                return
+                            }
                             root.currentMode = modeBtn.modelData.id
                             var vs = QGroundControl.settingsManager.videoSettings
                             if (modeBtn.modelData.id === "EO_CAMERA" || modeBtn.modelData.id === "RGB_ONLY") {
@@ -2490,6 +2836,117 @@ Item {
         }
     }
 
+    // ========================================================================
+    // VIO IR PALETTE BAR (camera-side palette; shown when the view contains IR)
+    // ========================================================================
+    Rectangle {
+        id: vioPaletteBar
+        readonly property string _view: root._payload ? root._payload.cameraView : ""
+        visible: root._vioUi && (_view === "IR" || _view === "DUAL" || _view === "PIP" || _view === "PIP_IR")
+        // Top-left, just below DashboardView's MAP / CAMERA switcher (narrow: below the left-stacked mode bar)
+        anchors.top: root._isNarrow ? modeToolbar.bottom : parent.top
+        anchors.topMargin: root._isNarrow ? 6 : 60
+        anchors.left: parent.left
+        anchors.leftMargin: CompanyTheme.spacingMd
+        z: 30
+        height: 30
+        radius: height / 2
+        color: CompanyTheme.bgGlass
+        implicitWidth: paletteLayout.implicitWidth + 8
+
+        RowLayout {
+            id: paletteLayout
+            anchors.fill: parent
+            anchors.margins: 4
+            spacing: 2
+
+            Repeater {
+                model: [
+                    { id: "WHITE_HOT", label: qsTr("WHITE HOT") },
+                    { id: "BLACK_HOT", label: qsTr("BLACK HOT") },
+                    { id: "THERMAL",   label: qsTr("THERMAL") }
+                ]
+
+                delegate: Rectangle {
+                    id: paletteBtn
+                    required property var modelData
+                    readonly property bool isSelected: root._payload !== null && root._payload.thermalPalette === paletteBtn.modelData.id
+
+                    Layout.preferredWidth: 80
+                    Layout.fillHeight: true
+                    radius: height / 2
+                    color: paletteBtn.isSelected ? CompanyTheme.djiBlue : (paletteMouseArea.containsMouse ? CompanyTheme.bgCardHover : "transparent")
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: paletteBtn.modelData.label
+                        color: paletteBtn.isSelected ? "#FFFFFF" : CompanyTheme.textSecondary
+                        font.pointSize: 6.5
+                        font.weight: paletteBtn.isSelected ? Font.Bold : Font.DemiBold
+                    }
+
+                    MouseArea {
+                        id: paletteMouseArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.selectVioPalette(paletteBtn.modelData.id, paletteBtn.modelData.label)
+                    }
+                }
+            }
+
+            Rectangle {
+                id: pipSwapBtn
+                visible: vioPaletteBar._view === "PIP" || vioPaletteBar._view === "PIP_IR"
+                Layout.preferredWidth: 60
+                Layout.fillHeight: true
+                radius: height / 2
+                color: pipSwapMouseArea.containsMouse ? CompanyTheme.bgCardHover : CompanyTheme.tintSoft
+
+                Text {
+                    anchors.centerIn: parent
+                    text: qsTr("SWAP")
+                    color: CompanyTheme.textPrimary
+                    font.pointSize: 6.5
+                    font.bold: true
+                }
+
+                MouseArea {
+                    id: pipSwapMouseArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.selectVioView(vioPaletteBar._view === "PIP" ? "PIP_IR" : "PIP")
+                }
+            }
+        }
+    }
+
+    // VIO payload link status (MAVLink heartbeat from the camera over the IP radio)
+    Rectangle {
+        id: vioLinkLostBanner
+        visible: root._vioUi && root._payload !== null && !root._payload.cameraConnected
+        anchors.top: modeToolbar.bottom
+        anchors.topMargin: 8
+        anchors.horizontalCenter: modeToolbar.horizontalCenter
+        z: 30
+        height: 26
+        width: linkLostText.implicitWidth + 28
+        radius: height / 2
+        color: Qt.rgba(0.89, 0.075, 0.106, 0.85)
+
+        Text {
+            id: linkLostText
+            anchors.centerIn: parent
+            text: (vioPaletteBar._view === "DUAL" || vioPaletteBar._view === "PIP" || vioPaletteBar._view === "PIP_IR")
+                  ? qsTr("CAMERA LINK LOST - SPLIT / PIP ARE MADE BY THE CAMERA, WAITING FOR CAMERA")
+                  : qsTr("CAMERA LINK LOST - VIEW / PALETTE / CAM REC UNAVAILABLE")
+            color: "#FFFFFF"
+            font.pointSize: CompanyTheme.fontTiny
+            font.bold: true
+        }
+    }
+
     // Quick Video Stream Configuration Popup
     Popup {
         id: streamPopup
@@ -2503,9 +2960,9 @@ Item {
 
         background: Rectangle {
             color: CompanyTheme.bgSidebar
-            radius: CompanyTheme.radiusMd
+            radius: 14
             border.color: CompanyTheme.borderCard
-            border.width: 1
+            border.width: 0
         }
 
         contentItem: ColumnLayout {
@@ -2527,7 +2984,7 @@ Item {
                 }
             }
 
-            Rectangle { Layout.fillWidth: true; height: 1; color: CompanyTheme.borderCard }
+            Rectangle { Layout.fillWidth: true; height: 1; color: CompanyTheme.tintSoft }
 
             Text {
                 text: qsTr("Protocol / Source")
@@ -2550,16 +3007,14 @@ Item {
                         readonly property bool isCur: QGroundControl.settingsManager.videoSettings.videoSource.rawValue === modelData.val
                         Layout.fillWidth: true
                         height: 26
-                        radius: CompanyTheme.radiusSm
-                        color: isCur ? CompanyTheme.primaryDim : CompanyTheme.bgInput
-                        border.color: isCur ? CompanyTheme.primary : CompanyTheme.borderCard
-                        border.width: 1
+                        radius: height / 2
+                        color: isCur ? CompanyTheme.primary : CompanyTheme.tintSoft
 
                         Text {
                             anchors.centerIn: parent
                             text: modelData.label
-                            color: isCur ? CompanyTheme.primary : CompanyTheme.textSecondary
-                            font.bold: isCur
+                            color: isCur ? CompanyTheme.textLight : CompanyTheme.textSecondary
+                            font.weight: isCur ? Font.Bold : Font.DemiBold
                             font.pointSize: CompanyTheme.fontTiny
                         }
 
@@ -2587,7 +3042,7 @@ Item {
                 Rectangle {
                     Layout.fillWidth: true
                     height: 30
-                    radius: CompanyTheme.radiusSm
+                    radius: 10
                     color: CompanyTheme.bgInput
                     border.color: CompanyTheme.borderCard
                     border.width: 1
@@ -2606,16 +3061,15 @@ Item {
                 }
 
                 RowLayout {
+                    visible: !root._vioUi
                     Layout.fillWidth: true
                     spacing: 6
 
                     Rectangle {
                         Layout.fillWidth: true
                         height: 24
-                        radius: CompanyTheme.radiusSm
-                        color: CompanyTheme.bgCardSecondary
-                        border.color: CompanyTheme.borderCard
-                        border.width: 1
+                        radius: height / 2
+                        color: CompanyTheme.tintSoft
 
                         Text {
                             anchors.centerIn: parent
@@ -2643,10 +3097,8 @@ Item {
                     Rectangle {
                         Layout.fillWidth: true
                         height: 24
-                        radius: CompanyTheme.radiusSm
-                        color: CompanyTheme.bgCardSecondary
-                        border.color: CompanyTheme.borderCard
-                        border.width: 1
+                        radius: height / 2
+                        color: CompanyTheme.tintSoft
 
                         Text {
                             anchors.centerIn: parent
@@ -2675,20 +3127,19 @@ Item {
                 }
 
                 RowLayout {
+                    visible: !root._vioUi
                     Layout.fillWidth: true
                     spacing: 6
 
                     Rectangle {
                         Layout.fillWidth: true
                         height: 24
-                        radius: CompanyTheme.radiusSm
-                        color: CompanyTheme.bgCardSecondary
-                        border.color: CompanyTheme.borderCard
-                        border.width: 1
+                        radius: height / 2
+                        color: CompanyTheme.tintSoft
 
                         Text {
                             anchors.centerIn: parent
-                            text: qsTr("Skydroid RTSP (192.168.144.108)")
+                            text: qsTr("Gremsy RTSP (%1)").arg(AddressBook.cameraHost || "192.168.144.240")
                             color: CompanyTheme.primary
                             font.pointSize: CompanyTheme.fontTiny
                         }
@@ -2697,7 +3148,7 @@ Item {
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
                                 var vs = QGroundControl.settingsManager.videoSettings
-                                vs.rtspUrl.rawValue = "rtsp://192.168.144.108:554/stream=0"
+                                vs.rtspUrl.rawValue = "rtsp://" + (AddressBook.cameraHost || "192.168.144.240") + ":554/stream=0"
                                 QGroundControl.videoManager.stopVideo()
                                 QGroundControl.videoManager.startVideo()
                             }
@@ -2707,10 +3158,8 @@ Item {
                     Rectangle {
                         Layout.fillWidth: true
                         height: 24
-                        radius: CompanyTheme.radiusSm
-                        color: CompanyTheme.bgCardSecondary
-                        border.color: CompanyTheme.borderCard
-                        border.width: 1
+                        radius: height / 2
+                        color: CompanyTheme.tintSoft
 
                         Text {
                             anchors.centerIn: parent
@@ -2737,11 +3186,11 @@ Item {
                 spacing: 4
                 visible: QGroundControl.settingsManager.videoSettings.videoSource.rawValue !== "RTSP Video Stream"
 
-                Text { text: qsTr("UDP Port (Skydroid G30 / Wireless Video)"); color: CompanyTheme.textSecondary; font.pointSize: CompanyTheme.fontTiny }
+                Text { text: qsTr("UDP Port (Wireless Video)"); color: CompanyTheme.textSecondary; font.pointSize: CompanyTheme.fontTiny }
                 Rectangle {
                     Layout.fillWidth: true
                     height: 30
-                    radius: CompanyTheme.radiusSm
+                    radius: 10
                     color: CompanyTheme.bgInput
                     border.color: CompanyTheme.borderCard
                     border.width: 1
@@ -2766,14 +3215,12 @@ Item {
                     Rectangle {
                         Layout.fillWidth: true
                         height: 24
-                        radius: CompanyTheme.radiusSm
-                        color: CompanyTheme.bgCardSecondary
-                        border.color: CompanyTheme.borderCard
-                        border.width: 1
+                        radius: height / 2
+                        color: CompanyTheme.tintSoft
 
                         Text {
                             anchors.centerIn: parent
-                            text: qsTr("Skydroid G30 (Port 5600)")
+                            text: qsTr("UDP Stream (Port 5600)")
                             color: CompanyTheme.primary
                             font.pointSize: CompanyTheme.fontTiny
                         }
@@ -2792,10 +3239,8 @@ Item {
                     Rectangle {
                         Layout.fillWidth: true
                         height: 24
-                        radius: CompanyTheme.radiusSm
-                        color: CompanyTheme.bgCardSecondary
-                        border.color: CompanyTheme.borderCard
-                        border.width: 1
+                        radius: height / 2
+                        color: CompanyTheme.tintSoft
 
                         Text {
                             anchors.centerIn: parent
@@ -2880,7 +3325,7 @@ Item {
     // Operational Feedback Toast Banner
     Rectangle {
         id: toastBanner
-        anchors.top: modeToolbar.bottom
+        anchors.top: vioLinkLostBanner.visible ? vioLinkLostBanner.bottom : modeToolbar.bottom
         anchors.topMargin: CompanyTheme.spacingSm
         anchors.horizontalCenter: parent.horizontalCenter
         z: 95

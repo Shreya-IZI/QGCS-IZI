@@ -5,7 +5,7 @@ Phase 7D Verification Script: UDP Telemetry Output for Chandipur DRDO Evaluation
 Validates:
 1. End-to-end UDP datagram transmission from QGroundControl to a UDP receiver socket.
 2. Live packet schema validation with connected vehicle:
-   - Header with protocol "IZI_TEST_TELEMETRY_V1" and icd_status "PENDING_DRDO_ICD_SPECIFICATION"
+   - Header with protocol "IZI_TEST_TELEMETRY_V2" and icd_status "PENDING_DRDO_ICD_SPECIFICATION"
    - GPS (lat, lon, alt AMSL, alt Rel, satellites, HDOP, VDOP)
    - Autopilot (pitch, roll, yaw, flight mode, armed state)
    - Gimbal (pitch, roll, yaw)
@@ -188,7 +188,7 @@ def main():
 
                 # Check Header
                 hdr = sample_json.get("header", {})
-                test_results["header_protocol"] = (hdr.get("protocol") == "IZI_TEST_TELEMETRY_V1")
+                test_results["header_protocol"] = (hdr.get("protocol") == "IZI_TEST_TELEMETRY_V2")
                 test_results["header_icd_status"] = (hdr.get("icd_status") == "PENDING_DRDO_ICD_SPECIFICATION")
                 test_results["header_timestamp"] = ("timestamp_utc" in hdr)
                 test_results["header_seq"] = (hdr.get("sequence_number") is not None)

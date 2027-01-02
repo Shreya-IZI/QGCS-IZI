@@ -7,6 +7,7 @@ Item {
     implicitHeight: 24
 
     property color color: "#FFFFFF"
+    property color accentColor: color  // Colour of both vertical pillars (the two I's)
     property real lineWidth: 0  // If 0, auto-scaled to width
 
     Canvas {
@@ -36,10 +37,12 @@ Item {
 
             // 1. Left Bar
             var barW = Math.max(1.5, 7.0 * sx);
+            ctx.fillStyle = root.accentColor;
             ctx.fillRect(0, 0, barW, h);
 
             // 2. Right Bar
             ctx.fillRect(w - barW, 0, barW, h);
+            ctx.fillStyle = root.color;
 
             // 3. Top Bar of Z
             ctx.beginPath();
@@ -74,4 +77,5 @@ Item {
     }
 
     onColorChanged: canvas.requestPaint()
+    onAccentColorChanged: canvas.requestPaint()
 }

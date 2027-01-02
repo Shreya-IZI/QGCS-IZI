@@ -285,7 +285,7 @@ void MultiVehicleManager::_sendGCSHeartbeat()
             MAVLinkProtocol::instance()->getComponentId(),
             link->mavlinkChannel(),
             &message,
-            MAV_TYPE_GCS,
+            MAVLinkProtocol::instance()->isSecondaryStation() ? MAV_TYPE_GENERIC : MAV_TYPE_GCS,
             MAV_AUTOPILOT_INVALID,
             MAV_MODE_MANUAL_ARMED,
             0,

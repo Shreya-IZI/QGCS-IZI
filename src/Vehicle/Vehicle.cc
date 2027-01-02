@@ -1394,7 +1394,9 @@ bool Vehicle::sendMessageOnLinkThreadSafe(LinkInterface* link, mavlink_message_t
     _firmwarePlugin->adjustOutgoingMavlinkMessageThreadSafe(this, link, &message);
 
     // Single send chokepoint: LinkInterface re-signs, serializes, and writes.
-    link->sendMessageThreadSafe(message);
+    if (!link->sendMessageThreadSafe(message)) {
+        return false;
+    }
     _messagesSent++;
     emit messagesSentChanged();
 

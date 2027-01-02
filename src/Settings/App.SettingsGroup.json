@@ -110,7 +110,7 @@
             "shortDesc": "Default altitude automatically assigned to new waypoints during mission planning.",
             "longDesc": "This value specifies the default altitude for new items added to a mission.",
             "type": "double",
-            "default": 50.0,
+            "default": 30.0,
             "min": 0.0,
             "units": "vertical m",
             "decimalPlaces": 1,

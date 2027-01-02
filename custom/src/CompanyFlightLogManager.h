@@ -12,6 +12,7 @@
 #include <QtCore/QSettings>
 #include <QtCore/QString>
 #include <QtCore/QTimer>
+#include <QtCore/QVariantList>
 #include <QtQmlIntegration/QtQmlIntegration>
 
 #include "Vehicle.h"
@@ -138,6 +139,7 @@ class CompanyFlightLogManager : public QObject
     Q_PROPERTY(QString             downloadSpeedStr         READ downloadSpeedStr         NOTIFY downloadMetricsChanged)
     Q_PROPERTY(QString             downloadEtaStr           READ downloadEtaStr           NOTIFY downloadMetricsChanged)
     Q_PROPERTY(qreal               downloadPercent          READ downloadPercent          NOTIFY downloadMetricsChanged)
+    Q_PROPERTY(QString             payloadOffloadStatus     READ payloadOffloadStatus     NOTIFY payloadOffloadStatusChanged)
 
     Q_PROPERTY(QmlObjectListModel* logEntries               READ logEntries               CONSTANT)
     Q_PROPERTY(QString             telemetrySavePath        READ telemetrySavePath        CONSTANT)
@@ -169,6 +171,7 @@ public:
     [[nodiscard]] QString downloadSpeedStr() const { return _downloadSpeedStr; }
     [[nodiscard]] QString downloadEtaStr() const { return _downloadEtaStr; }
     [[nodiscard]] qreal   downloadPercent() const { return _downloadPercent; }
+    [[nodiscard]] QString payloadOffloadStatus() const { return _payloadOffloadStatus; }
 
     [[nodiscard]] QmlObjectListModel* logEntries() const { return _logEntriesModel; }
     [[nodiscard]] QString telemetrySavePath() const;
@@ -176,12 +179,15 @@ public:
 
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void downloadSelected();
+    /// Downloads the log of the current flight once the vehicle has landed and finished writing it.
+    Q_INVOKABLE void downloadLogAfterLanding();
     Q_INVOKABLE void selectAll(bool select);
     Q_INVOKABLE void cancel();
     Q_INVOKABLE void openLogDirectory();
     Q_INVOKABLE void openTelemetryDirectory();
     Q_INVOKABLE void setFastEthernetMode(bool enabled);
     Q_INVOKABLE void downloadDirectEthernet(int logId);
+    Q_INVOKABLE void downloadPayloadDataEthernet();
 
 signals:
     void groundTelemetryChanged();
@@ -196,6 +202,7 @@ signals:
     void activeTransportNameChanged();
     void fastEthernetModeChanged();
     void downloadMetricsChanged();
+    void payloadOffloadStatusChanged();
 
 private slots:
     void _handleActiveVehicleChanged(Vehicle *vehicle);
@@ -210,6 +217,8 @@ private slots:
 private:
     void _initGroundTelemetrySettings();
     void _syncWithOnboardController();
+    void _downloadLatestLog();
+    void _finishLatestLogDownload();
     void _triggerOnboardLogDownload(QList<CompanyLogEntry*> entriesToDownload);
     void _verifyDownloadedFiles();
     void _recordDownloadedLog(int uasId, uint logId, const QString &remoteName, qint64 size);
@@ -238,6 +247,7 @@ private:
     QString _downloadSpeedStr;
     QString _downloadEtaStr;
     qreal   _downloadPercent = 0.0;
+    QString _payloadOffloadStatus;
     qint64  _lastBytesDownloaded = 0;
     QElapsedTimer _downloadSpeedTimer;
 
@@ -246,6 +256,15 @@ private:
     bool      _flightWasActive = false;
     int       _retryCount = 0;
 
+    int _latestLogVehicleId = 0;  ///< Vehicle whose newest log is still to be downloaded, 0 for none
+    bool _latestLogDownloading = false;
+    int _latestLogAttempts = 0;
+    int _latestLogUasId = 0;  ///< Vehicle of the running download
+    uint _latestLogId = 0;
+    qint64 _latestLogSize = 0;
+    QDateTime _latestLogRequestedAt;
+
     static constexpr int kMaxDownloadRetries = 3;
-    static constexpr int kPostFlightSyncDelayMs = 2500;
+    /// ArduPilot keeps writing the log for 15 seconds after disarming
+    static constexpr int kPostFlightSyncDelayMs = 20000;
 };

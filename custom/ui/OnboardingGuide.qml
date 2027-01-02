@@ -79,7 +79,7 @@ Item {
     // Fullscreen dimmed backdrop
     Rectangle {
         anchors.fill: parent
-        color: "#E8080A0D"
+        color: CompanyTheme.scrim
 
         MouseArea {
             anchors.fill: parent
@@ -94,21 +94,9 @@ Item {
         anchors.centerIn: parent
         width: Math.min(parent.width - 24, 460)
         height: Math.min(parent.height - 20, 380)
-        radius: 3
-        color: CompanyTheme.bgCard
-        border.color: CompanyTheme.borderActive
-        border.width: 1
+        radius: 18
+        color: CompanyTheme.bgSidebar
         clip: true
-
-        // Thin top accent line
-        Rectangle {
-            anchors.top: parent.top
-            anchors.left: parent.left
-            anchors.right: parent.right
-            height: 2
-            color: CompanyTheme.primary
-            z: 10
-        }
 
         // ---------------------------------------------------------------------
         // Pinned Header
@@ -118,8 +106,8 @@ Item {
             anchors.top: parent.top
             anchors.left: parent.left
             anchors.right: parent.right
-            height: 48
-            color: CompanyTheme.bgCard
+            height: 52
+            color: "transparent"
             z: 5
 
             RowLayout {
@@ -146,17 +134,15 @@ Item {
 
                 // Instant close "✕" button
                 Rectangle {
-                    Layout.preferredWidth: 26
-                    Layout.preferredHeight: 26
-                    radius: 2
-                    color: closeMouse.containsMouse ? CompanyTheme.bgCardHover : "transparent"
-                    border.color: closeMouse.containsMouse ? CompanyTheme.borderActive : "transparent"
-                    border.width: 1
+                    Layout.preferredWidth: 28
+                    Layout.preferredHeight: 28
+                    radius: 14
+                    color: closeMouse.containsMouse ? Qt.darker(CompanyTheme.primary, 1.15) : CompanyTheme.primary
 
                     Text {
                         anchors.centerIn: parent
                         text: "✕"
-                        color: closeMouse.containsMouse ? CompanyTheme.textPrimary : CompanyTheme.textMuted
+                        color: CompanyTheme.textLight
                         font.pointSize: 9
                         font.bold: true
                     }
@@ -176,12 +162,16 @@ Item {
                 anchors.bottom: parent.bottom
                 anchors.left: parent.left
                 anchors.right: parent.right
-                height: 2
-                color: CompanyTheme.borderCard
+                anchors.leftMargin: 16
+                anchors.rightMargin: 16
+                height: 3
+                radius: 1.5
+                color: CompanyTheme.tintSoft
 
                 Rectangle {
                     width: parent.width * (root.currentStep + 1) / root.steps.length
                     height: parent.height
+                    radius: 1.5
                     color: CompanyTheme.primary
 
                     Behavior on width {
@@ -219,10 +209,8 @@ Item {
                     Rectangle {
                         Layout.preferredWidth: 44
                         Layout.preferredHeight: 44
-                        radius: 2
-                        color: CompanyTheme.bgCardSecondary
-                        border.color: CompanyTheme.borderCard
-                        border.width: 1
+                        radius: 12
+                        color: CompanyTheme.primaryDim
 
                         Text {
                             anchors.centerIn: parent
@@ -253,16 +241,14 @@ Item {
                 // Description Box
                 Rectangle {
                     Layout.fillWidth: true
-                    implicitHeight: descText.implicitHeight + 16
-                    radius: 2
-                    color: CompanyTheme.bgCardSecondary
-                    border.color: CompanyTheme.borderSubtle
-                    border.width: 1
+                    implicitHeight: descText.implicitHeight + 20
+                    radius: 12
+                    color: CompanyTheme.tintFaint
 
                     Text {
                         id: descText
                         anchors.fill: parent
-                        anchors.margins: 10
+                        anchors.margins: 12
                         text: root.steps[root.currentStep].body
                         color: CompanyTheme.textSecondary
                         font.pointSize: CompanyTheme.fontSmall
@@ -281,32 +267,28 @@ Item {
             anchors.bottom: parent.bottom
             anchors.left: parent.left
             anchors.right: parent.right
-            height: 48
-            color: CompanyTheme.bgCardSecondary
-            border.color: CompanyTheme.borderCard
-            border.width: 1
+            height: 60
+            color: "transparent"
             z: 5
 
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 12
-                anchors.rightMargin: 12
+                anchors.leftMargin: 16
+                anchors.rightMargin: 16
                 spacing: 8
 
                 // Skip All button
                 Rectangle {
-                    Layout.preferredHeight: 32
-                    implicitWidth: skipText.implicitWidth + 16
-                    radius: 2
-                    color: skipMouseArea.containsMouse ? CompanyTheme.bgCardHover : "transparent"
-                    border.color: skipMouseArea.containsMouse ? CompanyTheme.borderCard : "transparent"
-                    border.width: 1
+                    Layout.preferredHeight: 36
+                    implicitWidth: skipText.implicitWidth + 28
+                    radius: 18
+                    color: skipMouseArea.containsMouse ? CompanyTheme.hoverRed : "transparent"
 
                     Text {
                         id: skipText
                         anchors.centerIn: parent
                         text: qsTr("SKIP")
-                        color: CompanyTheme.textMuted
+                        color: skipMouseArea.containsMouse ? CompanyTheme.textPrimary : CompanyTheme.textMuted
                         font.pointSize: CompanyTheme.fontSmall
                         font.bold: true
                         font.letterSpacing: 0.8
@@ -325,19 +307,17 @@ Item {
 
                 // Back button
                 Rectangle {
-                    Layout.preferredHeight: 32
-                    implicitWidth: backText.implicitWidth + 18
-                    radius: 2
+                    Layout.preferredHeight: 36
+                    implicitWidth: backText.implicitWidth + 32
+                    radius: 18
                     visible: root.currentStep > 0
-                    color: backMouseArea.containsMouse ? CompanyTheme.bgCardHover : CompanyTheme.bgCard
-                    border.color: CompanyTheme.borderCard
-                    border.width: 1
+                    color: backMouseArea.containsMouse ? CompanyTheme.hoverRed : CompanyTheme.tintSoft
 
                     Text {
                         id: backText
                         anchors.centerIn: parent
                         text: "← BACK"
-                        color: CompanyTheme.textSecondary
+                        color: CompanyTheme.textPrimary
                         font.pointSize: CompanyTheme.fontSmall
                         font.bold: true
                     }
@@ -356,18 +336,16 @@ Item {
                 // Next / Done button
                 Rectangle {
                     id: nextBtn
-                    Layout.preferredHeight: 32
-                    implicitWidth: nextText.implicitWidth + 20
-                    radius: 2
-                    color: nextMouseArea.containsMouse ? CompanyTheme.primaryHover : CompanyTheme.primary
-                    border.color: CompanyTheme.djiCyan
-                    border.width: 1
+                    Layout.preferredHeight: 36
+                    implicitWidth: nextText.implicitWidth + 36
+                    radius: 18
+                    color: nextMouseArea.containsMouse ? Qt.darker(CompanyTheme.primary, 1.15) : CompanyTheme.primary
 
                     Text {
                         id: nextText
                         anchors.centerIn: parent
                         text: root.currentStep < root.steps.length - 1 ? qsTr("NEXT →") : qsTr("LET'S FLY  ✓")
-                        color: "#FFFFFF"
+                        color: CompanyTheme.textLight
                         font.pointSize: CompanyTheme.fontSmall
                         font.bold: true
                         font.letterSpacing: 0.6

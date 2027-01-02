@@ -7,6 +7,8 @@ add_subdirectory(GeoTag)
 
 target_sources(${CMAKE_PROJECT_NAME}
     PRIVATE
+        CompanyFlightLogManagerTest.cc
+        CompanyFlightLogManagerTest.h
         MAVLinkChartControllerTest.cc
         MAVLinkChartControllerTest.h
         MAVLinkConsoleControllerTest.cc
@@ -31,6 +33,7 @@ target_sources(${CMAKE_PROJECT_NAME}
 
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
+add_qgc_test(CompanyFlightLogManagerTest LABELS Integration AnalyzeView Vehicle)
 add_qgc_test(MAVLinkChartControllerTest LABELS Unit AnalyzeView)
 add_qgc_test(MAVLinkConsoleControllerTest LABELS Unit AnalyzeView)
 add_qgc_test(MAVLinkInspectorControllerTest LABELS Unit AnalyzeView)

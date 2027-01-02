@@ -1,4 +1,6 @@
 #include "SafeTManager.h"
+
+#include "CrewStation.h"
 #include "SafeTTransport.h"
 #include "QGCLoggingCategory.h"
 #include "AudioOutput.h"
@@ -121,6 +123,10 @@ void SafeTManager::stopSimulation()
 
 bool SafeTManager::sendWinchCommand(const QString &commandName)
 {
+    if (!CrewStation::instance()->flightAllowed()) {
+        CrewStation::instance()->notifyFlightBlocked();
+        return false;
+    }
     if (!_transport || !_isConnected) {
         qCWarning(SafeTManagerLog) << "Cannot send winch command" << commandName << ": not connected";
         return false;

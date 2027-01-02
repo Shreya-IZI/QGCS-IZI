@@ -1,6 +1,9 @@
 #include "QGeoFileTileCacheQGC.h"
 
+#include <QtCore/QCoreApplication>
 #include <QtCore/QDir>
+#include <QtCore/QFile>
+#include <QtCore/QFileInfo>
 #include <QtCore/QLoggingCategory>
 #include <QtCore/QStandardPaths>
 
@@ -198,6 +201,37 @@ void QGeoFileTileCacheQGC::_initCache()
     _cachePath = cacheDir;
     if (!_cachePath.isEmpty()) {
         _databaseFilePath = QString(_cachePath + QStringLiteral("/qgcMapCache.db"));
+
+        // Auto-seed offline map cache from bundled map pack or previous local install if missing/tiny
+        const QFileInfo dbInfo(_databaseFilePath);
+        if (!dbInfo.exists() || dbInfo.size() < 1024 * 1024) {
+            const QString appDir = QCoreApplication::applicationDirPath();
+            const QString genericCache = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation);
+            const QStringList seedCandidates = {
+                appDir + QStringLiteral("/maps/qgcMapCache.db"),
+                appDir + QStringLiteral("/../share/maps/qgcMapCache.db"),
+                QStringLiteral("/opt/IZIGCS/share/maps/qgcMapCache.db"),
+                genericCache + QStringLiteral("/IZI/QGroundControl Daily/QGCMapCache/qgcMapCache.db"),
+                genericCache + QStringLiteral("/IZI/IZIGCS Daily/QGCMapCache/qgcMapCache.db"),
+            };
+            QString bestSeed;
+            qint64 bestSize = dbInfo.exists() ? dbInfo.size() : 0;
+            for (const QString &cand : seedCandidates) {
+                const QFileInfo ci(cand);
+                if (ci.exists() && ci.size() > bestSize && ci.canonicalFilePath() != dbInfo.canonicalFilePath()) {
+                    bestSeed = cand;
+                    bestSize = ci.size();
+                }
+            }
+            if (!bestSeed.isEmpty()) {
+                QFile::remove(_databaseFilePath);
+                QFile::remove(_databaseFilePath + QStringLiteral("-wal"));
+                QFile::remove(_databaseFilePath + QStringLiteral("-shm"));
+                if (QFile::copy(bestSeed, _databaseFilePath)) {
+                    qCInfo(QGeoFileTileCacheQGCLog) << "Seeded offline map cache from" << bestSeed;
+                }
+            }
+        }
 
         qCDebug(QGeoFileTileCacheQGCLog) << "Map Cache in:" << _databaseFilePath;
     } else {

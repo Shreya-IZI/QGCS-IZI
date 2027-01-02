@@ -37,7 +37,8 @@ QGC_LOGGING_CATEGORY(VideoManagerLog, "Video.VideoManager")
 static constexpr const char *kFileExtension[VideoReceiver::FILE_FORMAT_MAX + 1] = {
     "mkv",
     "mov",
-    "mp4"
+    "mp4",
+    "avi"
 };
 
 Q_APPLICATION_STATIC(VideoManager, _videoManagerInstance);
@@ -349,6 +350,29 @@ void VideoManager::_cleanupOldVideos()
     }
 }
 
+void VideoManager::_passRecordedFrames(const VideoReceiver *receiver, qsizetype keep)
+{
+    const auto frames = _recordedFrames.find(receiver);
+    while ((frames != _recordedFrames.end()) && (frames->size() > keep)) {
+        const qint64 positionUs = frames->firstKey();
+        const qint64 arrivalMs = frames->take(positionUs);
+        if (!receiver->isThermal()) {
+            _subtitleWriter->addFrameTime(positionUs, QGCCorePlugin::instance()->videoTimeText(arrivalMs));
+        }
+        emit frameRecorded(receiver->recordingOutput(), positionUs, arrivalMs);
+    }
+}
+
+qint64 VideoManager::frameArrivalMs(const QString &streamName, qint64 streamTimeUs) const
+{
+    for (const VideoReceiver *receiver : _videoReceivers) {
+        if (receiver->name() == streamName) {
+            return receiver->frameArrivalMs(streamTimeUs);
+        }
+    }
+    return -1;
+}
+
 void VideoManager::startRecording(const QString &videoFile)
 {
     const VideoReceiver::FILE_FORMAT fileFormat = static_cast<VideoReceiver::FILE_FORMAT>(_videoSettings->recordingFormat()->rawValue().toInt());
@@ -455,14 +479,17 @@ double VideoManager::thermalHfov() const
         }
     }
 
-    return _videoSettings->aspectRatio()->rawValue().toDouble();
+    return 1.0;
 }
 
 bool VideoManager::hasThermal() const
 {
     for (VideoReceiver *receiver : _videoReceivers) {
+        if (!receiver->isThermal()) {
+            continue;
+        }
         QGCVideoStreamInfo *pInfo = receiver->videoStreamInfo();
-        if (receiver->isThermal() && pInfo && pInfo->isThermal()) {
+        if ((pInfo && pInfo->isThermal()) || (!_thermalVideoUrl.isEmpty() && _thermalDecoding)) {
             return true;
         }
     }
@@ -470,9 +497,18 @@ bool VideoManager::hasThermal() const
     return false;
 }
 
+void VideoManager::setThermalVideoUrl(const QString &url)
+{
+    if (_thermalVideoUrl != url) {
+        _thermalVideoUrl = url;
+        emit thermalVideoUrlChanged();
+        _videoSourceChanged();
+    }
+}
+
 bool VideoManager::hasVideo() const
 {
-    return (_videoSettings->streamEnabled()->rawValue().toBool() && _videoSettings->streamConfigured());
+    return (_videoSettings->streamEnabled()->rawValue().toBool() && (_videoSettings->streamConfigured() || !_thermalVideoUrl.isEmpty()));
 }
 
 bool VideoManager::isUvc() const
@@ -686,6 +722,9 @@ bool VideoManager::_updateSettings(VideoReceiver *receiver)
     }
 
     if (receiver->isThermal()) {
+        if (!receiver->videoStreamInfo() && !_thermalVideoUrl.isEmpty()) {
+            settingsChanged |= _updateVideoUri(receiver, _thermalVideoUrl);
+        }
         return settingsChanged;
     }
 
@@ -924,11 +963,21 @@ void VideoManager::_initVideoReceiver(VideoReceiver *receiver, QQuickWindow *win
         if (!receiver->isThermal()) {
             _decoding = active;
             emit decodingChanged();
+        } else {
+            _thermalDecoding = active;
+            emit thermalDecodingChanged();
+            emit decodingChanged();
         }
     });
 
     (void) connect(receiver, &VideoReceiver::recordingChanged, this, [this, receiver](bool active) {
         qCDebug(VideoManagerLog) << "Video" << receiver->name() << "recording changed, active:" << (active ? "yes" : "no");
+        if (!active) {
+            _passRecordedFrames(receiver, 0);
+            if (_recordedFrames.remove(receiver)) {
+                emit recordingFinished(receiver->recordingOutput());
+            }
+        }
         if (!receiver->isThermal()) {
             _recording = active;
             if (!active) {
@@ -940,8 +989,19 @@ void VideoManager::_initVideoReceiver(VideoReceiver *receiver, QQuickWindow *win
 
     (void) connect(receiver, &VideoReceiver::recordingStarted, this, [this, receiver](const QString &filename) {
         qCDebug(VideoManagerLog) << "Video" << receiver->name() << "recording started";
+        _recordedFrames.insert(receiver, {});
         if (!receiver->isThermal()) {
             _subtitleWriter->startCapturingTelemetry(filename, videoSize());
+        }
+    });
+
+    (void) connect(receiver, &VideoReceiver::frameRecorded, this, [this, receiver](qint64 positionUs, qint64 arrivalMs) {
+        const auto frames = _recordedFrames.find(receiver);
+        if (frames != _recordedFrames.end()) {
+            (void) frames->insert(positionUs, arrivalMs);
+            // Encoders may send a frame before ones that are shown earlier
+            constexpr qsizetype kMaxReordered = 8;
+            _passRecordedFrames(receiver, kMaxReordered);
         }
     });
 
