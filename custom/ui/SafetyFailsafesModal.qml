@@ -600,6 +600,80 @@ Item {
                 wrapMode: Text.WordWrap
             }
 
+            // Tether-Specific Failsafes (Tethered build only)
+            ColumnLayout {
+                readonly property var _tether: (typeof SafeTManager !== "undefined" && SafeTManager) ? SafeTManager
+                                             : ((typeof safeTManager !== "undefined") ? safeTManager : null)
+                visible: _tether !== null
+                Layout.fillWidth: true
+                spacing: 6
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 1
+                    color: CompanyTheme.borderCard
+                }
+
+                Text {
+                    text: qsTr("TETHER SYSTEM FAILSAFES")
+                    color: CompanyTheme.primary
+                    font.pointSize: CompanyTheme.fontTiny
+                    font.bold: true
+                    font.letterSpacing: 0.8
+                }
+
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: modalCard.width >= 840 ? 5 : 2
+                    columnSpacing: 8
+                    rowSpacing: 6
+
+                    component TetherCheckChip: Rectangle {
+                        property string label: ""
+                        property string stateText: ""
+                        property bool ok: true
+                        Layout.fillWidth: true
+                        height: 36
+                        radius: CompanyTheme.radiusSm - 1
+                        color: CompanyTheme.bgCard
+                        border.color: ok ? CompanyTheme.success : CompanyTheme.danger
+                        border.width: 1
+                        Column {
+                            anchors.centerIn: parent
+                            spacing: 1
+                            Text { anchors.horizontalCenter: parent.horizontalCenter; text: parent.parent.label; color: CompanyTheme.textMuted; font.pointSize: 6.5; font.bold: true }
+                            Text { anchors.horizontalCenter: parent.horizontalCenter; text: parent.parent.stateText; color: parent.parent.ok ? CompanyTheme.success : CompanyTheme.danger; font.pointSize: 7.5; font.bold: true; font.family: CompanyTheme.fontMono }
+                        }
+                    }
+
+                    TetherCheckChip {
+                        label: qsTr("TETHER LINK")
+                        ok: parent.parent._tether ? (parent.parent._tether.isConnected && !parent.parent._tether.isStale) : false
+                        stateText: ok ? qsTr("OK") : qsTr("LOST / STALE")
+                    }
+                    TetherCheckChip {
+                        label: qsTr("TENSION")
+                        ok: parent.parent._tether ? !parent.parent._tether.highTensionAlarm : false
+                        stateText: ok ? qsTr("NORMAL") : qsTr("HIGH")
+                    }
+                    TetherCheckChip {
+                        label: qsTr("SLACK")
+                        ok: parent.parent._tether ? !parent.parent._tether.slackAlarm : false
+                        stateText: ok ? qsTr("NORMAL") : qsTr("SLACK")
+                    }
+                    TetherCheckChip {
+                        label: qsTr("LENGTH LIMIT")
+                        ok: parent.parent._tether ? !parent.parent._tether.lengthLimitAlarm : false
+                        stateText: ok ? qsTr("WITHIN LIMIT") : qsTr("AT LIMIT")
+                    }
+                    TetherCheckChip {
+                        label: qsTr("GROUND POWER")
+                        ok: parent.parent._tether ? (parent.parent._tether.powerOutputEnabled && !parent.parent._tether.powerCutoffAlarm) : false
+                        stateText: ok ? qsTr("ON / OK") : qsTr("CUTOFF / OFF")
+                    }
+                }
+            }
+
             // Divider
             Rectangle {
                 Layout.fillWidth: true

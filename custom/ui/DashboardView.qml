@@ -144,6 +144,32 @@ Item {
         requestActionConfirmation(actionType)
     }
 
+    property bool _isExecutingAction: false
+    property real targetTakeoffAltM: 15.0
+
+    function _safeTetherTakeoffAlt(requestedM) {
+        var alt = isNaN(requestedM) ? 15.0 : Math.max(2.0, requestedM)
+        var tether = (typeof SafeTManager !== "undefined" && SafeTManager) ? SafeTManager
+                   : ((typeof safeTManager !== "undefined") ? safeTManager : null)
+        if (tether && tether.maxTetherLength > 2.0) {
+            alt = Math.min(alt, Math.max(2.0, tether.maxTetherLength - 2.0))
+        }
+        return alt
+    }
+
+    function _findAltHoldMode(vehicle) {
+        if (!vehicle || !vehicle.flightModes) return ""
+        var candidates = ["ALT_HOLD", "AltHold", "Altitude", "ALTCTL"]
+        for (var i = 0; i < candidates.length; i++) {
+            for (var j = 0; j < vehicle.flightModes.length; j++) {
+                if (vehicle.flightModes[j].toUpperCase() === candidates[i].toUpperCase()) {
+                    return vehicle.flightModes[j]
+                }
+            }
+        }
+        return ""
+    }
+
     function requestActionConfirmation(actionType) {
         if (_isExecutingAction) return
         if (!CrewStation.flightAllowed) {
@@ -192,6 +218,25 @@ Item {
             _confirmMessage = qsTr("Are you sure you want to DISARM UAS #%1?").arg(CompanyTelemetry.vehicleId)
             _confirmColor = CompanyTheme.danger
             _confirmIcon = "arm"
+            break
+
+        case "TAKEOFF":
+            if (CompanyTelemetry.isAirborne) {
+                showSafetyNotification(qsTr("TAKEOFF ABORTED — UAS is already airborne."))
+                return
+            }
+            var takeoffAlt = root._safeTetherTakeoffAlt(root.targetTakeoffAltM)
+            _confirmTitle = qsTr("Confirm Auto Take-off (No Joystick)")
+            _confirmMessage = qsTr("Automatically take off UAS #%1 to %2 m relative altitude without joystick input?\n\nEnsure area above vehicle is clear and tether payout is unobstructed.").arg(CompanyTelemetry.vehicleId).arg(takeoffAlt.toFixed(1))
+            _confirmColor = CompanyTheme.primary
+            _confirmIcon = "flight"
+            break
+
+        case "ALT_HOLD":
+            _confirmTitle = qsTr("Confirm GPS-Denied Altitude Hold")
+            _confirmMessage = qsTr("Switch UAS #%1 to Altitude Hold mode to maintain altitude using barometer/sensors without GPS?").arg(CompanyTelemetry.vehicleId)
+            _confirmColor = CompanyTheme.warning
+            _confirmIcon = "hold"
             break
 
         case "HOLD":
@@ -304,6 +349,26 @@ Item {
                 return
             }
             vehicle.armed = false
+            break
+
+        case "TAKEOFF":
+            var execAlt = root._safeTetherTakeoffAlt(root.targetTakeoffAltM)
+            if (!CompanyTelemetry.armed) {
+                vehicle.armed = true
+            }
+            vehicle.guidedModeTakeoff(execAlt)
+            showSafetyNotification(qsTr("AUTO TAKEOFF commanded to %1 m (no joystick).").arg(execAlt.toFixed(1)))
+            break
+
+        case "ALT_HOLD":
+            var altHoldMode = root._findAltHoldMode(vehicle)
+            if (altHoldMode === "") {
+                showSafetyNotification(qsTr("ALT HOLD unavailable — autopilot did not report an altitude-hold mode."))
+                _isExecutingAction = false
+                return
+            }
+            vehicle.flightMode = altHoldMode
+            showSafetyNotification(qsTr("GPS-Denied mode active: %1").arg(altHoldMode))
             break
 
         case "HOLD":

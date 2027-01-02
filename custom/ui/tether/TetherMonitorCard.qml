@@ -10,6 +10,7 @@ Rectangle {
 
     readonly property var _tether: (typeof SafeTManager !== "undefined" && SafeTManager) ? SafeTManager : (typeof safeTManager !== "undefined" ? safeTManager : null)
     readonly property bool _hasTether: _tether !== null && _tether.isConnected
+    property real _targetAltM: 15.0
 
     radius: CompanyTheme.radiusSm
     color: CompanyTheme.bgCard
@@ -239,6 +240,157 @@ Rectangle {
                 font.pointSize: 6.5
                 font.bold: true
                 font.family: CompanyTheme.fontMono
+            }
+        }
+
+        Rectangle {
+            Layout.fillWidth: true
+            height: 1
+            color: CompanyTheme.borderCard
+        }
+
+        // Tethered Auto-Takeoff (No Joystick) & GPS-Denied Altitude Hold Controls
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 6
+
+            // GPS-Denied Readiness Pill
+            Rectangle {
+                height: 22
+                implicitWidth: gpsDeniedText.implicitWidth + 10
+                radius: 3
+                color: (CompanyTelemetry.hasVehicle && CompanyTelemetry.gpsLock < 3)
+                       ? Qt.rgba(CompanyTheme.warning.r, CompanyTheme.warning.g, CompanyTheme.warning.b, 0.2)
+                       : Qt.rgba(CompanyTheme.success.r, CompanyTheme.success.g, CompanyTheme.success.b, 0.16)
+                border.color: (CompanyTelemetry.hasVehicle && CompanyTelemetry.gpsLock < 3) ? CompanyTheme.warning : CompanyTheme.success
+                border.width: 1
+
+                Text {
+                    id: gpsDeniedText
+                    anchors.centerIn: parent
+                    text: (CompanyTelemetry.hasVehicle && CompanyTelemetry.gpsLock < 3) ? qsTr("GPS-DENIED") : qsTr("BARO+ALT OK")
+                    color: (CompanyTelemetry.hasVehicle && CompanyTelemetry.gpsLock < 3) ? CompanyTheme.warning : CompanyTheme.success
+                    font.pointSize: 6.5
+                    font.bold: true
+                    font.family: CompanyTheme.fontMono
+                }
+            }
+
+            Item { Layout.fillWidth: true }
+
+            // Target Altitude Stepper (clamped safely to maxTetherLength - 2m)
+            RowLayout {
+                spacing: 3
+                Rectangle {
+                    width: 22; height: 22; radius: 3
+                    color: CompanyTheme.bgInput
+                    border.color: CompanyTheme.borderCard
+                    Text { anchors.centerIn: parent; text: "−"; color: CompanyTheme.textPrimary; font.pointSize: 9; font.bold: true }
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root._targetAltM = Math.max(2, root._targetAltM - 5)
+                    }
+                }
+                Text {
+                    text: Math.round(root._targetAltM) + " m"
+                    color: CompanyTheme.textPrimary
+                    font.pointSize: 8
+                    font.bold: true
+                    font.family: CompanyTheme.fontMono
+                }
+                Rectangle {
+                    width: 22; height: 22; radius: 3
+                    color: CompanyTheme.bgInput
+                    border.color: CompanyTheme.borderCard
+                    Text { anchors.centerIn: parent; text: "+"; color: CompanyTheme.textPrimary; font.pointSize: 9; font.bold: true }
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            var cap = (root._tether && root._tether.maxTetherLength > 2) ? (root._tether.maxTetherLength - 2) : 100
+                            root._targetAltM = Math.min(cap, root._targetAltM + 5)
+                        }
+                    }
+                }
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 6
+
+            // Auto Take-off (Direct GCS command — no joystick required)
+            Rectangle {
+                Layout.fillWidth: true
+                height: 26
+                radius: CompanyTheme.radiusSm - 1
+                enabled: CompanyTelemetry.hasVehicle && !CompanyTelemetry.isAirborne
+                opacity: enabled ? 1.0 : 0.45
+                color: takeoffMouse.containsMouse ? CompanyTheme.primaryHover : CompanyTheme.primary
+
+                Text {
+                    anchors.centerIn: parent
+                    text: qsTr("AUTO TAKEOFF (%1m)").arg(Math.round(root._targetAltM))
+                    color: CompanyTheme.textLight
+                    font.pointSize: 7.5
+                    font.bold: true
+                }
+                MouseArea {
+                    id: takeoffMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    enabled: parent.enabled
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        var v = CompanyTelemetry.activeVehicle
+                        if (!v) return
+                        if (!CompanyTelemetry.armed) {
+                            v.armed = true
+                        }
+                        v.guidedModeTakeoff(root._targetAltM)
+                    }
+                }
+            }
+
+            // GPS-Denied Altitude Hold mode button
+            Rectangle {
+                Layout.preferredWidth: 88
+                height: 26
+                radius: CompanyTheme.radiusSm - 1
+                enabled: CompanyTelemetry.hasVehicle
+                opacity: enabled ? 1.0 : 0.45
+                color: altHoldMouse.containsMouse ? CompanyTheme.bgCardHover : CompanyTheme.bgInput
+                border.color: CompanyTheme.warning
+                border.width: 1
+
+                Text {
+                    anchors.centerIn: parent
+                    text: qsTr("ALT HOLD")
+                    color: CompanyTheme.warning
+                    font.pointSize: 7.5
+                    font.bold: true
+                }
+                MouseArea {
+                    id: altHoldMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    enabled: parent.enabled
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        var v = CompanyTelemetry.activeVehicle
+                        if (!v || !v.flightModes) return
+                        var candidates = ["ALT_HOLD", "AltHold", "Altitude", "ALTCTL"]
+                        for (var i = 0; i < candidates.length; i++) {
+                            for (var j = 0; j < v.flightModes.length; j++) {
+                                if (v.flightModes[j].toUpperCase() === candidates[i].toUpperCase()) {
+                                    v.flightMode = v.flightModes[j]
+                                    return
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

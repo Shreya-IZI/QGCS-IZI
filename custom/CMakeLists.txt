@@ -331,6 +331,8 @@ if(IZI_BUILD_TETHERED)
         ${CMAKE_CURRENT_SOURCE_DIR}/src/tether/SafeTManager.h
         ${CMAKE_CURRENT_SOURCE_DIR}/src/tether/SafeTTransport.cc
         ${CMAKE_CURRENT_SOURCE_DIR}/src/tether/SafeTTransport.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/tether/A10trPayloadAdapter.cc
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/tether/A10trPayloadAdapter.h
         PARENT_SCOPE
     )
     set(CUSTOM_DEFINITIONS

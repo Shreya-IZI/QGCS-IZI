@@ -1,4 +1,5 @@
 #include "TetherPlugin.h"
+#include "A10trPayloadAdapter.h"
 #include "AddressBook.h"
 #include "CompanyCsvLogger.h"
 #include "CompanyFlightLogManager.h"
@@ -140,6 +141,13 @@ void TetherPlugin::createRootWindow(QQmlApplicationEngine *qmlEngine)
     // Register Tether Singleton (Completely replaces CompanyDataOutput)
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "SafeTManager", SafeTManager::instance());
     qmlEngine->rootContext()->setContextProperty(QStringLiteral("safeTManager"), SafeTManager::instance());
+
+    // Register A10TR Pro Payload Adapter (ViewLink SDK-ready HAL)
+    auto *a10trPayload = new A10trPayloadAdapter(qGuiApp);
+    CompanyPayloadInterface::setInstance(a10trPayload);
+    qmlRegisterSingletonInstance("Company.UI", 1, 0, "A10trPayload", a10trPayload);
+    qmlRegisterSingletonInstance("Company.UI", 1, 0, "CompanyPayloadInterface", CompanyPayloadInterface::instance());
+    qmlEngine->rootContext()->setContextProperty(QStringLiteral("companyPayload"), CompanyPayloadInterface::instance());
 
     // Ensure video stream source is initialized and configured if currently disabled
     VideoSettings *videoSettings = SettingsManager::instance()->videoSettings();
