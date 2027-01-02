@@ -82,8 +82,8 @@ if ($installProcess.ExitCode -ne 0) {
     exit 1
 }
 
-$exePath = Join-Path $InstallDir "bin\IZI_GCS.exe"
-$uninstallerPath = Join-Path $InstallDir "IZI_GCS-Uninstall.exe"
+$exePath = Join-Path $InstallDir "bin\IZIGCS.exe"
+$uninstallerPath = Join-Path $InstallDir "IZIGCS-Uninstall.exe"
 if (-not (Test-Path $exePath)) {
     $fallbackExe = Join-Path $InstallDir "bin\QGroundControl.exe"
     if (Test-Path $fallbackExe) {
@@ -93,7 +93,7 @@ if (-not (Test-Path $exePath)) {
 }
 
 if (-not (Test-Path $exePath)) {
-    Write-Error "CRITICAL: IZI_GCS.exe not found at $exePath after installation!"
+    Write-Error "CRITICAL: IZIGCS.exe not found at $exePath after installation!"
     Get-ChildItem -Path $InstallDir -Recurse | Select-Object FullName
     exit 1
 }

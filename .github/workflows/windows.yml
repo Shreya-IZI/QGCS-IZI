@@ -178,7 +178,7 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/verify-executable
         with:
-          binary-path: ${{ runner.temp }}/build/${{ matrix.build_type }}/IZI_GCS.exe
+          binary-path: ${{ runner.temp }}/build/${{ matrix.build_type }}/IZIGCS.exe
           type: exe
           build-dir: ${{ runner.temp }}/build
 
@@ -201,10 +201,10 @@ jobs:
           $installDir = "${{ runner.temp }}\qgc-install-test"
           Write-Host "Installing $($installerExe.Name) to $installDir"
           Start-Process -FilePath $installerExe.FullName -ArgumentList "/S", "/D=$installDir" -Wait -NoNewWindow
-          $binary = Join-Path $installDir "bin\IZI_GCS.exe"
+          $binary = Join-Path $installDir "bin\IZIGCS.exe"
           if (-not (Test-Path $binary)) {
             Get-ChildItem -Path $installDir -Recurse -ErrorAction SilentlyContinue | Select-Object FullName
-            Write-Error "IZI_GCS.exe not found at $binary after install"
+            Write-Error "IZIGCS.exe not found at $binary after install"
             exit 1
           }
           $expectGstreamer = "${{ matrix.gstreamer }}" -eq "true"
