@@ -211,15 +211,12 @@ signals:
     void geoFenceEnabledChanged(bool enabled);
     void geoFenceDiameterMChanged(double diameterMeters);
     void highWindChanged();
-
-private slots:
-    void _updateDroneTcpHost();
-
     void rtkTcpChanged();
     void rtkTcpStateChanged();
     void rtkTcpStatsChanged();
 
 private slots:
+    void _updateDroneTcpHost();
     void _onRtkTcpConnected();
     void _onRtkTcpDisconnected();
     void _onRtkTcpReadyRead();
