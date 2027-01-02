@@ -48,9 +48,27 @@ set(COMPANY_UI_QML_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/AttitudeHorizonHUD.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/CameraPipCard.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/MapPipCard.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/FlightModePopup.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/ReadingsPanel.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/ReadingsButton.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/GimbalFovLog.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/TacticalMapView.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/SystemDiagnosticsView.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/CameraView.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/CrewStationBar.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/CrewStationSettings.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/AddressSettings.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/MapCoverageNotice.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/OfflineMapsSettings.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/VideoTimeLabel.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/VideoTimeSettings.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/ReadingsCatalog.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/ReadingSource.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/MappingPanel.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/ReadingsEditor.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/ReadingsStripItem.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/ReadingsWarnings.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/MeasureOverlay.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/MissionPlannerView.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/FlightParametersPanel.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/FlightParametersDrawer.qml
@@ -95,6 +113,7 @@ qgc_set_qt_resource_alias(${COMPANY_UI_QML_FILES})
 set_source_files_properties(
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/CompanyTheme.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/CompanyTelemetry.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/ReadingsCatalog.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/settings/SettingsStyle.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/ApiConfig.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/FleetSession.qml
@@ -250,6 +269,12 @@ set(CUSTOM_COMMON_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ImageAcquisitionManager.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/LensCalibration.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/LensCalibration.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/CameraGeometry.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/CameraGeometry.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ChangeDetector.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ChangeDetector.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ChangeFinder.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ChangeFinder.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SeaSplashDetector.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SeaSplashDetector.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SmallSplashFinder.cc
@@ -262,6 +287,33 @@ set(CUSTOM_COMMON_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SurveyFlightParameters.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/VehicleMissionMonitor.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/VehicleMissionMonitor.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/TargetLocator.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/TargetLocator.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/VideoFrameImage.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/AddressBook.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/AddressBook.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/GeoTiff.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/GeoTiff.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/MissionReport.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/MissionReport.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/OfflineMaps.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/OfflineMaps.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/StampedVideo.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/StampedVideo.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/VideoTimestamps.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/VideoTimestamps.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/CrewStation.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/CrewStation.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/CoordinateDisplay.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/CoordinateDisplay.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ReadingsLayout.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ReadingsLayout.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/MappingController.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/MappingController.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/StationMessagePolicy.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/StationMessagePolicy.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/WaypointGoTo.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/WaypointGoTo.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/VisionLinkLocalDb.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/VisionLinkLocalDb.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/VisionLinkSyncWorker.cc

@@ -36,6 +36,7 @@
 #include "SeaSplashDetector.h"
 #include "SettingsManager.h"
 #include "Vehicle.h"
+#include "VideoFrameImage.h"
 #include "VideoManager.h"
 
 QGC_LOGGING_CATEGORY(ImageAcquisitionLog, "custom.imageacquisition")
@@ -173,6 +174,10 @@ void ImageAcquisitionManager::setAutoValidateEnabled(bool enabled)
 
 void ImageAcquisitionManager::startAutoTrigger()
 {
+    if (_mappingActive) {
+        _setStatus(tr("Mapping is running. Stop it first."));
+        return;
+    }
     _ensureActiveMission();
     _autoTriggerActive = true;
     _sessionShotCount = 0;
@@ -181,11 +186,9 @@ void ImageAcquisitionManager::startAutoTrigger()
 
     if (_triggerMode == TriggerTime) {
         _intervalTimer.start(static_cast<int>(std::round(_triggerIntervalSec * 1000.0)));
-        _sendVehicleTriggerStart();
         _setStatus(tr("Auto-trigger active: every %1 s").arg(_triggerIntervalSec, 0, 'f', 1));
     } else if (_triggerMode == TriggerDistance) {
         _intervalTimer.stop();
-        _sendVehicleTriggerStart();
         _setStatus(tr("Auto-trigger active: every %1 m").arg(_triggerDistanceM, 0, 'f', 1));
     } else {
         _intervalTimer.stop();
@@ -203,7 +206,6 @@ void ImageAcquisitionManager::stopAutoTrigger()
     _intervalTimer.stop();
     _autoTriggerActive = false;
     _distanceSinceShotM = 0.0;
-    _sendVehicleTriggerStop();
     _setStatus(tr("Auto-trigger stopped (%1 shots captured this session)").arg(_sessionShotCount));
     emit triggerStateChanged();
 }
@@ -480,80 +482,40 @@ void ImageAcquisitionManager::_onTimeTriggerTimeout()
     _executeCapture();
 }
 
-void ImageAcquisitionManager::_sendVehicleTriggerStart()
+QString ImageAcquisitionManager::capturePhoto(const QGeoCoordinate& position, bool tellDrone)
 {
-    if (!_vehicle || _vehicle->isOfflineEditingVehicle()) {
-        return;
-    }
-    if (_triggerMode == TriggerDistance) {
-        _vehicle->sendMavCommand(
-            MAV_COMP_ID_AUTOPILOT1,
-            MAV_CMD_DO_SET_CAM_TRIGG_DIST,
-            false,
-            static_cast<float>(_triggerDistanceM),
-            0.0f,
-            1.0f);
-    } else if (_triggerMode == TriggerTime) {
-        _vehicle->sendMavCommand(
-            MAV_COMP_ID_AUTOPILOT1,
-            MAV_CMD_IMAGE_START_CAPTURE,
-            false,
-            0.0f,
-            static_cast<float>(_triggerIntervalSec),
-            0.0f);
-    }
-}
+    CompanyPayloadInterface* const payload = CompanyPayloadInterface::instance();
+    CompanyCsvLogger* const csv = CompanyCsvLogger::instance();
+    const qint64 utcMs = csv->snapshotTimeMs();
+    const QString savedFile = _saveVideoFrame(position, utcMs);
 
-void ImageAcquisitionManager::_sendVehicleTriggerStop()
-{
-    if (!_vehicle || _vehicle->isOfflineEditingVehicle()) {
-        return;
+    // The drone is told exactly once, by whichever log entry is written; each time would be another photo for a
+    // camera attached to it
+    csv->setDronePhotoCommand(tellDrone);
+    if (payload && payload->cameraConnected()) {
+        payload->triggerSnapshot();
+    } else if (!savedFile.isEmpty()) {
+        csv->logVehicleSnapshot(savedFile, utcMs);
+    } else if (tellDrone && _vehicle && !_vehicle->isOfflineEditingVehicle()) {
+        _vehicle->triggerSimpleCamera();
     }
-    if (_triggerMode == TriggerDistance) {
-        _vehicle->sendMavCommand(
-            MAV_COMP_ID_AUTOPILOT1,
-            MAV_CMD_DO_SET_CAM_TRIGG_DIST,
-            false,
-            0.0f,
-            0.0f,
-            0.0f);
-    } else if (_triggerMode == TriggerTime) {
-        _vehicle->sendMavCommand(
-            MAV_COMP_ID_AUTOPILOT1,
-            MAV_CMD_IMAGE_STOP_CAPTURE,
-            false,
-            0.0f);
-    }
+    csv->setDronePhotoCommand(true);
+    return savedFile;
 }
 
 void ImageAcquisitionManager::_executeCapture()
 {
-    CompanyPayloadInterface* payload = CompanyPayloadInterface::instance();
-    CompanyCsvLogger* csv = CompanyCsvLogger::instance();
-    const qint64 utcMs = csv->snapshotTimeMs();
-    const QString savedFile = _saveVideoFrame(_vehiclePosition(), utcMs);
-    bool triggered = !savedFile.isEmpty();
-    // A connected camera logs the photo itself; otherwise the PC copy is the only one
-    if (triggered && (!payload || !payload->cameraConnected())) {
-        csv->logVehicleSnapshot(savedFile, utcMs);
-    }
-    if (payload) {
-        payload->triggerSnapshot();
-        triggered = true;
-    }
-    if (_vehicle && !_vehicle->isOfflineEditingVehicle()) {
-        _vehicle->triggerSimpleCamera();
-        triggered = true;
-    }
-
-    if (triggered) {
-        ++_sessionShotCount;
-        _setStatus(savedFile.isEmpty() ? tr("Shot #%1 not saved on this PC: no live video").arg(_sessionShotCount)
-                                       : tr("Captured shot #%1 in %2").arg(_sessionShotCount).arg(_activeMissionName));
-        emit triggerStateChanged();
-    } else {
+    const CompanyPayloadInterface* const payload = CompanyPayloadInterface::instance();
+    const QString savedFile = capturePhoto(_vehiclePosition(), true);
+    if (savedFile.isEmpty() && !(payload && payload->cameraConnected()) &&
+        !(_vehicle && !_vehicle->isOfflineEditingVehicle())) {
         _setStatus(tr("No active camera stream or vehicle connected to capture."));
+        return;
     }
+    ++_sessionShotCount;
+    _setStatus(savedFile.isEmpty() ? tr("Shot #%1 not saved on this PC: no live video").arg(_sessionShotCount)
+                                   : tr("Captured shot #%1 in %2").arg(_sessionShotCount).arg(_activeMissionName));
+    emit triggerStateChanged();
 }
 
 void ImageAcquisitionManager::_onVideoImageFileChanged(const QString &imageFile)
@@ -594,7 +556,7 @@ void ImageAcquisitionManager::_onDronePhotoReported(const QModelIndex& parent, i
     // They must not be logged as snapshots, because that asks the drone for yet another photo.
     const bool autoTriggering = _autoTriggerActive && (_triggerMode != TriggerManual);
     CompanyCsvLogger* csv = CompanyCsvLogger::instance();
-    if (!_vehicle || autoTriggering || csv->snapshotTakenRecently()) {
+    if (!_vehicle || _mappingActive || autoTriggering || csv->snapshotTakenRecently()) {
         return;
     }
     const auto* point = _vehicle->cameraTriggerPoints()->value<QGCQGeoCoordinate*>(last);
@@ -616,7 +578,7 @@ QString ImageAcquisitionManager::_saveVideoFrame(const QGeoCoordinate& coord, qi
     if (!_videoSink || !_videoFrameAge.isValid() || (_videoFrameAge.elapsed() > kLiveFrameMs)) {
         return QString();
     }
-    const QImage image = _videoSink->videoFrame().toImage();
+    const QImage image = imageOfLiveFrame(_videoSink->videoFrame());
     if (image.isNull()) {
         qCWarning(ImageAcquisitionLog) << "Live video frame could not be read";
         return QString();

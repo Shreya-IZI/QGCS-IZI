@@ -13,9 +13,9 @@
 #include <QtMultimedia/QVideoSink>
 #include <QtPositioning/QGeoCoordinate>
 
-#include <deque>
 #include <vector>
 
+#include "CameraGeometry.h"
 #include "SmallSplashFinder.h"
 
 class Vehicle;
@@ -94,27 +94,10 @@ private slots:
     void _checkVideoAlive();
 
 private:
-    struct GeoResult {
-        bool valid = false;
-        bool approximate = false; ///< Camera field of view was not reported, so a nominal one was used
-        QGeoCoordinate coord;
-        double groundDistM = 0.0;
-        double rayAzimuthDeg = 0.0;
-        double rayPitchDownDeg = 0.0;
-    };
+    using GeoResult = CameraGeometry::Location;
 
     void _resetBackground();
     void _setStatus(const QString &text);
-    struct CameraFov {
-        double hfovDeg = 0.0;
-        bool reported = false;
-    };
-    struct CameraPose {
-        qint64 ms = 0;
-        double pitchDeg = 0.0;
-        double azimuthDeg = 0.0;
-        double hfovDeg = 0.0;
-    };
 
     /// Part of the video that is examined
     struct PictureArea
@@ -146,7 +129,6 @@ private:
     void _addToDataset(const QImage& frame, const QRectF& splash, double confidence);
     /// Forgets the current candidate patch
     void _resetCandidate();
-    CameraFov _cameraFov() const;
     double _heightAboveSeaM() const;
     /// True while the picture shifts because of the camera, zoom or drone rather than the sea
     bool _cameraMoving(qint64 nowMs);
@@ -187,7 +169,7 @@ private:
     bool   _candidateReported = false;
     double _candNormX = 0.5;
     double _candNormY = 0.5;
-    std::deque<CameraPose> _poseHistory;
+    CameraMotionWatch _motionWatch;
     QTimer _videoWatchdog;
     PictureArea _area;
     SmallSplashFinder _smallSplashFinder;

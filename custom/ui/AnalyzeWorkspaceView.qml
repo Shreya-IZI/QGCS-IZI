@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 // qmllint disable unqualified
 
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
 
 import QGroundControl
@@ -121,6 +122,47 @@ Item {
                 }
 
                 Item { Layout.fillWidth: true }
+
+                // PDF of the last flight
+                Rectangle {
+                    id: reportButton
+                    Layout.preferredHeight: 32
+                    implicitWidth: reportText.implicitWidth + 24
+                    radius: CompanyTheme.radiusSm
+                    color: reportMouse.containsMouse ? CompanyTheme.primaryHover : CompanyTheme.primary
+                    opacity: MissionReport.busy ? 0.6 : 1
+
+                    Text {
+                        id: reportText
+                        anchors.centerIn: parent
+                        text: MissionReport.busy ? qsTr("Making report...") : qsTr("Mission Report")
+                        color: CompanyTheme.textLight
+                        font.pointSize: CompanyTheme.fontSmall
+                        font.bold: true
+                    }
+
+                    MouseArea {
+                        id: reportMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        enabled: !MissionReport.busy
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: MissionReport.make()
+                    }
+
+                    Connections {
+                        target: MissionReport
+                        function onFinished(file, error) {
+                            if (file === "") {
+                                QGroundControl.showMessageDialog(root, qsTr("Mission Report"), error)
+                                return
+                            }
+                            QGroundControl.showMessageDialog(root, qsTr("Mission Report"),
+                                qsTr("The report of the last flight is saved:\n%1\n\nOpen it now?").arg(file),
+                                Dialog.Yes | Dialog.No, function() { MissionReport.open(file) })
+                        }
+                    }
+                }
 
                 // Live Cloud Auto-Sync status pill
                 Rectangle {

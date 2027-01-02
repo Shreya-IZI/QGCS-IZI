@@ -640,7 +640,7 @@ Item {
                             Text {
                                 Layout.preferredWidth: 165
                                 text: imgRow.modelData.geotagged
-                                    ? ("%1, %2".arg(Number(imgRow.modelData.latitude).toFixed(5)).arg(Number(imgRow.modelData.longitude).toFixed(5)))
+                                    ? CompanyTelemetry.positionText(imgRow.modelData.latitude, imgRow.modelData.longitude, 5)
                                     : qsTr("Untagged")
                                 color: imgRow.modelData.geotagged ? root._greenFg : root._amberFg
                                 font.pointSize: CompanyTheme.fontTiny

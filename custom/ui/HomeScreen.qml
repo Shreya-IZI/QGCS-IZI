@@ -1149,6 +1149,10 @@ Rectangle {
         }
 
         function fetchWeather() {
+            if (CompanyNetworkSettings.offlineOnlyMode) {
+                weatherError = qsTr("No internet connection allowed")
+                return
+            }
             if (weatherLoading) {
                 return
             }

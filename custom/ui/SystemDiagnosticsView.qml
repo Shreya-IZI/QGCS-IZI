@@ -19,6 +19,7 @@ Item {
     readonly property bool _hasVehicle:         CompanyTelemetry.hasVehicle && _activeVehicle !== null
     readonly property var  _linkMgr:            (_hasVehicle && _activeVehicle) ? _activeVehicle.vehicleLinkManager : null
     readonly property var  _gps:                (_hasVehicle && _activeVehicle) ? _activeVehicle.gps : null
+    readonly property var  _gpsGrid:            _gps ? CompanyTelemetry.gridPosition(_gps.lat.value, _gps.lon.value) : ({})
     readonly property var  _estimator:          (_hasVehicle && _activeVehicle) ? _activeVehicle.estimatorStatus : null
     readonly property var  _vibration:          (_hasVehicle && _activeVehicle) ? _activeVehicle.vibration : null
     readonly property var  _sensorInfo:         (_hasVehicle && _activeVehicle) ? _activeVehicle.sysStatusSensorInfo : null
@@ -642,10 +643,10 @@ Item {
 
                         RowLayout {
                             Layout.fillWidth: true
-                            Text { text: qsTr("Latitude"); color: CompanyTheme.textSecondary; font.pointSize: CompanyTheme.fontSmall }
+                            Text { text: root._gpsGrid.name !== undefined ? qsTr("Easting (%1)").arg(root._gpsGrid.name) : qsTr("Latitude"); color: CompanyTheme.textSecondary; font.pointSize: CompanyTheme.fontSmall }
                             Item { Layout.fillWidth: true }
                             Text {
-                                text: (root._gps && !isNaN(root._gps.lat.rawValue)) ? (root._gps.lat.value.toFixed(6) + "°") : "--"
+                                text: root._gpsGrid.name !== undefined ? root._gpsGrid.easting.toFixed(0) + " m" : ((root._gps && !isNaN(root._gps.lat.rawValue)) ? (root._gps.lat.value.toFixed(6) + "°") : "--")
                                 color: CompanyTheme.textPrimary
                                 font.pointSize: CompanyTheme.fontSmall
                                 font.family: CompanyTheme.fontMono
@@ -654,10 +655,10 @@ Item {
 
                         RowLayout {
                             Layout.fillWidth: true
-                            Text { text: qsTr("Longitude"); color: CompanyTheme.textSecondary; font.pointSize: CompanyTheme.fontSmall }
+                            Text { text: root._gpsGrid.name !== undefined ? qsTr("Northing (%1)").arg(root._gpsGrid.name) : qsTr("Longitude"); color: CompanyTheme.textSecondary; font.pointSize: CompanyTheme.fontSmall }
                             Item { Layout.fillWidth: true }
                             Text {
-                                text: (root._gps && !isNaN(root._gps.lon.rawValue)) ? (root._gps.lon.value.toFixed(6) + "°") : "--"
+                                text: root._gpsGrid.name !== undefined ? root._gpsGrid.northing.toFixed(0) + " m" : ((root._gps && !isNaN(root._gps.lon.rawValue)) ? (root._gps.lon.value.toFixed(6) + "°") : "--")
                                 color: CompanyTheme.textPrimary
                                 font.pointSize: CompanyTheme.fontSmall
                                 font.family: CompanyTheme.fontMono

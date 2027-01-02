@@ -17,6 +17,7 @@ private slots:
     void _autoTriggerSavesLiveFrame();
     void _dronePhotoSavesLiveFrame();
     void _noVideoSavesNothing();
+    void _tellsDroneOncePerPhoto();
 
 private:
     void _connect();

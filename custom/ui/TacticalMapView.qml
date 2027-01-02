@@ -27,13 +27,35 @@ Item {
     readonly property bool _isArmed:         CompanyTelemetry.armed
     readonly property string _flightMode:    CompanyTelemetry.flightMode
     property bool showMissionReferenceGrid:  false
+    readonly property real rthRadiusM:       _rthMaxRadiusMeters
+    readonly property bool beyondRthRadius:  _isBeyondRthRadius
+
+    // Waypoints of the mission on the drone, for sending it to one of them
+    property bool _missionCleared:           false
+    readonly property bool _waypointsShown:  showMissionReferenceGrid || (CompanyTelemetry.isAirborne && !_missionCleared)
+    property var  selectedWaypoint:          null
+
+    /// The operator asked to fly to a waypoint: "GOTO_CONTINUE" or "GOTO_HOLD". Not confirmed yet.
+    signal waypointActionRequested(string action, var waypoint)
+
+    on_WaypointsShownChanged: if (!_waypointsShown) selectedWaypoint = null
+
+    Connections {
+        target: WaypointGoTo
+        function onWaypointsChanged() {
+            root.selectedWaypoint = null
+            root._missionCleared = false
+        }
+    }
 
     function clearMissionOverlay() {
         showMissionReferenceGrid = false
+        _missionCleared = true
         trajectoryPolyline.path = []
     }
 
     function enableMissionOverlay() {
+        _missionCleared = false
         showMissionReferenceGrid = true
     }
 
@@ -124,7 +146,7 @@ Item {
         // --------------------------------------------------------------------
         MapItemView {
             id: missionReferenceGridView
-            model: (root.showMissionReferenceGrid && flyPlanController && flyPlanController.missionController)
+            model: (root._waypointsShown && flyPlanController && flyPlanController.missionController)
                 ? flyPlanController.missionController.simpleFlightPathSegments
                 : null
             delegate: MapPolyline {
@@ -138,6 +160,50 @@ Item {
                        && refSegment.object.coordinate2 && refSegment.object.coordinate2.isValid)
                     ? [refSegment.object.coordinate1, refSegment.object.coordinate2]
                     : []
+            }
+        }
+
+        // --------------------------------------------------------------------
+        // Numbered waypoints: click one to fly there
+        // --------------------------------------------------------------------
+        MapItemView {
+            model: root._waypointsShown ? WaypointGoTo.waypoints : []
+            delegate: MapQuickItem {
+                id: waypointMarker
+                required property var modelData
+                readonly property bool isTarget: modelData.index === WaypointGoTo.currentIndex
+                readonly property bool isSelected: root.selectedWaypoint !== null
+                                                   && root.selectedWaypoint.index === modelData.index
+                coordinate: modelData.coordinate
+                z: QGroundControl.zOrderWaypointIndicators + (isSelected ? 2 : (isTarget ? 1 : 0))
+                anchorPoint.x: waypointDot.width / 2
+                anchorPoint.y: waypointDot.height / 2
+
+                sourceItem: Rectangle {
+                    id: waypointDot
+                    width: Math.max(26, waypointNumber.implicitWidth + 12)
+                    height: 26
+                    radius: 13
+                    color: waypointMarker.isTarget ? CompanyTheme.primary : Qt.rgba(0.05, 0.08, 0.12, 0.9)
+                    border.color: waypointMarker.isSelected ? CompanyTheme.warning : "#FFFFFF"
+                    border.width: waypointMarker.isSelected ? 3 : 1.5
+
+                    Text {
+                        id: waypointNumber
+                        anchors.centerIn: parent
+                        text: waypointMarker.modelData.number
+                        color: "#FFFFFF"
+                        font.pointSize: CompanyTheme.fontTiny
+                        font.bold: true
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        anchors.margins: -5
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.selectedWaypoint = waypointMarker.isSelected ? null : waypointMarker.modelData
+                    }
+                }
             }
         }
 
@@ -238,123 +304,16 @@ Item {
         }
 
         // --------------------------------------------------------------------
-        // Camera Ground FOV Footprint Polygon (True 4-Corner 3D Ray Projection)
+        // Ground the camera sees
         // --------------------------------------------------------------------
-        readonly property real _camAltM: Math.max(5.0, (root._hasVehicle && !isNaN(CompanyTelemetry.altitudeRelative) && CompanyTelemetry.altitudeRelative > 1.0) ? CompanyTelemetry.altitudeRelative : 25.0)
-        readonly property real _camPitchDeg: {
-            var p = Number(CompanyTelemetry.gimbalPitch)
-            if (!isFinite(p)) return -35.0
-            // Clamp to [-90, -5] so near-horizontal pitch still projects a bounded ground frustum
-            return Math.max(-90.0, Math.min(-5.0, p < -1.0 ? p : -25.0))
-        }
-        readonly property real _camRollDeg: isFinite(Number(CompanyTelemetry.gimbalRoll)) ? Number(CompanyTelemetry.gimbalRoll) : 0.0
-        readonly property real _camPitchRad: Math.abs(_camPitchDeg) * Math.PI / 180.0
-        readonly property real _camYawDeg: ((CompanyTelemetry.heading || 0) + (CompanyTelemetry.gimbalBodyYaw || 0) + 360.0) % 360.0
-        readonly property real _camHfovDeg: {
-            if (CompanyTelemetry.hasRgbHfov && CompanyTelemetry.rgbHfov > 1.0) return CompanyTelemetry.rgbHfov
-            var z = (typeof companyPayload !== "undefined" && companyPayload && companyPayload.zoom > 0.1) ? companyPayload.zoom : 1.0
-            var isIr = (typeof companyPayload !== "undefined" && companyPayload && companyPayload.activeSensor && companyPayload.activeSensor.toUpperCase().indexOf("IR") !== -1)
-            return Math.max(2.0, Math.min(140.0, (isIr ? 24.0 : 67.4) / z))
-        }
-        readonly property real _camVfovDeg: {
-            var isIr = (typeof companyPayload !== "undefined" && companyPayload && companyPayload.activeSensor && companyPayload.activeSensor.toUpperCase().indexOf("IR") !== -1)
-            var aspect = isIr ? (4.0 / 3.0) : (16.0 / 9.0)
-            var tanH = Math.tan((_camHfovDeg * 0.5) * Math.PI / 180.0)
-            return 2.0 * Math.atan(tanH / aspect) * (180.0 / Math.PI)
-        }
-        readonly property real _camGroundDistM: Math.min(1500.0, _camAltM / Math.tan(_camPitchRad))
-        readonly property var _mtiCoord: {
-            if (CompanyTelemetry.targetGeoValid) return CompanyTelemetry.targetGeoCoord
-            if (!root._hasVehicle || !root._hasValidCoord) return QtPositioning.coordinate()
-            var rangeM = CompanyTelemetry.hasLrfDistance
-                ? (CompanyTelemetry.lrfDistance * Math.cos(flightMap._camPitchRad))
-                : flightMap._camGroundDistM
-            return root._vehicleCoord.atDistanceAndAzimuth(Math.min(2000.0, Math.max(5.0, rangeM)), flightMap._camYawDeg)
-        }
-
-        // Project 4 frustum corner rays (TL, TR, BR, BL) through Rz(yaw)*Ry(pitch)*Rx(roll) onto ground plane z = H
-        readonly property var _camFootprintCorners: {
-            if (!root._hasVehicle || !root._hasValidCoord) return []
-            var d2r = Math.PI / 180.0
-            var H = flightMap._camAltM
-            var roll = flightMap._camRollDeg * d2r
-            var pitch = flightMap._camPitchDeg * d2r   // negative = camera pitched down
-            var yaw = flightMap._camYawDeg * d2r
-
-            var cr = Math.cos(roll),  sr = Math.sin(roll)
-            var cp = Math.cos(pitch), sp = Math.sin(pitch)
-            var cy = Math.cos(yaw),   sy = Math.sin(yaw)
-
-            var tanH = Math.tan(flightMap._camHfovDeg * 0.5 * d2r)
-            var tanV = Math.tan(flightMap._camVfovDeg * 0.5 * d2r)
-            var maxRangeM = 1800.0
-
-            // Camera-frame corners: x=forward(1), y=right(±tanH), z=down(±tanV)
-            var cornerRays = [
-                [1.0, -tanH, -tanV], // Top-Left (far left)
-                [1.0,  tanH, -tanV], // Top-Right (far right)
-                [1.0,  tanH,  tanV], // Bottom-Right (near right)
-                [1.0, -tanH,  tanV]  // Bottom-Left (near left)
-            ]
-
-            var coords = []
-            for (var i = 0; i < cornerRays.length; ++i) {
-                var cx = cornerRays[i][0]
-                var cy0 = cornerRays[i][1]
-                var cz0 = cornerRays[i][2]
-
-                // Rx(roll)
-                var x1 = cx
-                var y1 = cr * cy0 - sr * cz0
-                var z1 = sr * cy0 + cr * cz0
-
-                // Ry(pitch)
-                var x2 = cp * x1 + sp * z1
-                var y2 = y1
-                var z2 = -sp * x1 + cp * z1
-
-                // Rz(yaw) -> World NED (N, E, D)
-                var rN = cy * x2 - sy * y2
-                var rE = sy * x2 + cy * y2
-                var rD = z2
-
-                var dN = 0.0
-                var dE = 0.0
-                if (rD > 0.02) {
-                    var t = H / rD
-                    dN = t * rN
-                    dE = t * rE
-                    var dist = Math.hypot(dN, dE)
-                    if (dist > maxRangeM) {
-                        var s = maxRangeM / dist
-                        dN *= s
-                        dE *= s
-                    }
-                } else {
-                    // Ray above horizon: project to horizon clamp along ray azimuth
-                    var horiz = Math.hypot(rN, rE)
-                    if (horiz > 1e-6) {
-                        dN = (rN / horiz) * maxRangeM
-                        dE = (rE / horiz) * maxRangeM
-                    }
-                }
-
-                var groundDist = Math.hypot(dN, dE)
-                var bearingDeg = ((Math.atan2(dE, dN) * 180.0 / Math.PI) + 360.0) % 360.0
-                coords.push(root._vehicleCoord.atDistanceAndAzimuth(groundDist, bearingDeg))
-            }
-            return coords
-        }
-
-        // Ground FOV Footprint Quadrilateral
         MapPolygon {
             id: cameraFovPolygon
-            visible: root._hasVehicle && root._hasValidCoord && flightMap._camFootprintCorners.length === 4
+            visible: CompanyTelemetry.cameraFootprint.length === 4
             z: QGroundControl.zOrderMapItems
             color: Qt.rgba(0.0, 0.85, 1.0, 0.16)
             border.color: CompanyTheme.primary
             border.width: 2.0
-            path: flightMap._camFootprintCorners
+            path: CompanyTelemetry.cameraFootprint
         }
 
         // Frustum sightlines from drone to far-left and far-right ground corners
@@ -364,8 +323,8 @@ Item {
             z: QGroundControl.zOrderMapItems
             line.color: Qt.rgba(0.0, 0.85, 1.0, 0.45)
             line.width: 1.2
-            path: flightMap._camFootprintCorners.length === 4
-                  ? [flightMap._camFootprintCorners[0], root._vehicleCoord, flightMap._camFootprintCorners[1]]
+            path: CompanyTelemetry.cameraFootprint.length === 4
+                  ? [CompanyTelemetry.cameraFootprint[0], root._vehicleCoord, CompanyTelemetry.cameraFootprint[1]]
                   : []
         }
 
@@ -397,10 +356,10 @@ Item {
                         Text {
                             id: splashPinTxt
                             anchors.centerIn: parent
-                            text: (splashMapPin.modelData.simulated ? qsTr("TEST ") : "") + qsTr("SPLASH #%1 • %2, %3")
+                            text: (splashMapPin.modelData.simulated ? qsTr("TEST ") : "") + qsTr("SPLASH #%1 • %2")
                                 .arg(splashMapPin.modelData.id || 1)
-                                .arg((splashMapPin.modelData.approximate ? "~" : "") + Number(splashMapPin.modelData.latitude || 0).toFixed(5))
-                                .arg(Number(splashMapPin.modelData.longitude || 0).toFixed(5))
+                                .arg((splashMapPin.modelData.approximate ? "~" : "")
+                                     + CompanyTelemetry.positionText(splashMapPin.modelData.latitude || 0, splashMapPin.modelData.longitude || 0, 5))
                             color: "#FFFFFF"
                             font.pointSize: 7
                             font.bold: true
@@ -467,15 +426,15 @@ Item {
         }
 
         MapQuickItem {
-            id: mtiTargetMarker
-            coordinate: flightMap._mtiCoord
-            visible: root._hasVehicle && root._hasValidCoord && flightMap._mtiCoord.isValid
+            id: cameraTargetMarker
+            coordinate: CompanyTelemetry.targetGeoCoord
+            visible: CompanyTelemetry.targetGeoValid
             z: QGroundControl.zOrderMapItems + 1
-            anchorPoint.x: mtiContainer.width / 2
-            anchorPoint.y: mtiContainer.height / 2
+            anchorPoint.x: cameraTargetContainer.width / 2
+            anchorPoint.y: cameraTargetContainer.height / 2
 
             sourceItem: Item {
-                id: mtiContainer
+                id: cameraTargetContainer
                 width: 96
                 height: 44
 
@@ -495,16 +454,17 @@ Item {
                     anchors.horizontalCenter: parent.horizontalCenter
                     anchors.bottom: parent.bottom
                     height: 16
-                    implicitWidth: mtiLabel.implicitWidth + 10
+                    implicitWidth: cameraTargetLabel.implicitWidth + 10
                     radius: 3
                     color: Qt.rgba(0, 0, 0, 0.75)
                     border.color: CompanyTheme.danger
                     border.width: 1
 
                     Text {
-                        id: mtiLabel
+                        id: cameraTargetLabel
                         anchors.centerIn: parent
-                        text: CompanyTelemetry.hasLrfDistance ? ("MTI " + CompanyTelemetry.lrfDistanceStr) : qsTr("MTI TARGET")
+                        text: CompanyTelemetry.hasLrfDistance ? qsTr("CAMERA TARGET %1").arg(CompanyTelemetry.lrfDistanceStr)
+                                                              : qsTr("CAMERA TARGET")
                         color: "#FFFFFF"
                         font.pointSize: 7
                         font.bold: true
@@ -700,250 +660,6 @@ Item {
     }
 
     // ------------------------------------------------------------------------
-    // Top-Left Floating Tactical Telemetry HUD Card (Compact Modern Dark)
-    // ------------------------------------------------------------------------
-    Rectangle {
-        id: telemetryCard
-        property bool collapsed: false
-        anchors.top: parent.top
-        anchors.topMargin: 60
-        anchors.left: parent.left
-        anchors.leftMargin: CompanyTheme.spacingMd
-        z: 10
-        radius: CompanyTheme.radiusSm
-        color: CompanyTheme.bgOverlayDark
-        border.color: CompanyTheme.borderCard
-        border.width: 1
-        implicitWidth: (collapsed ? telemetryCollapsedRow.implicitWidth : telemetryLayout.implicitWidth) + CompanyTheme.spacingMd * 2
-        implicitHeight: (collapsed ? telemetryCollapsedRow.implicitHeight : telemetryLayout.implicitHeight) + CompanyTheme.spacingSm * 2
-        clip: true
-
-        WheelBlocker { }
-
-        // Minimized Pill
-        RowLayout {
-            id: telemetryCollapsedRow
-            anchors.centerIn: parent
-            visible: telemetryCard.collapsed
-            spacing: 6
-
-            Rectangle {
-                Layout.preferredWidth: 6
-                Layout.preferredHeight: 6
-                radius: 3
-                color: root._hasVehicle ? (root._isArmed ? CompanyTheme.danger : CompanyTheme.success) : CompanyTheme.warning
-            }
-            Text {
-                text: root._hasVehicle ? qsTr("UAS #%1").arg(root._activeVehicle.id) : qsTr("UAS #1")
-                color: CompanyTheme.textPrimary
-                font.pointSize: CompanyTheme.fontSmall
-                font.bold: true
-            }
-            Text {
-                text: root._isArmed ? qsTr("ARMED") : qsTr("DISARMED")
-                color: root._isArmed ? CompanyTheme.danger : CompanyTheme.warning
-                font.pointSize: CompanyTheme.fontTiny
-                font.bold: true
-            }
-            Text {
-                text: "+"
-                color: CompanyTheme.textSecondary
-                font.pointSize: 10
-                font.bold: true
-            }
-        }
-
-        MouseArea {
-            anchors.fill: parent
-            visible: telemetryCard.collapsed
-            cursorShape: Qt.PointingHandCursor
-            onClicked: telemetryCard.collapsed = false
-        }
-
-        ColumnLayout {
-            id: telemetryLayout
-            anchors.centerIn: parent
-            visible: !telemetryCard.collapsed
-            spacing: 4
-
-            // Row 1: UAS #1 | DISARMED | MODE | Minimize
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 6
-
-                Rectangle {
-                    Layout.preferredWidth: 6
-                    Layout.preferredHeight: 6
-                    radius: 3
-                    color: root._hasVehicle ? (root._isArmed ? CompanyTheme.danger : CompanyTheme.success) : CompanyTheme.warning
-                }
-
-                Text {
-                    text: root._hasVehicle ? qsTr("UAS #%1").arg(root._activeVehicle.id) : qsTr("UAS #1")
-                    color: CompanyTheme.textPrimary
-                    font.pointSize: CompanyTheme.fontSmall
-                    font.bold: true
-                }
-
-                Text {
-                    text: "•"
-                    color: CompanyTheme.textMuted
-                    font.pointSize: CompanyTheme.fontSmall
-                }
-
-                Text {
-                    text: root._isArmed ? qsTr("ARMED") : qsTr("DISARMED")
-                    color: root._isArmed ? CompanyTheme.danger : CompanyTheme.warning
-                    font.pointSize: CompanyTheme.fontTiny
-                    font.bold: true
-                }
-
-                Text {
-                    text: "•"
-                    color: CompanyTheme.textMuted
-                    font.pointSize: CompanyTheme.fontSmall
-                }
-
-                Text {
-                    text: {
-                        if (!root._hasVehicle) return "CUSTOM: 0x0"
-                        return root._flightMode !== "" ? root._flightMode.toUpperCase() : "CUSTOM: 0x0"
-                    }
-                    color: CompanyTheme.primary
-                    font.pointSize: CompanyTheme.fontTiny
-                    font.bold: true
-                }
-
-                Item { Layout.fillWidth: true }
-
-                Rectangle {
-                    width: 18
-                    height: 18
-                    radius: 3
-                    color: telMinMouse.containsMouse ? CompanyTheme.bgCardHover : "transparent"
-                    Text {
-                        anchors.centerIn: parent
-                        text: "—"
-                        color: CompanyTheme.textSecondary
-                        font.pointSize: 8
-                        font.bold: true
-                    }
-                    MouseArea {
-                        id: telMinMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: telemetryCard.collapsed = true
-                    }
-                }
-            }
-
-            // Row 2: ALT 0.0m | GS 0.0m/s | HDG 0°
-            RowLayout {
-                spacing: 8
-
-                Text {
-                    text: "ALT " + (root._hasVehicle ? CompanyTelemetry.altitudeRelativeStr : "0.0m")
-                    color: CompanyTheme.textSecondary
-                    font.pointSize: CompanyTheme.fontTiny
-                    font.family: CompanyTheme.fontMono
-                    font.bold: true
-                }
-
-                Text {
-                    text: "•"
-                    color: CompanyTheme.textMuted
-                    font.pointSize: CompanyTheme.fontTiny
-                }
-
-                Text {
-                    text: "GS " + (root._hasVehicle ? CompanyTelemetry.groundSpeedStr : "0.0m/s")
-                    color: CompanyTheme.textSecondary
-                    font.pointSize: CompanyTheme.fontTiny
-                    font.family: CompanyTheme.fontMono
-                    font.bold: true
-                }
-
-                Text {
-                    text: "•"
-                    color: CompanyTheme.textMuted
-                    font.pointSize: CompanyTheme.fontTiny
-                }
-
-                Text {
-                    text: "HDG " + (root._hasVehicle ? CompanyTelemetry.headingStr : "0°")
-                    color: CompanyTheme.textSecondary
-                    font.pointSize: CompanyTheme.fontTiny
-                    font.family: CompanyTheme.fontMono
-                    font.bold: true
-                }
-            }
-
-            // Row 3: GNSS Fix, Satellites, Battery & Home Distance / RTH Range
-            RowLayout {
-                spacing: 8
-                visible: root._hasVehicle
-
-                Text {
-                    text: CompanyTelemetry.gpsFixType + " • " + CompanyTelemetry.gpsSatellites + " Sats"
-                    color: CompanyTelemetry.isRtkFixed ? CompanyTheme.info : (CompanyTelemetry.gpsLock >= 3 ? CompanyTheme.textSecondary : CompanyTheme.warning)
-                    font.pointSize: CompanyTheme.fontTiny
-                    font.family: CompanyTheme.fontMono
-                    font.bold: true
-                }
-
-                Text {
-                    visible: CompanyTelemetry.hasBattery
-                    text: "•"
-                    color: CompanyTheme.textMuted
-                    font.pointSize: CompanyTheme.fontTiny
-                }
-
-                Text {
-                    visible: CompanyTelemetry.hasBattery
-                    text: "BAT " + CompanyTelemetry.batteryPercentStr + " (" + CompanyTelemetry.batteryVoltageStr + ")"
-                    color: (CompanyTelemetry.batteryPercent <= 20) ? CompanyTheme.danger : (CompanyTelemetry.batteryPercent <= 35 ? CompanyTheme.warning : CompanyTheme.success)
-                    font.pointSize: CompanyTheme.fontTiny
-                    font.family: CompanyTheme.fontMono
-                    font.bold: true
-                }
-
-                Text {
-                    visible: root._hasHomeCoord && root._hasValidCoord
-                    text: "•"
-                    color: CompanyTheme.textMuted
-                    font.pointSize: CompanyTheme.fontTiny
-                }
-
-                Text {
-                    visible: root._hasHomeCoord && root._hasValidCoord
-                    readonly property real homeDistM: (root._hasHomeCoord && root._hasValidCoord) ? root._vehicleCoord.distanceTo(root._homeCoord) : 0
-                    text: "HOME " + (homeDistM >= 1000 ? (homeDistM / 1000.0).toFixed(2) + "km" : Math.round(homeDistM) + "m")
-                    color: CompanyTheme.textSecondary
-                    font.pointSize: CompanyTheme.fontTiny
-                    font.family: CompanyTheme.fontMono
-                }
-
-                Text {
-                    visible: root._rthMaxRadiusMeters > 0
-                    text: "•"
-                    color: CompanyTheme.textMuted
-                    font.pointSize: CompanyTheme.fontTiny
-                }
-
-                Text {
-                    visible: root._rthMaxRadiusMeters > 0
-                    text: "RTH R: " + (root._rthMaxRadiusMeters >= 1000 ? (root._rthMaxRadiusMeters / 1000.0).toFixed(1) + "km" : Math.round(root._rthMaxRadiusMeters) + "m")
-                    color: root._isBeyondRthRadius ? CompanyTheme.danger : (CompanyTelemetry.isLowEndurance ? CompanyTheme.warning : CompanyTheme.primary)
-                    font.pointSize: CompanyTheme.fontTiny
-                    font.family: CompanyTheme.fontMono
-                    font.bold: true
-                }
-            }
-        }
-    }
-
-    // ------------------------------------------------------------------------
     // Active Splash / Target Pin Quick Controls (Jump to Pin / Clear Pins)
     // ------------------------------------------------------------------------
     Rectangle {
@@ -952,10 +668,10 @@ Item {
         readonly property bool _hasSplash: _splashPins.length > 0
         readonly property bool _hasTgtPin: CompanyTelemetry.pinnedTargetCoord && CompanyTelemetry.pinnedTargetCoord.isValid
         visible: _hasSplash || _hasTgtPin
-        anchors.top: rthBreachWarning.visible ? rthBreachWarning.bottom : telemetryCard.bottom
+        anchors.top: rthBreachWarning.visible ? rthBreachWarning.bottom : parent.top
         anchors.left: parent.left
         anchors.leftMargin: CompanyTheme.spacingMd
-        anchors.topMargin: 6
+        anchors.topMargin: rthBreachWarning.visible ? 6 : 60
         z: 11
         height: 28
         width: pinBarRow.implicitWidth + 16
@@ -1027,10 +743,10 @@ Item {
     // ------------------------------------------------------------------------
     Rectangle {
         id: rthBreachWarning
-        anchors.top: telemetryCard.bottom
+        anchors.top: parent.top
         anchors.left: parent.left
         anchors.leftMargin: CompanyTheme.spacingMd
-        anchors.topMargin: 6
+        anchors.topMargin: 60
         z: 11
         visible: root._isBeyondRthRadius
         radius: CompanyTheme.radiusSm
@@ -1058,55 +774,6 @@ Item {
                 color: CompanyTheme.danger
                 font.pointSize: CompanyTheme.fontTiny
                 font.bold: true
-            }
-        }
-    }
-
-    // ------------------------------------------------------------------------
-    // Top-Left Floating Clean Connection / GPS Status Notification
-    // ------------------------------------------------------------------------
-    Rectangle {
-        id: connectionStatusNotification
-        anchors.top: root._isBeyondRthRadius ? rthBreachWarning.bottom : telemetryCard.bottom
-        anchors.left: parent.left
-        anchors.leftMargin: CompanyTheme.spacingMd
-        anchors.topMargin: 6
-        z: 10
-        visible: root._hasVehicle && !root._hasValidCoord
-        radius: CompanyTheme.radiusSm
-        color: CompanyTheme.bgOverlayDark
-        border.color: CompanyTheme.borderCard
-        border.width: 1
-        implicitWidth: notifLayout.implicitWidth + CompanyTheme.spacingMd * 2
-        implicitHeight: notifLayout.implicitHeight + 10
-
-        WheelBlocker { }
-
-        RowLayout {
-            id: notifLayout
-            anchors.centerIn: parent
-            spacing: 8
-
-            Rectangle {
-                Layout.preferredWidth: 6
-                Layout.preferredHeight: 6
-                radius: 3
-                color: root._hasVehicle ? CompanyTheme.warning : CompanyTheme.secondaryBlue
-            }
-
-            ColumnLayout {
-                spacing: 1
-                Text {
-                    text: root._hasVehicle ? qsTr("GPS: %1 Sats (No Fix)").arg(CompanyTelemetry.gpsCountStr) : qsTr("No Vehicle Connected")
-                    color: CompanyTheme.textPrimary
-                    font.pointSize: CompanyTheme.fontSmall
-                    font.bold: true
-                }
-                Text {
-                    text: root._hasVehicle ? qsTr("Acquiring 3D satellite navigation lock") : qsTr("Connect telemetry link or USB to start")
-                    color: CompanyTheme.textMuted
-                    font.pointSize: 8
-                }
             }
         }
     }
@@ -1199,6 +866,13 @@ Item {
                 }
             }
         }
+    }
+
+    MapCoverageNotice {
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: CompanyTheme.spacingMd
+        z: 12
     }
 
     AirspaceZonesControl {
@@ -1532,6 +1206,111 @@ Item {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Selected waypoint: details and go-to commands
+    // ------------------------------------------------------------------------
+    Rectangle {
+        id: waypointCard
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: CompanyTheme.spacingLg
+        width: Math.min(parent.width - 24, 340)
+        height: waypointCardColumn.implicitHeight + CompanyTheme.spacingMd * 2
+        radius: CompanyTheme.radiusMd
+        color: CompanyTheme.bgCardElevated
+        border.color: CompanyTheme.borderCard
+        border.width: 1
+        visible: root.selectedWaypoint !== null
+        z: 30
+
+        // Read again whenever something it depends on changes
+        function _reason(hold) {
+            void [CompanyTelemetry.isAirborne, CompanyTelemetry.armed, CompanyTelemetry.communicationLost,
+                  CompanyTelemetry.flightMode, CompanyTelemetry.coordinate, WaypointGoTo.busy]
+            return root.selectedWaypoint ? WaypointGoTo.blockReason(root.selectedWaypoint, hold) : ""
+        }
+        readonly property string continueReason: visible ? _reason(false) : ""
+        readonly property string holdReason:     visible ? _reason(true) : ""
+
+        MouseArea { anchors.fill: parent }
+        WheelBlocker { }
+
+        ColumnLayout {
+            id: waypointCardColumn
+            anchors.fill: parent
+            anchors.margins: CompanyTheme.spacingMd
+            spacing: CompanyTheme.spacingSm
+
+            RowLayout {
+                Layout.fillWidth: true
+
+                Text {
+                    Layout.fillWidth: true
+                    text: root.selectedWaypoint ? qsTr("Waypoint %1").arg(root.selectedWaypoint.number) : ""
+                    color: CompanyTheme.textPrimary
+                    font.pointSize: CompanyTheme.fontH3
+                    font.bold: true
+                }
+
+                Text {
+                    text: "\u2715"
+                    color: CompanyTheme.textSecondary
+                    font.pointSize: CompanyTheme.fontBody
+
+                    MouseArea {
+                        anchors.fill: parent
+                        anchors.margins: -8
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.selectedWaypoint = null
+                    }
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: root.selectedWaypoint
+                      ? qsTr("Planned height: %1    Distance: %2")
+                            .arg(isNaN(root.selectedWaypoint.heightM) ? qsTr("above ground")
+                                                                      : CompanyTelemetry.heightText(root.selectedWaypoint.heightM))
+                            .arg(root._hasValidCoord
+                                 ? CompanyTelemetry.distanceText(root._vehicleCoord.distanceTo(root.selectedWaypoint.coordinate)) : "--")
+                      : ""
+                color: CompanyTheme.textSecondary
+                font.pointSize: CompanyTheme.fontSmall
+                wrapMode: Text.WordWrap
+            }
+
+            CompanyButton {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 34
+                text: qsTr("Continue mission from here")
+                isPrimary: true
+                enabled: waypointCard.continueReason === ""
+                onClicked: root.waypointActionRequested("GOTO_CONTINUE", root.selectedWaypoint)
+            }
+
+            CompanyButton {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 34
+                text: qsTr("Fly here and hold")
+                isOutline: true
+                enabled: waypointCard.holdReason === ""
+                onClicked: root.waypointActionRequested("GOTO_HOLD", root.selectedWaypoint)
+            }
+
+            Text {
+                Layout.fillWidth: true
+                visible: text !== ""
+                text: waypointCard.continueReason === waypointCard.holdReason
+                      ? waypointCard.continueReason
+                      : [waypointCard.continueReason, waypointCard.holdReason].filter(r => r !== "").join("\n")
+                color: CompanyTheme.warning
+                font.pointSize: CompanyTheme.fontSmall
+                wrapMode: Text.WordWrap
             }
         }
     }

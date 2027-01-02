@@ -6,10 +6,13 @@
 #include <QtNetwork/QHostAddress>
 #include <QtNetwork/QNetworkInterface>
 
+#include <cmath>
+
 #include "MavlinkSettings.h"
 #include "MultiVehicleManager.h"
 #include "NTRIPSettings.h"
 #include "QGCLoggingCategory.h"
+#include "QGCMapEngineManager.h"
 #include "QGCNetworkHelper.h"
 #include "SettingsManager.h"
 #include "TCPLink.h"
@@ -17,6 +20,12 @@
 #include "VehicleLinkManager.h"
 
 QGC_LOGGING_CATEGORY(CompanyNetworkSettingsLog, "Company.NetworkSettings")
+
+namespace {
+constexpr double kHighWindMinMs = 5.0;
+constexpr double kHighWindDefaultMs = 15.0;
+constexpr double kHighWindMaxMs = 25.0;
+}  // namespace
 
 Q_APPLICATION_STATIC(CompanyNetworkSettings, _companyNetworkSettingsInstance);
 
@@ -364,9 +373,8 @@ void CompanyNetworkSettings::loadSettings()
 
     // Air-Gapped / Strict Offline-Only Mode (default ON for no-internet GCS operation)
     settings.beginGroup(QStringLiteral("Company_OfflineMode"));
-    _offlineOnlyMode = settings.contains(QStringLiteral("offlineOnlyMode"))
-        ? settings.value(QStringLiteral("offlineOnlyMode")).toBool()
-        : true;
+    // A key of its own: "offlineOnlyMode" of earlier versions did not block everything
+    _offlineOnlyMode = settings.value(QStringLiteral("internetLock"), true).toBool();
     settings.endGroup();
     QGCNetworkHelper::setOfflineOnlyMode(_offlineOnlyMode);
 
@@ -383,6 +391,10 @@ void CompanyNetworkSettings::loadSettings()
     _geoFenceDiameterM = settings.contains(QStringLiteral("geoFenceDiameterM"))
         ? qBound(20.0, settings.value(QStringLiteral("geoFenceDiameterM")).toDouble(), 50000.0)
         : 500.0;
+    _highWindRtlEnabled = settings.value(QStringLiteral("highWindRtlEnabled"), true).toBool();
+    const double highWindLimitMs = settings.value(QStringLiteral("highWindLimitMs"), kHighWindDefaultMs).toDouble();
+    _highWindLimitMs = std::isfinite(highWindLimitMs) ? qBound(kHighWindMinMs, highWindLimitMs, kHighWindMaxMs)
+                                                      : kHighWindDefaultMs;
     settings.endGroup();
 
     emit thermalVideoUrlChanged(_thermalVideoUrl);
@@ -416,6 +428,7 @@ void CompanyNetworkSettings::loadSettings()
     emit rtkBaseUsesDroneIpChanged(_rtkBaseUsesDroneIp);
     emit geoFenceEnabledChanged(_geoFenceEnabled);
     emit geoFenceDiameterMChanged(_geoFenceDiameterM);
+    emit highWindChanged();
 
     qCDebug(CompanyNetworkSettingsLog) << "Loaded CompanyNetworkSettings from QSettings";
 }
@@ -468,7 +481,7 @@ void CompanyNetworkSettings::saveSettings()
 
     // Air-Gapped / Strict Offline-Only Mode
     settings.beginGroup(QStringLiteral("Company_OfflineMode"));
-    settings.setValue(QStringLiteral("offlineOnlyMode"), _offlineOnlyMode);
+    settings.setValue(QStringLiteral("internetLock"), _offlineOnlyMode);
     settings.endGroup();
 
     // RTK / PPK Network Base Station
@@ -480,6 +493,8 @@ void CompanyNetworkSettings::saveSettings()
     settings.beginGroup(QStringLiteral("Company_Safety"));
     settings.setValue(QStringLiteral("geoFenceEnabled"), _geoFenceEnabled);
     settings.setValue(QStringLiteral("geoFenceDiameterM"), _geoFenceDiameterM);
+    settings.setValue(QStringLiteral("highWindRtlEnabled"), _highWindRtlEnabled);
+    settings.setValue(QStringLiteral("highWindLimitMs"), _highWindLimitMs);
     settings.endGroup();
 
     settings.sync();
@@ -523,12 +538,24 @@ QString CompanyNetworkSettings::checkIpConflict(const QString &ip) const
     return QString();
 }
 
+QVariantList CompanyNetworkSettings::blockedHosts() const
+{
+    QVariantList list;
+    for (const QGCNetworkHelper::BlockedHost& entry : QGCNetworkHelper::blockedHosts()) {
+        list.append(QVariantMap{{QStringLiteral("host"), entry.host},
+                                {QStringLiteral("count"), entry.count},
+                                {QStringLiteral("last"), entry.last.toString(QStringLiteral("HH:mm:ss"))}});
+    }
+    return list;
+}
+
 void CompanyNetworkSettings::setOfflineOnlyMode(bool enabled)
 {
     if (_offlineOnlyMode != enabled) {
         _offlineOnlyMode = enabled;
         QGCNetworkHelper::setOfflineOnlyMode(_offlineOnlyMode);
         emit offlineOnlyModeChanged(_offlineOnlyMode);
+        emit QGCMapEngineManager::instance()->savedMapsChanged();
         saveSettings();
         qCInfo(CompanyNetworkSettingsLog) << "Air-gapped offline-only mode set to:" << _offlineOnlyMode;
     }
@@ -552,6 +579,28 @@ void CompanyNetworkSettings::setGeoFenceDiameterM(double diameterMeters)
         emit geoFenceDiameterMChanged(_geoFenceDiameterM);
         saveSettings();
         qCInfo(CompanyNetworkSettingsLog) << "Safety GeoFence diameter set to:" << _geoFenceDiameterM << "m";
+    }
+}
+
+void CompanyNetworkSettings::setHighWindRtlEnabled(bool enabled)
+{
+    if (_highWindRtlEnabled != enabled) {
+        _highWindRtlEnabled = enabled;
+        emit highWindChanged();
+        saveSettings();
+    }
+}
+
+void CompanyNetworkSettings::setHighWindLimitMs(double limitMs)
+{
+    if (!std::isfinite(limitMs)) {
+        return;
+    }
+    const double clamped = qBound(kHighWindMinMs, limitMs, kHighWindMaxMs);
+    if (!qFuzzyCompare(_highWindLimitMs, clamped)) {
+        _highWindLimitMs = clamped;
+        emit highWindChanged();
+        saveSettings();
     }
 }
 

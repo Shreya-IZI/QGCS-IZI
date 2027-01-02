@@ -1146,11 +1146,43 @@ Rectangle {
                 }
 
                 Text {
-                    text: CompanyTelemetry.hasDroneGpsTime ? "GPS UTC" : "UTC"
+                    text: CompanyTelemetry.timeSource + " UTC"
                     color: CompanyTelemetry.hasDroneGpsTime ? CompanyTheme.success : CompanyTheme.textMuted
                     font.pointSize: CompanyTheme.fontTiny
                     font.bold: true
                 }
+            }
+
+            // Internet lock
+            Rectangle {
+                id: internetPill
+                readonly property bool _locked: CompanyNetworkSettings.offlineOnlyMode
+                readonly property bool _wide: root.width >= 1500
+                Layout.preferredHeight: 28
+                implicitWidth: internetText.implicitWidth + 14
+                visible: !root._isNarrow
+                radius: CompanyTheme.radiusSm
+                color: CompanyTheme.bgCardSecondary
+                border.color: _locked ? CompanyTheme.success : CompanyTheme.warning
+                border.width: 1
+                Text {
+                    id: internetText
+                    anchors.centerIn: parent
+                    text: internetPill._locked ? (internetPill._wide ? qsTr("NO INTERNET") : qsTr("NO NET"))
+                                               : (internetPill._wide ? qsTr("INTERNET ALLOWED") : qsTr("NET ON"))
+                    color: internetPill._locked ? CompanyTheme.success : CompanyTheme.warning
+                    font.pointSize: 8
+                    font.bold: true
+                    font.family: CompanyTheme.fontMono
+                }
+                MouseArea {
+                    id: internetMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                }
+                ToolTip.visible: internetMouse.containsMouse
+                ToolTip.text: internetPill._locked ? qsTr("This app does not connect to the internet. The local network works.")
+                                                   : qsTr("This app may use the internet. Change this in Settings > Offline Maps.")
             }
 
             // Quick CSV Telemetry Logging Toggle Pill

@@ -17,12 +17,11 @@
 #include "AppSettings.h"
 #include "BatteryFactGroupListModel.h"
 #include "Fact.h"
-#include "Gimbal.h"
-#include "GimbalController.h"
 #include "QmlObjectListModel.h"
 #include "MAVLinkProtocol.h"
 #include "MavlinkSettings.h"
 #include "MultiVehicleManager.h"
+#include "CompanyDataOutput.h"
 #include "CompanyPayloadInterface.h"
 #include "PpkGpsLogger.h"
 #ifdef IZI_PRODUCT_TETHERED
@@ -37,6 +36,37 @@
 
 QGC_LOGGING_CATEGORY(CompanyCsvLoggerLog, "Company.CsvLogger")
 
+namespace {
+
+/// Gimbal and laser values older than this are not written as if they were current
+constexpr qint64 kLiveMs = 3000;
+constexpr int kDroneTimeTimeoutMs = 10000;
+
+bool isLive(const QElapsedTimer& heard)
+{
+    return heard.isValid() && (heard.elapsed() < kLiveMs);
+}
+
+QString numberText(double value, int decimals)
+{
+    return std::isfinite(value) ? QString::number(value, 'f', decimals) : QStringLiteral("N/A");
+}
+
+QString stabilizedText(const CompanyPayloadInterface* payload)
+{
+    if (!payload || payload->isSimulation() || !payload->cameraConnected()) {
+        return QStringLiteral("N/A");
+    }
+    return payload->isStabilized() ? QStringLiteral("1") : QStringLiteral("0");
+}
+
+QString cellText(QString text)
+{
+    return text.isEmpty() ? QStringLiteral("N/A") : text.replace(u',', u';');
+}
+
+}  // namespace
+
 Q_APPLICATION_STATIC(CompanyCsvLogger, _companyCsvLoggerInstance);
 
 CompanyCsvLogger *CompanyCsvLogger::instance()
@@ -48,6 +78,8 @@ CompanyCsvLogger::CompanyCsvLogger(QObject *parent)
     : QObject(parent)
 {
     connect(&_timer, &QTimer::timeout, this, &CompanyCsvLogger::_onPeriodicTimeout);
+    _clockSilenceTimer.setSingleShot(true);
+    connect(&_clockSilenceTimer, &QTimer::timeout, this, &CompanyCsvLogger::droneTimeChanged);
 
     // Track active vehicle changes
     MultiVehicleManager *multiVehicleMgr = MultiVehicleManager::instance();
@@ -182,17 +214,73 @@ bool CompanyCsvLogger::hasLiveGimbalAttitude() const
 
 bool CompanyCsvLogger::hasDroneGpsTime() const
 {
-    return _hasDroneGpsTime && (_droneTimeUsec > 0) && (_lastDroneTimeReceivedMs > 0) &&
-           ((QDateTime::currentMSecsSinceEpoch() - _lastDroneTimeReceivedMs) < 10000);
+    return _hasDroneGpsTime && (_lastDroneTimeReceivedMs > 0) &&
+           ((QDateTime::currentMSecsSinceEpoch() - _lastDroneTimeReceivedMs) < kDroneTimeTimeoutMs);
 }
 
 qint64 CompanyCsvLogger::currentDroneTimeMs() const
 {
-    if (hasDroneGpsTime()) {
-        const qint64 elapsedSinceLastMsg = QDateTime::currentMSecsSinceEpoch() - _lastDroneTimeReceivedMs;
-        return static_cast<qint64>(_droneTimeUsec / 1000ULL) + elapsedSinceLastMsg;
+    return droneTimeAt(QDateTime::currentMSecsSinceEpoch());
+}
+
+QString CompanyCsvLogger::timeSource() const
+{
+    if (!_hasDroneGpsTime) {
+        return QStringLiteral("PC");
     }
-    return QDateTime::currentDateTimeUtc().toMSecsSinceEpoch();
+    return hasDroneGpsTime() ? QStringLiteral("DRONE") : QStringLiteral("DRONE (held)");
+}
+
+void CompanyCsvLogger::_noteDroneTime(qint64 droneMs)
+{
+    constexpr qint64 kStepMs = 500;
+    constexpr qsizetype kSamples = 30;
+    constexpr qsizetype kLateSamples = 20;
+    constexpr qint64 kLateSpreadMs = 200;
+
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    const qint64 offsetMs = droneMs - nowMs;
+    if (_hasDroneGpsTime && (offsetMs < (_droneClockOffsetMs - kStepMs))) {
+        // Usually held up on the way, such as after a dropout. One of the clocks was changed only if it stays like this.
+        _lateClockOffsets.append(offsetMs);
+        if (_lateClockOffsets.size() > kLateSamples) {
+            _lateClockOffsets.removeFirst();
+        }
+        const auto [lowest, highest] = std::minmax_element(_lateClockOffsets.cbegin(), _lateClockOffsets.cend());
+        if ((_lateClockOffsets.size() < kLateSamples) || ((*highest - *lowest) > kLateSpreadMs)) {
+            return;
+        }
+        _clockOffsets = _lateClockOffsets;
+    } else {
+        // No message can arrive before it was sent
+        if (_hasDroneGpsTime && (offsetMs > (_droneClockOffsetMs + kStepMs))) {
+            _clockOffsets.clear();
+        }
+        _clockOffsets.append(offsetMs);
+        if (_clockOffsets.size() > kSamples) {
+            _clockOffsets.removeFirst();
+        }
+    }
+    _lateClockOffsets.clear();
+
+    // The message that was fastest on its way shows the drone's clock best
+    _droneClockOffsetMs = *std::max_element(_clockOffsets.cbegin(), _clockOffsets.cend());
+    _lastDroneTimeReceivedMs = nowMs;
+    _hasDroneGpsTime = true;
+    _clockSilenceTimer.start(kDroneTimeTimeoutMs + 100);
+    if ((nowMs - _lastDroneTimeSignalEmittedMs) >= 100) {
+        _lastDroneTimeSignalEmittedMs = nowMs;
+        emit droneTimeChanged();
+    }
+}
+
+void CompanyCsvLogger::_forgetDroneTime()
+{
+    _hasDroneGpsTime = false;
+    _droneClockOffsetMs = 0;
+    _lastDroneTimeReceivedMs = 0;
+    _clockOffsets.clear();
+    _lateClockOffsets.clear();
 }
 
 qint64 CompanyCsvLogger::snapshotTimeMs()
@@ -328,6 +416,16 @@ void CompanyCsvLogger::_connectVehicle(Vehicle *vehicle)
         return;
     }
     _currentVehicle = vehicle;
+    for (QElapsedTimer* const heard : {&_autopilotHeard, &_gimbalHeard, &_gimbalRatesHeard, &_laserHeard,
+                                       &_downwardHeard}) {
+        heard->invalidate();
+    }
+    _laserComponent = -1;
+    _obstacleComponent = -1;
+    if (_clockVehicleId != vehicle->id()) {
+        _clockVehicleId = vehicle->id();
+        _forgetDroneTime();
+    }
     connect(_currentVehicle, &Vehicle::mavlinkMessageReceived,
             this, &CompanyCsvLogger::_onMavlinkMessageReceived);
     connect(_currentVehicle.data(), &QObject::destroyed, this, [this]() {
@@ -348,28 +446,121 @@ void CompanyCsvLogger::_disconnectVehicle()
                    this, &CompanyCsvLogger::_onMavlinkMessageReceived);
         _currentVehicle = nullptr;
     }
-    _hasDroneGpsTime = false;
-    _droneTimeUsec = 0;
+    // The drone's time goes on until another drone connects
     _lastDroneTimeReceivedMs = 0;
     emit droneTimeChanged();
+}
+
+QString CompanyCsvLogger::_droneDataAge() const
+{
+    return _autopilotHeard.isValid() ? QString::number(_autopilotHeard.elapsed()) : QStringLiteral("N/A");
+}
+
+CompanyCsvLogger::GimbalReading CompanyCsvLogger::_gimbalReading() const
+{
+    // A gimbal reports through the drone or, on a network of its own, to its payload adapter
+    const CompanyPayloadInterface* const payload = CompanyPayloadInterface::instance();
+    const qint64 linkAgeMs = _gimbalHeard.isValid() ? _gimbalHeard.elapsed() : -1;
+    const qint64 payloadAgeMs = (payload && !payload->isSimulation()) ? payload->gimbalAgeMs() : -1;
+
+    GimbalReading reading;
+    reading.ageMs = ((linkAgeMs < 0) || (payloadAgeMs < 0)) ? std::max(linkAgeMs, payloadAgeMs)
+                                                            : std::min(linkAgeMs, payloadAgeMs);
+    if (isLive(_gimbalHeard)) {
+        reading.pitch = _lastGimbalPitch;
+        reading.roll = _lastGimbalRoll;
+        reading.yaw = lastGimbalYaw();
+        reading.bodyYaw = lastGimbalBodyYaw();
+    } else if ((payloadAgeMs >= 0) && (payloadAgeMs < kLiveMs)) {
+        const double heading = (_currentVehicle && _currentVehicle->heading())
+            ? _currentVehicle->heading()->rawValue().toDouble() : qQNaN();
+        reading.pitch = payload->pitch();
+        reading.roll = payload->roll();
+        reading.bodyYaw = std::remainder(static_cast<double>(payload->yaw()), 360.0);
+        reading.yaw = std::remainder(reading.bodyYaw + heading, 360.0);
+    }
+    return reading;
+}
+
+double CompanyCsvLogger::_laserDistance() const
+{
+    const CompanyPayloadInterface* const payload = CompanyPayloadInterface::instance();
+    if (payload && !payload->isSimulation() && payload->lrfValid() && (payload->lrfDistance() > 0.01f)) {
+        return payload->lrfDistance();
+    }
+    // A sensor that also looks sideways measures obstacles around the drone, not along the camera's view
+    const bool isObstacleSensor = (_laserComponent >= 0) && (_laserComponent == _obstacleComponent);
+    return (isLive(_laserHeard) && !isObstacleSensor && (_lastLrfDistance > 0.01)) ? _lastLrfDistance : qQNaN();
+}
+
+QString CompanyCsvLogger::_zoomText() const
+{
+    // Zoom follows from the field of view, which the camera has to report first
+    const CompanyPayloadInterface* const payload = CompanyPayloadInterface::instance();
+    const bool known = payload && !payload->isSimulation() && payload->cameraConnected() && (payload->fov() > 0.1f);
+    return numberText(known ? payload->zoom() : qQNaN(), 2);
+}
+
+bool CompanyCsvLogger::_hasGpsFix() const
+{
+    VehicleGPSFactGroup* const gps =
+        _currentVehicle ? qobject_cast<VehicleGPSFactGroup*>(_currentVehicle->gpsFactGroup()) : nullptr;
+    return gps && gps->lock() && (gps->lock()->rawValue().toInt() >= GPS_FIX_TYPE_2D_FIX);
+}
+
+QString CompanyCsvLogger::_closingColumns() const
+{
+    const CompanyPayloadInterface* const instance = CompanyPayloadInterface::instance();
+    const CompanyPayloadInterface* const payload = (instance && !instance->isSimulation()) ? instance : nullptr;
+    const qint64 gimbalAgeMs = _gimbalReading().ageMs;
+    const double pressureAltM = _hasBaroPressure ? CompanyDataOutput::pressureAltitudeM(_lastBaroPressure) : qQNaN();
+    const double downwardM = (isLive(_downwardHeard) && (_lastDownwardDistance > 0.01)) ? _lastDownwardDistance
+                                                                                       : qQNaN();
+    return QStringList({
+        _droneDataAge(),
+        (gimbalAgeMs < 0) ? QStringLiteral("N/A") : QString::number(gimbalAgeMs),
+        cellText(payload ? payload->gimbalError() : QString()),
+        // "36.5 °C" without its unit
+        cellText(payload ? payload->gimbalTemperature().section(u' ', 0, 0) : QString()),
+        cellText(payload ? payload->gimbalMotorStatus() : QString()),
+        numberText(pressureAltM, 1),
+        numberText(downwardM, 2),
+    }).join(u',');
 }
 
 void CompanyCsvLogger::_onMavlinkMessageReceived(const mavlink_message_t &message)
 {
     bool sensorUpdated = false;
 
+    if (_currentVehicle && message.compid == _currentVehicle->defaultComponentId()) {
+        _autopilotHeard.start();
+    }
+
+    // Gimbals and other devices on the link report sensors and clocks of their own under the drone's system ID
+    switch (message.msgid) {
+    case MAVLINK_MSG_ID_SYSTEM_TIME:
+    case MAVLINK_MSG_ID_GPS_RAW_INT:
+    case MAVLINK_MSG_ID_SCALED_PRESSURE:
+    case MAVLINK_MSG_ID_RAW_IMU:
+    case MAVLINK_MSG_ID_SCALED_IMU:
+    case MAVLINK_MSG_ID_HIGHRES_IMU:
+    case MAVLINK_MSG_ID_VIBRATION:
+    case MAVLINK_MSG_ID_POWER_STATUS:
+    case MAVLINK_MSG_ID_SYS_STATUS:
+        if (_currentVehicle && message.compid != _currentVehicle->defaultComponentId()) {
+            return;
+        }
+        break;
+    default:
+        break;
+    }
+
     switch (message.msgid) {
     case MAVLINK_MSG_ID_SYSTEM_TIME: {
         mavlink_system_time_t st{};
         mavlink_msg_system_time_decode(&message, &st);
         if (st.time_unix_usec > 1000000000000000ULL) {
-            _droneTimeUsec = st.time_unix_usec;
-            _lastDroneTimeReceivedMs = QDateTime::currentMSecsSinceEpoch();
-            _hasDroneGpsTime = true;
-            if (_lastDroneTimeReceivedMs - _lastDroneTimeSignalEmittedMs >= 100) {
-                _lastDroneTimeSignalEmittedMs = _lastDroneTimeReceivedMs;
-                emit droneTimeChanged();
-            }
+            _noteDroneTime(static_cast<qint64>(st.time_unix_usec / 1000ULL));
         }
         break;
     }
@@ -377,13 +568,7 @@ void CompanyCsvLogger::_onMavlinkMessageReceived(const mavlink_message_t &messag
         mavlink_gps_raw_int_t gps{};
         mavlink_msg_gps_raw_int_decode(&message, &gps);
         if (gps.time_usec > 1000000000000000ULL) {
-            _droneTimeUsec = gps.time_usec;
-            _lastDroneTimeReceivedMs = QDateTime::currentMSecsSinceEpoch();
-            _hasDroneGpsTime = true;
-            if (_lastDroneTimeReceivedMs - _lastDroneTimeSignalEmittedMs >= 100) {
-                _lastDroneTimeSignalEmittedMs = _lastDroneTimeReceivedMs;
-                emit droneTimeChanged();
-            }
+            _noteDroneTime(static_cast<qint64>(gps.time_usec / 1000ULL));
         }
         break;
     }
@@ -508,18 +693,34 @@ void CompanyCsvLogger::_onMavlinkMessageReceived(const mavlink_message_t &messag
     case MAVLINK_MSG_ID_RANGEFINDER: {
         mavlink_rangefinder_t rf{};
         mavlink_msg_rangefinder_decode(&message, &rf);
-        _lastLrfDistance = rf.distance;
-        _hasLrfDistance = true;
+        // The autopilot uses this message for its height sensor only
+        if (_currentVehicle && (message.compid == _currentVehicle->defaultComponentId())) {
+            _lastDownwardDistance = rf.distance;
+            _downwardHeard.start();
+        } else {
+            _lastLrfDistance = rf.distance;
+            _hasLrfDistance = true;
+            _laserComponent = -1;
+            _laserHeard.start();
+        }
         sensorUpdated = true;
         break;
     }
     case MAVLINK_MSG_ID_DISTANCE_SENSOR: {
         mavlink_distance_sensor_t ds{};
         mavlink_msg_distance_sensor_decode(&message, &ds);
-        if (ds.orientation == MAV_SENSOR_ROTATION_PITCH_270 || ds.orientation == MAV_SENSOR_ROTATION_NONE) {
+        if (ds.orientation == MAV_SENSOR_ROTATION_PITCH_270) {
+            _lastDownwardDistance = ds.current_distance * 0.01;
+            _downwardHeard.start();
+            sensorUpdated = true;
+        } else if (ds.orientation == MAV_SENSOR_ROTATION_NONE) {
             _lastLrfDistance = ds.current_distance * 0.01;
             _hasLrfDistance = true;
+            _laserComponent = message.compid;
+            _laserHeard.start();
             sensorUpdated = true;
+        } else if (ds.orientation <= MAV_SENSOR_ROTATION_YAW_315) {
+            _obstacleComponent = message.compid;
         }
         break;
     }
@@ -532,6 +733,7 @@ void CompanyCsvLogger::_onMavlinkMessageReceived(const mavlink_message_t &messag
         _lastGimbalYawInBodyFrame = true;
         _hasGimbalAttitude = true;
         _lastGimbalAttitudeMs = QDateTime::currentMSecsSinceEpoch();
+        _gimbalHeard.start();
         sensorUpdated = true;
         break;
     }
@@ -559,9 +761,11 @@ void CompanyCsvLogger::_onMavlinkMessageReceived(const mavlink_message_t &messag
             _lastGimbalPitchRate = static_cast<double>(gas.angular_velocity_y) * kRadToDeg;
             _lastGimbalYawRate   = static_cast<double>(gas.angular_velocity_z) * kRadToDeg;
             _hasGimbalRates = true;
+            _gimbalRatesHeard.start();
         }
         _hasGimbalAttitude = true;
         _lastGimbalAttitudeMs = QDateTime::currentMSecsSinceEpoch();
+        _gimbalHeard.start();
         sensorUpdated = true;
         break;
     }
@@ -712,7 +916,15 @@ void CompanyCsvLogger::_writeHeader()
                << "DrumTemp_C,"
                << "WinchStatus,"
 #endif
-               << "EventDetails\n";
+               << "EventDetails,"
+               // As in _closingColumns()
+               << "DroneDataAge_ms,"
+               << "GimbalDataAge_ms,"
+               << "GimbalError,"
+               << "GimbalTemp_C,"
+               << "GimbalMotorStatus,"
+               << "PressureAlt_m,"
+               << "DownwardDistance_m\n";
     _csvStream.flush();
 }
 
@@ -767,7 +979,8 @@ void CompanyCsvLogger::_writeTelemetryRow()
     // 2. Altitudes
     const double amsl = _currentVehicle->altitudeAMSL() ? _currentVehicle->altitudeAMSL()->rawValue().toDouble() : 0.0;
     const double rel  = _currentVehicle->altitudeRelative() ? _currentVehicle->altitudeRelative()->rawValue().toDouble() : 0.0;
-    const QString amslStr = QString::number(amsl, 'f', 1);
+    // Without a fix the autopilot sends a height that is not above sea level
+    const QString amslStr = numberText(_hasGpsFix() ? amsl : qQNaN(), 1);
     const QString relStr  = QString::number(rel, 'f', 1);
 
     // 3. Satellites, GPS Fix Type & DOP
@@ -812,40 +1025,14 @@ void CompanyCsvLogger::_writeTelemetryRow()
     const QString yawStr   = QString::number(yaw, 'f', 1);
 
     // 5. Gimbal Attitude
-    QString gPitchStr = QStringLiteral("N/A");
-    QString gRollStr  = QStringLiteral("N/A");
-    QString gYawStr   = QStringLiteral("N/A");
-    if (_hasGimbalAttitude) {
-        gPitchStr = QString::number(_lastGimbalPitch, 'f', 1);
-        gRollStr  = QString::number(_lastGimbalRoll, 'f', 1);
-        gYawStr   = QString::number(lastGimbalYaw(), 'f', 1);
-    } else if (_currentVehicle->gimbalController() && _currentVehicle->gimbalController()->activeGimbal()) {
-        Gimbal *gimbal = _currentVehicle->gimbalController()->activeGimbal();
-        if (gimbal->absolutePitch() && !std::isnan(gimbal->absolutePitch()->rawValue().toDouble())) {
-            gPitchStr = QString::number(gimbal->absolutePitch()->rawValue().toDouble(), 'f', 1);
-        }
-        if (gimbal->absoluteRoll() && !std::isnan(gimbal->absoluteRoll()->rawValue().toDouble())) {
-            gRollStr = QString::number(gimbal->absoluteRoll()->rawValue().toDouble(), 'f', 1);
-        }
-        if (gimbal->absoluteYaw() && !std::isnan(gimbal->absoluteYaw()->rawValue().toDouble())) {
-            gYawStr = QString::number(gimbal->absoluteYaw()->rawValue().toDouble(), 'f', 1);
-        }
-    } else if (CompanyPayloadInterface::instance()) {
-        CompanyPayloadInterface *payload = CompanyPayloadInterface::instance();
-        gPitchStr = QString::number(payload->pitch(), 'f', 1);
-        gRollStr  = QString::number(payload->roll(), 'f', 1);
-        gYawStr   = QString::number(lastGimbalYaw(), 'f', 1);
-    }
+    const GimbalReading gimbal = _gimbalReading();
+    const QString gPitchStr = numberText(gimbal.pitch, 2);
+    const QString gRollStr  = numberText(gimbal.roll, 2);
+    const QString gYawStr   = numberText(gimbal.yaw, 2);
 
     // 6. LRF Distance
-    QString lrfStr = QStringLiteral("N/A");
-    if (CompanyPayloadInterface::instance() && CompanyPayloadInterface::instance()->lrfValid() && CompanyPayloadInterface::instance()->lrfDistance() > 0.01f) {
-        lrfStr = QString::number(CompanyPayloadInterface::instance()->lrfDistance(), 'f', 2);
-    } else if (_hasLrfDistance && _lastLrfDistance > 0.01) {
-        lrfStr = QString::number(_lastLrfDistance, 'f', 2);
-    } else if (_currentVehicle->rangeFinderDist() && _currentVehicle->rangeFinderDist()->rawValue().toDouble() > 0.01) {
-        lrfStr = QString::number(_currentVehicle->rangeFinderDist()->rawValue().toDouble(), 'f', 2);
-    }
+    const double laserM = _laserDistance();
+    const QString lrfStr = numberText(laserM, 2);
 
     // 7. Barometer Absolute Pressure
     const QString baroStr = _hasBaroPressure ? QString::number(_lastBaroPressure, 'f', 2) : QStringLiteral("N/A");
@@ -866,7 +1053,7 @@ void CompanyCsvLogger::_writeTelemetryRow()
     QString liveGsdStr = QStringLiteral("N/A");
     QString gimbalModeStr = QStringLiteral("N/A");
     QString gimbalStabStr = QStringLiteral("N/A");
-    QString zoomStr = QStringLiteral("N/A");
+    const QString zoomStr = _zoomText();
     QString focalStr = QStringLiteral("N/A");
     QString sensorStr = QStringLiteral("N/A");
     QString thermalPalStr = QStringLiteral("N/A");
@@ -880,8 +1067,7 @@ void CompanyCsvLogger::_writeTelemetryRow()
             fovReported = payload->cameraConnected();
         }
         gimbalModeStr = payload->gimbalStatus().isEmpty() ? QStringLiteral("N/A") : payload->gimbalStatus();
-        gimbalStabStr = payload->isStabilized() ? QStringLiteral("1") : QStringLiteral("0");
-        zoomStr = QString::number(payload->zoom(), 'f', 2);
+        gimbalStabStr = stabilizedText(payload);
         if (payload->focalLength() > 0.01f) {
             focalStr = QString::number(payload->focalLength(), 'f', 1);
         }
@@ -932,29 +1118,24 @@ void CompanyCsvLogger::_writeTelemetryRow()
     }
 
     // Gimbal Relative Yaw & Angular Rates
-    QString gRelYawStr = QStringLiteral("N/A");
-    if (_currentVehicle->gimbalController() && _currentVehicle->gimbalController()->activeGimbal()) {
-        Gimbal *gimbal = _currentVehicle->gimbalController()->activeGimbal();
-        if (gimbal->bodyYaw() && !std::isnan(gimbal->bodyYaw()->rawValue().toDouble())) {
-            gRelYawStr = QString::number(gimbal->bodyYaw()->rawValue().toDouble(), 'f', 1);
-        }
-    } else if (hasGimbalAttitude()) {
-        gRelYawStr = QString::number(lastGimbalBodyYaw(), 'f', 1);
-    }
-    const QString gPitchRateStr = _hasGimbalRates ? QString::number(_lastGimbalPitchRate, 'f', 2) : QStringLiteral("N/A");
-    const QString gRollRateStr  = _hasGimbalRates ? QString::number(_lastGimbalRollRate, 'f', 2) : QStringLiteral("N/A");
-    const QString gYawRateStr   = _hasGimbalRates ? QString::number(_lastGimbalYawRate, 'f', 2) : QStringLiteral("N/A");
+    const bool hasRates = _hasGimbalRates && isLive(_gimbalRatesHeard);
+    const QString gRelYawStr = numberText(gimbal.bodyYaw, 2);
+    const QString gPitchRateStr = numberText(hasRates ? _lastGimbalPitchRate : qQNaN(), 2);
+    const QString gRollRateStr  = numberText(hasRates ? _lastGimbalRollRate : qQNaN(), 2);
+    const QString gYawRateStr   = numberText(hasRates ? _lastGimbalYawRate : qQNaN(), 2);
 
     // Target Geolocation (from LRF slant range or AGL + gimbal pitch/yaw)
     QString targetLatStr = QStringLiteral("N/A");
     QString targetLonStr = QStringLiteral("N/A");
-    if (coord.isValid() && (std::abs(coord.latitude()) > 0.000001 || std::abs(coord.longitude()) > 0.000001)) {
-        const double gPitchVal = (gPitchStr != QStringLiteral("N/A")) ? gPitchStr.toDouble() : -90.0;
-        const double gYawVal   = (gYawStr != QStringLiteral("N/A")) ? gYawStr.toDouble() : yaw;
+    const bool aimKnown = std::isfinite(gimbal.pitch) && std::isfinite(gimbal.yaw);
+    if (aimKnown && coord.isValid() &&
+        (std::abs(coord.latitude()) > 0.000001 || std::abs(coord.longitude()) > 0.000001)) {
+        const double gPitchVal = gimbal.pitch;
+        const double gYawVal = gimbal.yaw;
         double groundDistM = -1.0;
         constexpr double kDegToRad = 3.14159265358979323846 / 180.0;
-        if (lrfStr != QStringLiteral("N/A")) {
-            groundDistM = lrfStr.toDouble() * std::cos(std::abs(gPitchVal) * kDegToRad);
+        if (std::isfinite(laserM)) {
+            groundDistM = laserM * std::cos(std::abs(gPitchVal) * kDegToRad);
         } else if (rel > 1.0 && gPitchVal < -5.0) {
             const double depRad = std::abs(gPitchVal) * kDegToRad;
             groundDistM = (depRad >= 1.55) ? 0.0 : (rel / std::tan(depRad));
@@ -1120,7 +1301,7 @@ void CompanyCsvLogger::_writeTelemetryRow()
                << winchStr << ",";
 #endif
 
-    _csvStream << modeStr << "\n";
+    _csvStream << modeStr << "," << _closingColumns() << "\n";
     _csvStream.flush();
 
     _samplesLogged++;
@@ -1131,14 +1312,14 @@ void CompanyCsvLogger::_writeTelemetryRow()
     const double unavailable = std::nan("");
     _mirrorPayloadToAutopilotBin(
         droneUtcMs,
-        gPitchStr != QStringLiteral("N/A") ? gPitchStr.toDouble() : unavailable,
-        gRollStr  != QStringLiteral("N/A") ? gRollStr.toDouble()  : unavailable,
-        gYawStr   != QStringLiteral("N/A") ? gYawStr.toDouble()   : unavailable,
-        gRelYawStr != QStringLiteral("N/A") ? gRelYawStr.toDouble() : unavailable,
-        _hasGimbalRates ? _lastGimbalPitchRate : unavailable,
-        _hasGimbalRates ? _lastGimbalRollRate  : unavailable,
-        _hasGimbalRates ? _lastGimbalYawRate   : unavailable,
-        zoomStr   != QStringLiteral("N/A") ? zoomStr.toDouble()   : 1.0,
+        gimbal.pitch,
+        gimbal.roll,
+        gimbal.yaw,
+        gimbal.bodyYaw,
+        hasRates ? _lastGimbalPitchRate : unavailable,
+        hasRates ? _lastGimbalRollRate  : unavailable,
+        hasRates ? _lastGimbalYawRate   : unavailable,
+        zoomStr   != QStringLiteral("N/A") ? zoomStr.toDouble()   : unavailable,
         focalStr  != QStringLiteral("N/A") ? focalStr.toDouble()  : unavailable,
         hfovStr   != QStringLiteral("N/A") ? hfovStr.toDouble()   : unavailable,
         vfovStr   != QStringLiteral("N/A") ? vfovStr.toDouble()   : unavailable,
@@ -1147,7 +1328,7 @@ void CompanyCsvLogger::_writeTelemetryRow()
         swathWStr != QStringLiteral("N/A") ? swathWStr.toDouble() : unavailable,
         swathHStr != QStringLiteral("N/A") ? swathHStr.toDouble() : unavailable,
         liveGsdStr != QStringLiteral("N/A") ? liveGsdStr.toDouble() : unavailable,
-        lrfStr    != QStringLiteral("N/A") ? lrfStr.toDouble()    : unavailable,
+        laserM,
         targetLatStr != QStringLiteral("N/A") ? targetLatStr.toDouble() : unavailable,
         targetLonStr != QStringLiteral("N/A") ? targetLonStr.toDouble() : unavailable);
 }
@@ -1308,7 +1489,10 @@ void CompanyCsvLogger::_mirrorPayloadToAutopilotBin(qint64 droneUtcMs, double gP
             .arg(textValue(vfov, 1))
             .arg(textValue(dfov, 1))
             .arg(textValue(liveGsd, 2));
-        _sendStatusTextToVehicle(gmbFovLine);
+        // Zeros here would be read back as a gimbal looking straight ahead
+        if (std::isfinite(gPitch) && std::isfinite(gRoll) && std::isfinite(gYaw)) {
+            _sendStatusTextToVehicle(gmbFovLine);
+        }
 
         QString fovLine = QStringLiteral("IZI FOV H%1 V%2 D%3 %4")
             .arg(textValue(hfov, 1), textValue(vfov, 1), textValue(dfov, 1),
@@ -1359,14 +1543,17 @@ void CompanyCsvLogger::logSnapshotEvent(const QString &fileName,
 
     const QString latStr = (std::abs(lat) > 0.000001) ? QString::number(lat, 'f', 6) : QStringLiteral("N/A");
     const QString lonStr = (std::abs(lon) > 0.000001) ? QString::number(lon, 'f', 6) : QStringLiteral("N/A");
-    const QString amslStr = !std::isnan(altAmsl) ? QString::number(altAmsl, 'f', 1) : QStringLiteral("N/A");
+    const QString amslStr = numberText(_hasGpsFix() ? altAmsl : qQNaN(), 1);
     const QString relStr  = !std::isnan(altRel) ? QString::number(altRel, 'f', 1) : QStringLiteral("N/A");
     const QString pitchStr = !std::isnan(pitch) ? QString::number(pitch, 'f', 1) : QStringLiteral("N/A");
     const QString rollStr  = !std::isnan(roll) ? QString::number(roll, 'f', 1) : QStringLiteral("N/A");
     const QString yawStr   = !std::isnan(yaw) ? QString::number(yaw, 'f', 1) : QStringLiteral("N/A");
-    const QString gPitchStr = !std::isnan(gimbalPitch) ? QString::number(gimbalPitch, 'f', 1) : QStringLiteral("N/A");
-    const QString gRollStr  = !std::isnan(gimbalRoll) ? QString::number(gimbalRoll, 'f', 1) : QStringLiteral("N/A");
-    const QString gYawStr   = !std::isnan(gimbalYaw) ? QString::number(gimbalYaw, 'f', 1) : QStringLiteral("N/A");
+    // Callers may pass angles kept from a gimbal that has gone silent, or simulated ones
+    const bool gimbalLive = std::isfinite(_gimbalReading().pitch);
+    const bool hasRates = _hasGimbalRates && isLive(_gimbalRatesHeard);
+    const QString gPitchStr = numberText(gimbalLive ? gimbalPitch : qQNaN(), 2);
+    const QString gRollStr  = numberText(gimbalLive ? gimbalRoll : qQNaN(), 2);
+    const QString gYawStr   = numberText(gimbalLive ? gimbalYaw : qQNaN(), 2);
     const QString fovStr    = (fov > 1.0) ? QString::number(fov, 'f', 1) : QStringLiteral("N/A");
 
     // Write to continuous telemetry log if open
@@ -1397,12 +1584,12 @@ void CompanyCsvLogger::logSnapshotEvent(const QString &fileName,
                    << gRollStr << ","
                    << gYawStr << ","
                    << "N/A," // GimbalRelYaw_deg
-                   << (_hasGimbalRates ? QString::number(_lastGimbalPitchRate, 'f', 2) : QStringLiteral("N/A")) << ","
-                   << (_hasGimbalRates ? QString::number(_lastGimbalRollRate, 'f', 2) : QStringLiteral("N/A")) << ","
-                   << (_hasGimbalRates ? QString::number(_lastGimbalYawRate, 'f', 2) : QStringLiteral("N/A")) << ","
+                   << numberText(hasRates ? _lastGimbalPitchRate : qQNaN(), 2) << ","
+                   << numberText(hasRates ? _lastGimbalRollRate : qQNaN(), 2) << ","
+                   << numberText(hasRates ? _lastGimbalYawRate : qQNaN(), 2) << ","
                    << (payload && !payload->gimbalStatus().isEmpty() ? payload->gimbalStatus() : QStringLiteral("N/A")) << ","
-                   << (payload && payload->isStabilized() ? "1" : "0") << ","
-                   << (payload ? QString::number(payload->zoom(), 'f', 2) : QStringLiteral("N/A")) << ","
+                   << stabilizedText(payload) << ","
+                   << _zoomText() << ","
                    << (payload && payload->focalLength() > 0.01f ? QString::number(payload->focalLength(), 'f', 1) : QStringLiteral("N/A")) << ","
                    << fovStr << ","
                    << fovStr << "," // HFOV_deg
@@ -1414,7 +1601,7 @@ void CompanyCsvLogger::logSnapshotEvent(const QString &fileName,
                    << (payload && !payload->activeSensor().isEmpty() ? payload->activeSensor() : QStringLiteral("N/A")) << ","
                    << (payload && !payload->thermalPalette().isEmpty() ? payload->thermalPalette() : QStringLiteral("N/A")) << ","
                    << (payload && payload->isRecording() ? "1" : "0") << ","
-                   << (_hasLrfDistance ? QString::number(_lastLrfDistance, 'f', 2) : "N/A") << ","
+                   << numberText(_laserDistance(), 2) << ","
                    << "N/A," // TargetLat_deg
                    << "N/A," // TargetLon_deg
                    << (_hasBaroPressure ? QString::number(_lastBaroPressure, 'f', 2) : "N/A") << ","
@@ -1428,7 +1615,7 @@ void CompanyCsvLogger::logSnapshotEvent(const QString &fileName,
 #ifdef IZI_PRODUCT_TETHERED
                    << ",,,,,," // empty tether fields
 #endif
-                   << fileName << "\n";
+                   << fileName << "," << _closingColumns() << "\n";
         _csvStream.flush();
     }
     // Split across lines because ArduPilot stores at most 50 characters per STATUSTEXT
@@ -1437,7 +1624,8 @@ void CompanyCsvLogger::logSnapshotEvent(const QString &fileName,
     _sendStatusTextToVehicle(QStringLiteral("IZI SNAP POS %1,%2").arg(latStr, lonStr));
 
     // Trigger MAV_CMD_DO_DIGICAM_CONTROL so ArduPilot logs a native CAM/TRIG record in onboard .bin
-    if (_currentVehicle && !fileName.contains(QStringLiteral("SPLASH"), Qt::CaseInsensitive)) {
+    if (_currentVehicle && _dronePhotoCommand &&
+        !fileName.contains(QStringLiteral("SPLASH"), Qt::CaseInsensitive)) {
         _currentVehicle->sendMavCommand(
             MAV_COMP_ID_AUTOPILOT1,
             MAV_CMD_DO_DIGICAM_CONTROL,
@@ -1510,7 +1698,7 @@ void CompanyCsvLogger::logRecordStartEvent(const QString &fileName)
 #ifdef IZI_PRODUCT_TETHERED
                    << ",,,,,," // empty tether fields
 #endif
-                   << "START: " << fileName << "\n";
+                   << "START: " << fileName << "," << _closingColumns() << "\n";
         _csvStream.flush();
     }
     _sendStatusTextToVehicle(QStringLiteral("IZI REC_START %1").arg(fileName));
@@ -1541,7 +1729,7 @@ void CompanyCsvLogger::logRecordStopEvent(const QString &fileName, int durationS
 #ifdef IZI_PRODUCT_TETHERED
                    << ",,,,,," // empty tether fields
 #endif
-                   << "STOP: " << fileName << " (duration: " << durationSec << "s)\n";
+                   << "STOP: " << fileName << " (duration: " << durationSec << "s)," << _closingColumns() << "\n";
         _csvStream.flush();
     }
     _sendStatusTextToVehicle(QStringLiteral("IZI REC_STOP %1 %2s").arg(fileName).arg(durationSec));
@@ -1586,16 +1774,10 @@ void CompanyCsvLogger::logVehicleSnapshot(const QString &fileName, qint64 captur
         if (_currentVehicle->roll()) roll = _currentVehicle->roll()->rawValue().toDouble();
         if (_currentVehicle->heading()) yaw = _currentVehicle->heading()->rawValue().toDouble();
 
-        if (_hasGimbalAttitude) {
-            gPitch = _lastGimbalPitch;
-            gRoll = _lastGimbalRoll;
-            gYaw = lastGimbalYaw();
-        } else if (_currentVehicle->gimbalController() && _currentVehicle->gimbalController()->activeGimbal()) {
-            Gimbal *g = _currentVehicle->gimbalController()->activeGimbal();
-            if (g->absolutePitch()) gPitch = g->absolutePitch()->rawValue().toDouble();
-            if (g->absoluteRoll())  gRoll  = g->absoluteRoll()->rawValue().toDouble();
-            if (g->absoluteYaw())   gYaw   = g->absoluteYaw()->rawValue().toDouble();
-        }
+        const GimbalReading gimbal = _gimbalReading();
+        gPitch = gimbal.pitch;
+        gRoll = gimbal.roll;
+        gYaw = gimbal.yaw;
     }
 
     VideoManager *vm = VideoManager::instance();

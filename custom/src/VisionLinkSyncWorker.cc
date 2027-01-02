@@ -11,8 +11,8 @@
 #include <QtNetwork/QNetworkReply>
 #include <QtNetwork/QNetworkRequest>
 
-#include "CompanyNetworkSettings.h"
 #include "QGCLoggingCategory.h"
+#include "QGCNetworkHelper.h"
 #include "VisionLinkLocalDb.h"
 
 QGC_LOGGING_CATEGORY(VisionLinkSyncWorkerLog, "Company.VisionLinkSyncWorker")
@@ -24,12 +24,6 @@ namespace {
 constexpr int SYNC_INTERVAL_MS = 10000;
 constexpr int OUTBOX_BATCH_SIZE = 50;
 constexpr int TELEMETRY_BATCH_SIZE = 200;
-
-bool isLoopbackHost(const QString &urlText)
-{
-    const QString host = QUrl(urlText).host().toLower();
-    return host == QStringLiteral("127.0.0.1") || host == QStringLiteral("localhost") || host == QStringLiteral("::1");
-}
 
 } // namespace
 
@@ -149,14 +143,8 @@ void VisionLinkSyncWorker::_setStatus(const QString &status, const QString &erro
 
 bool VisionLinkSyncWorker::_isAllowedByOfflinePolicy() const
 {
-    if (isLoopbackHost(_apiBaseUrl)) {
-        return true;
-    }
-    CompanyNetworkSettings *net = CompanyNetworkSettings::instance();
-    if (net && net->offlineOnlyMode()) {
-        return false;
-    }
-    return true;
+    // A server in the local network can still be used
+    return !QGCNetworkHelper::isBlocked(QUrl(_apiBaseUrl).host());
 }
 
 void VisionLinkSyncWorker::login(const QString &identifier, const QString &password)
@@ -166,7 +154,7 @@ void VisionLinkSyncWorker::login(const QString &identifier, const QString &passw
         return;
     }
     if (!_isAllowedByOfflinePolicy()) {
-        emit loginCompleted(false, tr("Strict offline-only mode is enabled."));
+        emit loginCompleted(false, tr("The server is on the internet, and the internet lock is on."));
         return;
     }
 
@@ -215,7 +203,7 @@ void VisionLinkSyncWorker::syncNow()
         return;
     }
     if (!_isAllowedByOfflinePolicy()) {
-        _setStatus(tr("Paused (Strict offline-only mode)"));
+        _setStatus(tr("Paused: the server is on the internet, and the internet lock is on"));
         return;
     }
 

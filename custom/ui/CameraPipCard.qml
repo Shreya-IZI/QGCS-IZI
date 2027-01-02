@@ -61,6 +61,10 @@ Item {
     }
 
     function _selectSensor(sensor) {
+        if (root._vioUi && !CrewStation.cameraAllowed) {
+            CrewStation.notifyCameraBlocked()
+            return
+        }
         root.activeSensor = sensor
         if (root._vioUi) {
             if (root._payload) {
@@ -382,6 +386,14 @@ Item {
                     font.bold: true
                     font.family: CompanyTheme.fontMono
                 }
+            }
+
+            VideoTimeLabel {
+                videoSink: pipVideoOutput.videoSink
+                active: root.visible && !root.collapsed && root._vioUi && root._isRgbActive
+                small: true
+                marginBottom: 28
+                z: 6
             }
 
             // Click anywhere on video surface to swap to full camera workspace

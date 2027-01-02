@@ -11,6 +11,7 @@
 #include <QtCore/QTextStream>
 #include <QtCore/QTimer>
 #include <QtCore/QTimeZone>
+#include <QtCore/QtNumeric>
 
 #include "QGCMAVLink.h"
 
@@ -42,6 +43,7 @@ class CompanyCsvLogger : public QObject
     Q_PROPERTY(bool    hasDroneGpsTime      READ hasDroneGpsTime                                   NOTIFY droneTimeChanged)
     Q_PROPERTY(qint64  currentDroneTimeMs   READ currentDroneTimeMs                                NOTIFY droneTimeChanged)
     Q_PROPERTY(QString droneUtcTimestamp    READ droneUtcTimestamp                                 NOTIFY droneTimeChanged)
+    Q_PROPERTY(QString timeSource           READ timeSource                                        NOTIFY droneTimeChanged)
     Q_PROPERTY(QString formattedHmsMs       READ formattedHmsMs                                    NOTIFY droneTimeChanged)
 
 public:
@@ -79,11 +81,17 @@ public:
 
     bool    hasDroneGpsTime() const;
     qint64  currentDroneTimeMs() const;
+    /// Drone time in ms at this time of the computer (both UTC). The computer's own if the drone never sent its time.
+    [[nodiscard]] qint64 droneTimeAt(qint64 computerMs) const { return computerMs + _droneClockOffsetMs; }
+    /// "DRONE", "DRONE (held)" while nothing new arrives, or "PC" before the drone's time is known
+    [[nodiscard]] QString timeSource() const;
     Q_INVOKABLE qint64 liveDroneTimeMs() const { return currentDroneTimeMs(); }
     /// Capture time shared by everything one shutter press produces (file names, CSV, .bin, PPK mark)
     Q_INVOKABLE qint64 snapshotTimeMs();
     /// True shortly after a photo was requested here, while the drone may still be reporting that same photo
     [[nodiscard]] bool snapshotTakenRecently() const;
+    /// Whether a logged photo also makes the drone record one. That takes a photo with a camera attached to the drone.
+    void setDronePhotoCommand(bool enabled) { _dronePhotoCommand = enabled; }
     /// snapshotTimeMs() formatted for photo file names, UTC
     Q_INVOKABLE QString snapshotFileStamp();
     /// Logs a photo using the active vehicle's current position and attitude
@@ -143,6 +151,26 @@ private:
                                       double swathW, double swathH, double liveGsd,
                                       double lrfM, double targetLat, double targetLon);
     void _sendStatusTextToVehicle(const QString &text);
+    /// Milliseconds since the autopilot was last heard. Rows keep its last values while it is silent.
+    [[nodiscard]] QString _droneDataAge() const;
+
+    /// Camera angles in degrees; NaN when no real gimbal reported them in the last few seconds
+    struct GimbalReading
+    {
+        double pitch = qQNaN();
+        double roll = qQNaN();
+        double yaw = qQNaN(); ///< compass direction
+        double bodyYaw = qQNaN(); ///< from the drone's nose
+        qint64 ageMs = -1; ///< -1 if no gimbal ever reported
+    };
+
+    [[nodiscard]] GimbalReading _gimbalReading() const;
+    /// Metres measured by the laser along the camera's view, NaN without a recent measurement
+    [[nodiscard]] double _laserDistance() const;
+    [[nodiscard]] QString _zoomText() const;
+    [[nodiscard]] bool _hasGpsFix() const;
+    /// The columns every kind of row ends with. New ones go at the end, so that the older ones keep their places.
+    [[nodiscard]] QString _closingColumns() const;
 
     bool        _loggingActive = false;
     int         _loggingRateHz = 10;
@@ -173,6 +201,7 @@ private:
     quint16     _lastMotorPwm[4] = {0, 0, 0, 0};
     quint16     _lastRcPwm[4] = {0, 0, 0, 0};
     double      _lastLrfDistance = 0.0;
+    double      _lastDownwardDistance = 0.0;
 
     bool        _hasBaroPressure = false;
     bool        _hasBaroTemp = false;
@@ -197,16 +226,31 @@ private:
     bool        _hasGimbalAttitude = false;
     qint64      _lastGimbalAttitudeMs = 0;
     bool        _hasGimbalRates = false;
+    QElapsedTimer _gimbalHeard;
+    QElapsedTimer _gimbalRatesHeard;
+    QElapsedTimer _laserHeard;
+    QElapsedTimer _downwardHeard;
+    int           _laserComponent = -1;
+    int           _obstacleComponent = -1;
 
     QFile              _csvFile;
     QTextStream        _csvStream;
     QTimer             _timer;
 
     QPointer<Vehicle>  _currentVehicle;
+    QElapsedTimer      _autopilotHeard;
     qint64             _recordStartTimeMs = 0;
 
     // Drone GPS master clock synchronization
-    uint64_t           _droneTimeUsec = 0;
+    friend class CompanyCsvLoggerTest;
+    friend class VideoTimestampsTest;
+    void _noteDroneTime(qint64 droneMs);
+    void _forgetDroneTime();
+    qint64             _droneClockOffsetMs = 0; ///< drone minus computer
+    QList<qint64>      _clockOffsets;
+    QList<qint64>      _lateClockOffsets;
+    int                _clockVehicleId = -1;
+    QTimer             _clockSilenceTimer;
     qint64             _lastDroneTimeReceivedMs = 0;
     qint64             _lastDroneTimeSignalEmittedMs = 0;
     qint64             _lastSensorsSignalEmittedMs = 0;
@@ -214,4 +258,5 @@ private:
     bool               _lastGimbalYawInBodyFrame = true;
     QElapsedTimer      _snapshotTimeAge;
     qint64             _snapshotTimeMs = 0;
+    bool               _dronePhotoCommand = true;
 };

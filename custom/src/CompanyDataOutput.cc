@@ -16,6 +16,7 @@
 #include "GimbalController.h"
 #include "MultiVehicleManager.h"
 #include "QGCLoggingCategory.h"
+#include "QGCNetworkHelper.h"
 #include "Vehicle.h"
 #include "VehicleGPSFactGroup.h"
 #include "VideoManager.h"
@@ -23,6 +24,21 @@
 QGC_LOGGING_CATEGORY(CompanyDataOutputLog, "Company.DataOutput")
 
 Q_APPLICATION_STATIC(CompanyDataOutput, _companyDataOutputInstance);
+
+namespace {
+constexpr qint64 kLiveMs = 3000;
+
+/// Unknown values are null, so the receiver cannot take them for a real zero
+QJsonValue numberOrNull(double value, bool known = true)
+{
+    return (known && std::isfinite(value)) ? QJsonValue(value) : QJsonValue(QJsonValue::Null);
+}
+
+double factValue(const Fact* fact)
+{
+    return fact ? fact->rawValue().toDouble() : qQNaN();
+}
+}  // namespace
 
 CompanyDataOutput *CompanyDataOutput::instance()
 {
@@ -51,7 +67,7 @@ CompanyDataOutput::CompanyDataOutput(QObject *parent)
     if (mvm) {
         connect(mvm, &MultiVehicleManager::activeVehicleChanged,
                 this, &CompanyDataOutput::_onActiveVehicleChanged);
-        _activeVehicle = mvm->activeVehicle();
+        _onActiveVehicleChanged(mvm->activeVehicle());
     }
 
     // Configure periodic transmission timer
@@ -64,15 +80,104 @@ CompanyDataOutput::CompanyDataOutput(QObject *parent)
 void CompanyDataOutput::_onActiveVehicleChanged(Vehicle *vehicle)
 {
     if (_activeVehicle) {
-        disconnect(_activeVehicle.data(), &QObject::destroyed, this, nullptr);
+        disconnect(_activeVehicle.data(), nullptr, this, nullptr);
     }
     _activeVehicle = vehicle;
+    _forgetVehicleData();
     if (_activeVehicle) {
-        connect(_activeVehicle.data(), &QObject::destroyed, this, [this]() {
-            _activeVehicle = nullptr;
-        });
+        connect(_activeVehicle.data(), &Vehicle::mavlinkMessageReceived, this, &CompanyDataOutput::_onVehicleMessage);
     }
     qCDebug(CompanyDataOutputLog) << "Active vehicle changed to:" << (vehicle ? vehicle->id() : 0);
+}
+
+void CompanyDataOutput::_forgetVehicleData()
+{
+    for (QElapsedTimer& received : _received) {
+        received.invalidate();
+    }
+}
+
+void CompanyDataOutput::_onVehicleMessage(const mavlink_message_t& message)
+{
+    const bool fromAutopilot = _activeVehicle && message.compid == _activeVehicle->defaultComponentId();
+    switch (message.msgid) {
+    case MAVLINK_MSG_ID_GLOBAL_POSITION_INT:
+        if (fromAutopilot) {
+            _received[Position].start();
+        }
+        break;
+    case MAVLINK_MSG_ID_GPS_RAW_INT:
+        if (fromAutopilot) {
+            _received[Satellites].start();
+        }
+        break;
+    case MAVLINK_MSG_ID_ATTITUDE:
+    case MAVLINK_MSG_ID_ATTITUDE_QUATERNION:
+        if (fromAutopilot) {
+            _received[Attitude].start();
+        }
+        break;
+    case MAVLINK_MSG_ID_SCALED_PRESSURE:
+        if (fromAutopilot) {
+            _received[Pressure].start();
+        }
+        break;
+    case MAVLINK_MSG_ID_RAW_IMU:
+    case MAVLINK_MSG_ID_SCALED_IMU:
+        if (fromAutopilot) {
+            _received[Magnetometer].start();
+        }
+        break;
+    case MAVLINK_MSG_ID_HIGHRES_IMU:
+        if (fromAutopilot) {
+            const uint16_t fields = mavlink_msg_highres_imu_get_fields_updated(&message);
+            if (fields & 0x01C0) {
+                _received[Magnetometer].start();
+            }
+            if (fields & 0x0200) {
+                _received[Pressure].start();
+            }
+        }
+        break;
+    case MAVLINK_MSG_ID_MOUNT_STATUS:
+    case MAVLINK_MSG_ID_GIMBAL_DEVICE_ATTITUDE_STATUS:
+        _gimbalOnVehicleLink = true;
+        _received[GimbalAngles].start();
+        break;
+    case MAVLINK_MSG_ID_RANGEFINDER:
+        _lrfDistanceM = mavlink_msg_rangefinder_get_distance(&message);
+        _received[Rangefinder].start();
+        break;
+    case MAVLINK_MSG_ID_DISTANCE_SENSOR: {
+        const uint8_t orientation = mavlink_msg_distance_sensor_get_orientation(&message);
+        if (orientation == MAV_SENSOR_ROTATION_PITCH_270 || orientation == MAV_SENSOR_ROTATION_NONE) {
+            _lrfDistanceM = mavlink_msg_distance_sensor_get_current_distance(&message) * 0.01;
+            _received[Rangefinder].start();
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+bool CompanyDataOutput::_live(Group group) const
+{
+    return _received[group].isValid() && _received[group].elapsed() < kLiveMs;
+}
+
+bool CompanyDataOutput::_describe(Group group, QJsonObject& object) const
+{
+    const bool known = _received[group].isValid();
+    object[QStringLiteral("status")] = !known ? QStringLiteral("none")
+                                              : (_live(group) ? QStringLiteral("live") : QStringLiteral("old"));
+    object[QStringLiteral("age_ms")] = known ? QJsonValue(_received[group].elapsed()) : QJsonValue(QJsonValue::Null);
+    return known;
+}
+
+double CompanyDataOutput::pressureAltitudeM(double pressureHpa)
+{
+    return pressureHpa > 0.0 ? 44330.77 * (1.0 - std::pow(pressureHpa / 1013.25, 0.1902632)) : qQNaN();
 }
 
 void CompanyDataOutput::_onSettingsChanged()
@@ -188,12 +293,15 @@ void CompanyDataOutput::_transmitPacket()
         MultiVehicleManager *mvm = MultiVehicleManager::instance();
         if (mvm) {
             vehicle = mvm->activeVehicle();
-            _activeVehicle = vehicle;
         }
     }
 
     const QByteArray datagram = _buildTelemetryPayload(vehicle);
     if (datagram.isEmpty()) {
+        return;
+    }
+
+    if (QGCNetworkHelper::isBlocked(_destinationIP)) {
         return;
     }
 
@@ -227,7 +335,7 @@ QByteArray CompanyDataOutput::_buildTelemetryPayload(Vehicle *vehicle)
 
     // 1. Packet Protocol Header (Explicitly labeled as test format pending DRDO ICD)
     QJsonObject headerObj;
-    headerObj[QStringLiteral("protocol")]        = QStringLiteral("IZI_TEST_TELEMETRY_V1");
+    headerObj[QStringLiteral("protocol")]        = QStringLiteral("IZI_TEST_TELEMETRY_V2");
     headerObj[QStringLiteral("icd_status")]      = QStringLiteral("PENDING_DRDO_ICD_SPECIFICATION");
     headerObj[QStringLiteral("timestamp_utc")]   = QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyy-MM-ddTHH:mm:ss.zzzZ"));
     headerObj[QStringLiteral("sequence_number")] = static_cast<qint64>(_sequenceNumber++);
@@ -236,130 +344,91 @@ QByteArray CompanyDataOutput::_buildTelemetryPayload(Vehicle *vehicle)
 
     // 2. GPS Navigation (Latitude, Longitude, Altitude, Satellites, DOP)
     QJsonObject gpsObj;
-    if (vehicle) {
-        const QGeoCoordinate coord = vehicle->coordinate();
-        const bool hasCoord = coord.isValid() && (std::abs(coord.latitude()) > 0.000001 || std::abs(coord.longitude()) > 0.000001);
-        gpsObj[QStringLiteral("valid")]         = hasCoord;
-        gpsObj[QStringLiteral("latitude_deg")]  = hasCoord ? coord.latitude() : 0.0;
-        gpsObj[QStringLiteral("longitude_deg")] = hasCoord ? coord.longitude() : 0.0;
-
-        const double amsl = vehicle->altitudeAMSL() ? vehicle->altitudeAMSL()->rawValue().toDouble() : 0.0;
-        const double rel  = vehicle->altitudeRelative() ? vehicle->altitudeRelative()->rawValue().toDouble() : 0.0;
-        gpsObj[QStringLiteral("alt_amsl_m")]    = amsl;
-        gpsObj[QStringLiteral("alt_rel_m")]     = rel;
-
-        int sats = 0;
-        double hdop = 99.0;
-        double vdop = 99.0;
-        VehicleGPSFactGroup *gpsGroup = qobject_cast<VehicleGPSFactGroup*>(vehicle->gpsFactGroup());
-        if (gpsGroup) {
-            if (gpsGroup->count()) sats = gpsGroup->count()->rawValue().toInt();
-            if (gpsGroup->hdop())  hdop = gpsGroup->hdop()->rawValue().toDouble();
-            if (gpsGroup->vdop())  vdop = gpsGroup->vdop()->rawValue().toDouble();
-        }
-        gpsObj[QStringLiteral("satellites")]    = sats;
-        gpsObj[QStringLiteral("hdop")]          = (hdop < 90.0) ? hdop : 0.0;
-        gpsObj[QStringLiteral("vdop")]          = (vdop < 90.0) ? vdop : 0.0;
-    } else {
-        gpsObj[QStringLiteral("valid")]         = false;
-        gpsObj[QStringLiteral("latitude_deg")]  = 0.0;
-        gpsObj[QStringLiteral("longitude_deg")] = 0.0;
-        gpsObj[QStringLiteral("alt_amsl_m")]    = 0.0;
-        gpsObj[QStringLiteral("alt_rel_m")]     = 0.0;
-        gpsObj[QStringLiteral("satellites")]    = 0;
-        gpsObj[QStringLiteral("hdop")]          = 0.0;
-        gpsObj[QStringLiteral("vdop")]          = 0.0;
+    {
+        const bool known = _describe(Position, gpsObj) && vehicle;
+        const bool satellitesKnown = _received[Satellites].isValid() && vehicle;
+        VehicleGPSFactGroup* const gps = vehicle ? qobject_cast<VehicleGPSFactGroup*>(vehicle->gpsFactGroup()) : nullptr;
+        const int fix = (gps && satellitesKnown) ? gps->lock()->rawValue().toInt() : 0;
+        const QGeoCoordinate coord = vehicle ? vehicle->coordinate() : QGeoCoordinate();
+        const bool located = known && (fix >= GPS_FIX_TYPE_2D_FIX) && coord.isValid() &&
+                             (std::abs(coord.latitude()) > 0.000001 || std::abs(coord.longitude()) > 0.000001);
+        const double hdop = gps ? factValue(gps->hdop()) : qQNaN();
+        const double vdop = gps ? factValue(gps->vdop()) : qQNaN();
+        gpsObj[QStringLiteral("valid")]         = located && _live(Position) && _live(Satellites);
+        gpsObj[QStringLiteral("fix_type")]      = numberOrNull(fix, satellitesKnown);
+        gpsObj[QStringLiteral("latitude_deg")]  = numberOrNull(coord.latitude(), located);
+        gpsObj[QStringLiteral("longitude_deg")] = numberOrNull(coord.longitude(), located);
+        gpsObj[QStringLiteral("alt_amsl_m")]    = numberOrNull(vehicle ? factValue(vehicle->altitudeAMSL()) : 0.0,
+                                                               located);
+        gpsObj[QStringLiteral("alt_rel_m")]     = numberOrNull(vehicle ? factValue(vehicle->altitudeRelative()) : 0.0,
+                                                               known);
+        gpsObj[QStringLiteral("satellites")]    = numberOrNull(gps ? factValue(gps->count()) : 0.0,
+                                                               gps && satellitesKnown);
+        gpsObj[QStringLiteral("hdop")]          = numberOrNull(hdop, satellitesKnown && hdop < 90.0);
+        gpsObj[QStringLiteral("vdop")]          = numberOrNull(vdop, satellitesKnown && vdop < 90.0);
     }
     rootObj[QStringLiteral("gps")] = gpsObj;
 
     // 3. Autopilot Attitude & State (Pitch, Roll, Yaw, Mode, Armed)
     QJsonObject apObj;
-    if (vehicle) {
-        apObj[QStringLiteral("pitch_deg")]   = vehicle->pitch() ? vehicle->pitch()->rawValue().toDouble() : 0.0;
-        apObj[QStringLiteral("roll_deg")]    = vehicle->roll() ? vehicle->roll()->rawValue().toDouble() : 0.0;
-        apObj[QStringLiteral("yaw_deg")]     = vehicle->heading() ? vehicle->heading()->rawValue().toDouble() : 0.0;
-        apObj[QStringLiteral("flight_mode")] = vehicle->flightMode();
-        apObj[QStringLiteral("armed")]       = vehicle->armed();
-    } else {
-        apObj[QStringLiteral("pitch_deg")]   = 0.0;
-        apObj[QStringLiteral("roll_deg")]    = 0.0;
-        apObj[QStringLiteral("yaw_deg")]     = 0.0;
-        apObj[QStringLiteral("flight_mode")] = QStringLiteral("STANDBY");
-        apObj[QStringLiteral("armed")]       = false;
+    {
+        const bool known = _describe(Attitude, apObj) && vehicle;
+        apObj[QStringLiteral("pitch_deg")]   = numberOrNull(vehicle ? factValue(vehicle->pitch()) : 0.0, known);
+        apObj[QStringLiteral("roll_deg")]    = numberOrNull(vehicle ? factValue(vehicle->roll()) : 0.0, known);
+        apObj[QStringLiteral("yaw_deg")]     = numberOrNull(vehicle ? factValue(vehicle->heading()) : 0.0, known);
+        apObj[QStringLiteral("flight_mode")] = vehicle ? QJsonValue(vehicle->flightMode()) : QJsonValue();
+        apObj[QStringLiteral("armed")]       = vehicle ? QJsonValue(vehicle->armed()) : QJsonValue();
     }
     rootObj[QStringLiteral("autopilot")] = apObj;
 
-    // 4. Gimbal Attitude (Pitch, Roll, Yaw)
-    QJsonObject gimbalObj;
+    // 4. Gimbal Attitude (Pitch, Roll, Yaw). A camera on its own network does not report through the vehicle.
     CompanyPayloadInterface *payload = CompanyPayloadInterface::instance();
-    if (csv && csv->hasGimbalAttitude()) {
-        gimbalObj[QStringLiteral("available")] = true;
-        gimbalObj[QStringLiteral("pitch_deg")] = csv->lastGimbalPitch();
-        gimbalObj[QStringLiteral("roll_deg")]  = csv->lastGimbalRoll();
-        gimbalObj[QStringLiteral("yaw_deg")]   = csv->lastGimbalYaw();
-    } else if (vehicle && vehicle->gimbalController() && vehicle->gimbalController()->activeGimbal()) {
-        Gimbal *gimbal = vehicle->gimbalController()->activeGimbal();
-        const double gp = (gimbal->absolutePitch() && !std::isnan(gimbal->absolutePitch()->rawValue().toDouble())) ? gimbal->absolutePitch()->rawValue().toDouble() : 0.0;
-        const double gr = (gimbal->absoluteRoll() && !std::isnan(gimbal->absoluteRoll()->rawValue().toDouble())) ? gimbal->absoluteRoll()->rawValue().toDouble() : 0.0;
-        const double gy = (gimbal->absoluteYaw() && !std::isnan(gimbal->absoluteYaw()->rawValue().toDouble())) ? gimbal->absoluteYaw()->rawValue().toDouble() : 0.0;
-        gimbalObj[QStringLiteral("available")] = true;
-        gimbalObj[QStringLiteral("pitch_deg")] = gp;
-        gimbalObj[QStringLiteral("roll_deg")]  = gr;
-        gimbalObj[QStringLiteral("yaw_deg")]   = gy;
-    } else if (payload) {
-        gimbalObj[QStringLiteral("available")] = true;
-        gimbalObj[QStringLiteral("pitch_deg")] = payload->pitch();
-        gimbalObj[QStringLiteral("roll_deg")]  = payload->roll();
-        gimbalObj[QStringLiteral("yaw_deg")]   = payload->yaw();
-    } else {
-        gimbalObj[QStringLiteral("available")] = false;
-        gimbalObj[QStringLiteral("pitch_deg")] = 0.0;
-        gimbalObj[QStringLiteral("roll_deg")]  = 0.0;
-        gimbalObj[QStringLiteral("yaw_deg")]   = 0.0;
+    const bool realPayload = payload && !payload->isSimulation();
+    if (realPayload && !_gimbalOnVehicleLink && csv->hasLiveGimbalAttitude()) {
+        _received[GimbalAngles].start();
+    }
+    QJsonObject gimbalObj;
+    {
+        const bool known = _describe(GimbalAngles, gimbalObj);
+        gimbalObj[QStringLiteral("available")] = _live(GimbalAngles);
+        gimbalObj[QStringLiteral("pitch_deg")] = numberOrNull(csv->lastGimbalPitch(), known);
+        gimbalObj[QStringLiteral("roll_deg")]  = numberOrNull(csv->lastGimbalRoll(), known);
+        gimbalObj[QStringLiteral("yaw_deg")]   = numberOrNull(csv->lastGimbalYaw(), known);
     }
     rootObj[QStringLiteral("gimbal")] = gimbalObj;
 
     // 5. Laser Rangefinder (LRF Distance)
+    if (realPayload && payload->lrfValid()) {
+        _lrfDistanceM = payload->lrfDistance();
+        _received[Rangefinder].start();
+    }
     QJsonObject lrfObj;
-    if (payload && payload->lrfValid() && payload->lrfDistance() > 0.01f) {
-        lrfObj[QStringLiteral("available")]  = true;
-        lrfObj[QStringLiteral("distance_m")] = payload->lrfDistance();
-    } else if (csv && csv->hasLrfDistance() && csv->lastLrfDistance() > 0.01) {
-        lrfObj[QStringLiteral("available")]  = true;
-        lrfObj[QStringLiteral("distance_m")] = csv->lastLrfDistance();
-    } else if (vehicle && vehicle->rangeFinderDist() && vehicle->rangeFinderDist()->rawValue().toDouble() > 0.01) {
-        lrfObj[QStringLiteral("available")]  = true;
-        lrfObj[QStringLiteral("distance_m")] = vehicle->rangeFinderDist()->rawValue().toDouble();
-    } else {
-        lrfObj[QStringLiteral("available")]  = false;
-        lrfObj[QStringLiteral("distance_m")] = 0.0;
+    {
+        const bool known = _describe(Rangefinder, lrfObj) && (_lrfDistanceM > 0.01);
+        lrfObj[QStringLiteral("available")]  = known && _live(Rangefinder);
+        lrfObj[QStringLiteral("distance_m")] = numberOrNull(_lrfDistanceM, known);
     }
     rootObj[QStringLiteral("lrf")] = lrfObj;
 
-    // 6. Barometer (Pressure & Relative Altitude)
+    // 6. Barometer. altitude_m is the autopilot's height above home; pressure_altitude_m follows from pressure alone.
     QJsonObject baroObj;
-    if (csv && csv->hasBaroPressure()) {
-        baroObj[QStringLiteral("available")]    = true;
-        baroObj[QStringLiteral("pressure_hpa")] = csv->lastBaroPressure();
-    } else {
-        baroObj[QStringLiteral("available")]    = false;
-        baroObj[QStringLiteral("pressure_hpa")] = 0.0;
+    {
+        const bool known = _describe(Pressure, baroObj);
+        baroObj[QStringLiteral("available")]           = _live(Pressure);
+        baroObj[QStringLiteral("pressure_hpa")]        = numberOrNull(csv->lastBaroPressure(), known);
+        baroObj[QStringLiteral("pressure_altitude_m")] = numberOrNull(pressureAltitudeM(csv->lastBaroPressure()), known);
+        baroObj[QStringLiteral("altitude_m")]          = gpsObj[QStringLiteral("alt_rel_m")];
     }
-    baroObj[QStringLiteral("altitude_m")] = (vehicle && vehicle->altitudeRelative()) ? vehicle->altitudeRelative()->rawValue().toDouble() : 0.0;
     rootObj[QStringLiteral("barometer")] = baroObj;
 
     // 7. Magnetometer (MagX, MagY, MagZ in mG)
     QJsonObject magObj;
-    if (csv && csv->hasMag()) {
-        magObj[QStringLiteral("available")] = true;
-        magObj[QStringLiteral("mag_x_mg")]  = csv->lastMagX();
-        magObj[QStringLiteral("mag_y_mg")]  = csv->lastMagY();
-        magObj[QStringLiteral("mag_z_mg")]  = csv->lastMagZ();
-    } else {
-        magObj[QStringLiteral("available")] = false;
-        magObj[QStringLiteral("mag_x_mg")]  = 0.0;
-        magObj[QStringLiteral("mag_y_mg")]  = 0.0;
-        magObj[QStringLiteral("mag_z_mg")]  = 0.0;
+    {
+        const bool known = _describe(Magnetometer, magObj);
+        magObj[QStringLiteral("available")] = _live(Magnetometer);
+        magObj[QStringLiteral("mag_x_mg")]  = numberOrNull(csv->lastMagX(), known);
+        magObj[QStringLiteral("mag_y_mg")]  = numberOrNull(csv->lastMagY(), known);
+        magObj[QStringLiteral("mag_z_mg")]  = numberOrNull(csv->lastMagZ(), known);
     }
     rootObj[QStringLiteral("magnetometer")] = magObj;
 
@@ -372,7 +441,7 @@ QByteArray CompanyDataOutput::_buildTelemetryPayload(Vehicle *vehicle)
         if (vm && vm->hfov() > 1.0) {
             payloadObj[QStringLiteral("fov_deg")] = vm->hfov();
         } else {
-            payloadObj[QStringLiteral("fov_deg")] = 0.0;
+            payloadObj[QStringLiteral("fov_deg")] = QJsonValue(QJsonValue::Null);
         }
     }
     if (payload) {

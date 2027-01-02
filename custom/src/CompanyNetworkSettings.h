@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QtCore/QVariant>
 #include <QtCore/QLoggingCategory>
 #include <QtCore/QObject>
 #include <QtCore/QSettings>
@@ -59,6 +60,8 @@ class CompanyNetworkSettings : public QObject
     Q_PROPERTY(bool    geoFenceEnabled         READ geoFenceEnabled         WRITE setGeoFenceEnabled         NOTIFY geoFenceEnabledChanged)
     Q_PROPERTY(double  geoFenceDiameterM       READ geoFenceDiameterM       WRITE setGeoFenceDiameterM       NOTIFY geoFenceDiameterMChanged)
     Q_PROPERTY(double  geoFenceRadiusM         READ geoFenceRadiusM                                          NOTIFY geoFenceDiameterMChanged)
+    Q_PROPERTY(bool    highWindRtlEnabled      READ highWindRtlEnabled      WRITE setHighWindRtlEnabled      NOTIFY highWindChanged)
+    Q_PROPERTY(double  highWindLimitMs         READ highWindLimitMs         WRITE setHighWindLimitMs         NOTIFY highWindChanged)
 
 public:
     explicit CompanyNetworkSettings(QObject *parent = nullptr);
@@ -104,6 +107,8 @@ public:
     QString droneTcpHost() const             { return _droneTcpHost; }
     double  geoFenceDiameterM() const        { return _geoFenceDiameterM; }
     double  geoFenceRadiusM() const          { return _geoFenceDiameterM; }
+    bool    highWindRtlEnabled() const       { return _highWindRtlEnabled; }
+    double  highWindLimitMs() const          { return _highWindLimitMs; }
 
     // Setters
     Q_INVOKABLE void setThermalVideoUrl(const QString &url);
@@ -133,9 +138,14 @@ public:
     Q_INVOKABLE void setEthernetIpMode(const QString &mode);
     Q_INVOKABLE void setEthernetStaticIpApproved(bool approved);
     Q_INVOKABLE void setOfflineOnlyMode(bool enabled);
+    /// What the internet lock stopped since the app started: host, count, last
+    Q_INVOKABLE QVariantList blockedHosts() const;
     Q_INVOKABLE void setRtkBaseUsesDroneIp(bool enabled);
     Q_INVOKABLE void setGeoFenceEnabled(bool enabled);
     Q_INVOKABLE void setGeoFenceDiameterM(double diameterMeters);
+    Q_INVOKABLE void setHighWindRtlEnabled(bool enabled);
+    /// Kept between 5 and 25 m/s
+    Q_INVOKABLE void setHighWindLimitMs(double limitMs);
 
     // Validation Helpers
     Q_INVOKABLE bool isValidIPv4(const QString &ip) const;
@@ -180,6 +190,7 @@ signals:
     void droneTcpHostChanged(const QString &host);
     void geoFenceEnabledChanged(bool enabled);
     void geoFenceDiameterMChanged(double diameterMeters);
+    void highWindChanged();
 
 private slots:
     void _updateDroneTcpHost();
@@ -224,4 +235,6 @@ private:
     QString _droneTcpHost;
     bool    _geoFenceEnabled = false;
     double  _geoFenceDiameterM = 500.0;
+    bool    _highWindRtlEnabled = true;
+    double  _highWindLimitMs = 15.0;
 };

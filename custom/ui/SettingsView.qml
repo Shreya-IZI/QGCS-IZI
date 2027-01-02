@@ -34,6 +34,9 @@ Item {
         if (typeof vioAdapterSettings !== "undefined" && vioAdapterSettings && vioAdapterSettings.sync) {
             vioAdapterSettings.sync()
         }
+        if (addressesLoader.item && !addressesLoader.item.saveAll()) {
+            return
+        }
         root._settingsSavedFeedback = true
         savedFeedbackTimer.restart()
     }
@@ -70,6 +73,7 @@ Item {
         Qt.callLater(function() {
             if (activeSubTab === "TELEMETRY") ensureTabVisible(subTabLoggingBtn)
             else if (activeSubTab === "NETWORK") ensureTabVisible(subTabNetworkBtn)
+            else if (activeSubTab === "ADDRESSES") ensureTabVisible(subTabAddressesBtn)
             else if (activeSubTab === "JOYSTICK") ensureTabVisible(subTabJoystickBtn)
             else if (activeSubTab === "OFFLINE_MAPS") ensureTabVisible(subTabOfflineMapsBtn)
             else if (activeSubTab === "MAP_OVERLAYS") ensureTabVisible(subTabMapOverlaysBtn)
@@ -138,6 +142,11 @@ Item {
             }
         }
         return false
+    }
+
+    // The saved camera address, or the usual one of the device before any is saved
+    function _presetCamera(usual) {
+        return AddressBook.cameraHost || usual
     }
 
     // Collapsible sections: with "One at a time" on, opening a section closes the others in its tab
@@ -547,6 +556,44 @@ Item {
                     }
                 }
 
+                Rectangle {
+                    id: subTabAddressesBtn
+                    implicitWidth: Math.max(140, subTabAddressesRow.implicitWidth + 24)
+                    implicitHeight: 32
+                    color: "transparent"
+
+                    // Active tab: IZI red underline
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        width: parent.width
+                        height: 2
+                        color: root.activeSubTab === "ADDRESSES" ? SettingsStyle.accent : "transparent"
+                    }
+
+                    RowLayout {
+                        id: subTabAddressesRow
+                        anchors.centerIn: parent
+                        spacing: 6
+                        IconVector {
+                            name: "radio"
+                            size: 14
+                            color: root.activeSubTab === "ADDRESSES" ? SettingsStyle.textPrimary : SettingsStyle.textSecondary
+                        }
+                        Text {
+                            text: qsTr("IP ADDRESSES")
+                            color: root.activeSubTab === "ADDRESSES" ? SettingsStyle.textPrimary : SettingsStyle.textSecondary
+                            font.family: SettingsStyle.fontUi
+                            font.pixelSize: 12
+                            font.weight: root.activeSubTab === "ADDRESSES" ? Font.DemiBold : Font.Medium
+                        }
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.activeSubTab = "ADDRESSES"
+                    }
+                }
+
                 // SUB-TAB C: JOYSTICK & RC TRANSMITTER
                 Rectangle {
                     id: subTabJoystickBtn
@@ -623,9 +670,6 @@ Item {
                         cursorShape: Qt.PointingHandCursor
                         onClicked: {
                             root.activeSubTab = "OFFLINE_MAPS"
-                            if (root._mapEngineManager) {
-                                root._mapEngineManager.loadTileSets()
-                            }
                         }
                     }
                 }
@@ -1086,6 +1130,18 @@ Item {
                     }
                 }
 
+                SettingsSection {
+                    id: videoTimeSection
+                    title: qsTr("TIME ON VIDEO")
+                    iconName: "video"
+                    statusText: qsTr("TIME: %1").arg(CompanyCsvLogger.timeSource)
+                    statusKind: CompanyCsvLogger.timeSource === "DRONE" ? "ok" : "warn"
+                    expanded: true
+                    onHeaderClicked: root._toggleSection(videoTimeSection)
+
+                    VideoTimeSettings { Layout.fillWidth: true }
+                }
+
                 // 2A. RTK / PPK BASE STATION CONFIGURATION & STATUS
                 SettingsSection {
                     id: rtkBaseSection
@@ -1210,7 +1266,7 @@ Item {
                                     Text { text: qsTr("BASE POSITION"); color: CompanyTheme.textMuted; font.pointSize: 7.5; font.bold: true }
                                     Text {
                                         text: (rtkBaseSection._baseConnected && rtkBaseSection._gpsRtk && rtkBaseSection._gpsRtk.currentLatitude && Math.abs(Number(rtkBaseSection._gpsRtk.currentLatitude.value)) > 0.0001)
-                                              ? (Number(rtkBaseSection._gpsRtk.currentLatitude.value).toFixed(5) + ", " + Number(rtkBaseSection._gpsRtk.currentLongitude.value).toFixed(5))
+                                              ? CompanyTelemetry.positionText(rtkBaseSection._gpsRtk.currentLatitude.value, rtkBaseSection._gpsRtk.currentLongitude.value, 5)
                                               : "--"
                                         color: CompanyTheme.textPrimary
                                         font.pointSize: 9.5
@@ -1762,7 +1818,7 @@ Item {
                                     }
                                     Text {
                                         text: CompanyTelemetry.gpsFixValid ?
-                                              (CompanyTelemetry.latitude.toFixed(4) + "°, " + CompanyTelemetry.longitude.toFixed(4) + "°") :
+                                              CompanyTelemetry.positionText(CompanyTelemetry.latitude, CompanyTelemetry.longitude, 4) :
                                               qsTr("No GPS Fix")
                                         color: CompanyTelemetry.gpsFixValid ? SettingsStyle.statusOk : SettingsStyle.statusWarn
                                         font.pointSize: CompanyTheme.fontSmall
@@ -2032,6 +2088,14 @@ Item {
                 }
             }
 
+            Loader {
+                id: addressesLoader
+                Layout.fillWidth: true
+                active: visible
+                visible: root.activeSubTab === "ADDRESSES"
+                sourceComponent: AddressSettings {}
+            }
+
             // ================================================================
             // SUB-TAB B: NETWORK & COMMUNICATIONS CONFIGURATION (PHASE 7C)
             // ================================================================
@@ -2041,6 +2105,19 @@ Item {
                 visible: root.activeSubTab === "NETWORK"
 
                 SectionToolbar { title: qsTr("NETWORK & LINKS") }
+
+                // Separate payload pilot
+                SettingsSection {
+                    id: crewSection
+                    title: qsTr("CREW STATION (SEPARATE PAYLOAD PILOT)")
+                    iconName: "pilot"
+                    statusText: CrewStation.role === CrewStation.Combined ? qsTr("ONE OPERATOR")
+                              : CrewStation.connected ? qsTr("CONNECTED") : qsTr("NOT CONNECTED")
+                    statusKind: CrewStation.role === CrewStation.Combined ? "idle" : (CrewStation.connected ? "ok" : "warn")
+                    onHeaderClicked: root._toggleSection(crewSection)
+
+                    CrewStationSettings { Layout.fillWidth: true }
+                }
 
                 // ------------------------------------------------------------
                 // 1. MAVLINK TELEMETRY & COMM LINKS ROUTER
@@ -2274,14 +2351,14 @@ Item {
                                 }
 
                                 PresetChip {
-                                    text: qsTr("+ Drone TCP (192.168.168.11:5760)")
-                                    active: root._presetLinkActive(2, 5760, "192.168.168.11")
+                                    text: qsTr("+ Drone TCP (%1:%2)").arg(AddressBook.droneHost).arg(AddressBook.dronePort)
+                                    active: root._presetLinkActive(2, AddressBook.dronePort, AddressBook.droneHost)
                                     onClicked: {
                                         var configs = QGroundControl.linkManager.linkConfigurations
                                         var existing = null
                                         for (var i = 0; i < configs.count; i++) {
                                             var c = configs.get(i)
-                                            if (c && c.linkType === 2 && (c.port === 5760 || c.port === 5762)) {
+                                            if (c && c.linkType === 2 && c.port === AddressBook.dronePort && c.host === AddressBook.droneHost) {
                                                 existing = c
                                                 break
                                             }
@@ -2292,13 +2369,13 @@ Item {
                                         } else {
                                             var cfg = QGroundControl.linkManager.createConfiguration(2, "Skydroid Drone TCP (5760)")
                                             if (cfg) {
-                                                cfg.host = "192.168.168.11"
-                                                cfg.port = 5760
+                                                cfg.host = AddressBook.droneHost
+                                                cfg.port = AddressBook.dronePort
                                                 cfg.autoConnect = true
                                                 cfg.dynamic = false
                                                 QGroundControl.linkManager.endCreateConfiguration(cfg)
                                                 QGroundControl.linkManager.createConnectedLink(cfg)
-                                                commLinksCard.statusMessage = qsTr("Created & connected TCP link to 192.168.168.11:5760")
+                                                commLinksCard.statusMessage = qsTr("Created & connected TCP link to %1:%2").arg(cfg.host).arg(cfg.port)
                                             }
                                         }
                                     }
@@ -2706,7 +2783,7 @@ Item {
                                                 color: SettingsStyle.textPrimary
                                                 font.pixelSize: 13
                                                 font.family: SettingsStyle.fontMono
-                                                text: "192.168.168.11"
+                                                text: AddressBook.droneHost
                                             }
                                         }
                                     }
@@ -3243,7 +3320,7 @@ Item {
                                 Text {
                                     id: skyRtspText
                                     anchors.centerIn: parent
-                                    text: qsTr("Skydroid Air Unit (RTSP 192.168.144.108)")
+                                    text: qsTr("Skydroid Air Unit (RTSP %1)").arg(root._presetCamera("192.168.144.108"))
                                     color: SettingsStyle.textSecondary
                                     font.family: SettingsStyle.fontUi
                                     font.pixelSize: 11
@@ -3254,12 +3331,12 @@ Item {
                                     cursorShape: Qt.PointingHandCursor
                                     onClicked: {
                                         rgbVideoSection.setDraft("videoSource", "RTSP Video Stream")
-                                        rgbVideoSection.setDraft("rtspUrl", "rtsp://192.168.144.108:554/stream=0")
+                                        rgbVideoSection.setDraft("rtspUrl", "rtsp://" + root._presetCamera("192.168.144.108") + ":554/stream=0")
                                         rgbVideoSection.setDraft("streamEnabled", true)
                                         rgbVideoSection.stage("rgbPreset", "", function() {
                                         if (root._videoSettings) {
                                             root._videoSettings.videoSource.rawValue = "RTSP Video Stream"
-                                            root._videoSettings.rtspUrl.rawValue = "rtsp://192.168.144.108:554/stream=0"
+                                            root._videoSettings.rtspUrl.rawValue = "rtsp://" + root._presetCamera("192.168.144.108") + ":554/stream=0"
                                             root._videoSettings.streamEnabled.rawValue = true
                                             QGroundControl.videoManager.stopVideo()
                                             QGroundControl.videoManager.startVideo()
@@ -3315,7 +3392,7 @@ Item {
                                 Text {
                                     id: gremsyRtspText
                                     anchors.centerIn: parent
-                                    text: qsTr("Gremsy VIO G1 (RTSP 192.168.144.240)")
+                                    text: qsTr("Gremsy VIO G1 (RTSP %1)").arg(root._presetCamera("192.168.144.240"))
                                     color: SettingsStyle.textSecondary
                                     font.family: SettingsStyle.fontUi
                                     font.pixelSize: 11
@@ -3326,20 +3403,20 @@ Item {
                                     cursorShape: Qt.PointingHandCursor
                                     onClicked: {
                                         rgbVideoSection.setDraft("videoSource", "RTSP Video Stream")
-                                        rgbVideoSection.setDraft("rtspUrl", "rtsp://192.168.144.240:8554/payload")
+                                        rgbVideoSection.setDraft("rtspUrl", "rtsp://" + root._presetCamera("192.168.144.240") + ":8554/payload")
                                         rgbVideoSection.setDraft("streamEnabled", true)
                                         rgbVideoSection.stage("rgbPreset", "", function() {
                                         if (root._videoSettings) {
                                             root._videoSettings.videoSource.rawValue = "RTSP Video Stream"
-                                            root._videoSettings.rtspUrl.rawValue = "rtsp://192.168.144.240:8554/payload"
+                                            root._videoSettings.rtspUrl.rawValue = "rtsp://" + root._presetCamera("192.168.144.240") + ":8554/payload"
                                             root._videoSettings.streamEnabled.rawValue = true
                                             QGroundControl.videoManager.stopVideo()
                                             QGroundControl.videoManager.startVideo()
                                         }
                                         if (root._netSettings) {
-                                            root._netSettings.setEoVideoUrl("rtsp://192.168.144.240:8554/payload")
-                                            root._netSettings.setIrVideoUrl("rtsp://192.168.144.240:8554/payload_ir")
-                                            root._netSettings.setThermalVideoUrl("rtsp://192.168.144.240:8554/payload_ir")
+                                            root._netSettings.setEoVideoUrl("rtsp://" + root._presetCamera("192.168.144.240") + ":8554/payload")
+                                            root._netSettings.setIrVideoUrl("rtsp://" + root._presetCamera("192.168.144.240") + ":8554/payload_ir")
+                                            root._netSettings.setThermalVideoUrl("rtsp://" + root._presetCamera("192.168.144.240") + ":8554/payload_ir")
                                         }
                                         })
                                     }
@@ -3746,8 +3823,8 @@ Item {
 
                         Notice {
                             visible: LensCalibration.loaded && CompanyTelemetry.hasRgbHfov
-                                     && !LensCalibration.fits(CompanyTelemetry.rgbHfov, true)
-                            text: qsTr("Not in use now: the camera reports a view %1° wide, or shows the thermal or dual picture.").arg(CompanyTelemetry.rgbHfov.toFixed(1))
+                                     && !LensCalibration.fits(CompanyTelemetry.shownHfov, true)
+                            text: qsTr("Not in use now: the camera reports a view %1° wide, or shows the thermal or dual picture.").arg(CompanyTelemetry.shownHfov.toFixed(1))
                             kind: "warn"
                         }
 
@@ -4243,7 +4320,7 @@ Item {
                                     spacing: 4
                                     Text { text: qsTr("ICD Schema:"); color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny }
                                     Text {
-                                        text: qsTr("IZI TEST V1 (PENDING DRDO ICD)")
+                                        text: qsTr("IZI TEST V2 (PENDING DRDO ICD)")
                                         color: SettingsStyle.textSecondary
                                         font.pointSize: CompanyTheme.fontTiny
                                         font.family: CompanyTheme.fontMono
@@ -4999,551 +5076,10 @@ Item {
 
                         SectionToolbar { title: qsTr("OFFLINE MAPS") }
 
-                        // 0. AIR-GAPPED / STRICT OFFLINE MODE (NO INTERNET)
-                        SettingsSection {
-                            id: airGappedSection
-                            title: qsTr("AIR-GAPPED OFFLINE MODE (NO INTERNET)")
-                            iconName: "shield"
-                            readonly property bool _isOfflineOnly: typeof CompanyNetworkSettings !== "undefined" && CompanyNetworkSettings && CompanyNetworkSettings.offlineOnlyMode
-                            statusText: _isOfflineOnly ? qsTr("OFFLINE ONLY") : qsTr("ONLINE ALLOWED")
-                            statusKind: _isOfflineOnly ? "ok" : "warn"
-                            expanded: true
-                            onHeaderClicked: root._toggleSection(airGappedSection)
-
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 10
-
-                                Text {
-                                    Layout.fillWidth: true
-                                    text: qsTr("When enabled, IZIGCS blocks all outbound internet connections (map tile servers, weather, airspace API, OpenSky) and renders maps strictly from the local offline SQLite cache (qgcMapCache.db) and imported .qgctiledb map packs.")
-                                    color: CompanyTheme.textSecondary
-                                    font.pointSize: CompanyTheme.fontSmall
-                                    wrapMode: Text.WordWrap
-                                }
-
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: CompanyTheme.spacingMd
-
-                                    SwitchRow {
-                                        Layout.fillWidth: true
-                                        label: qsTr("Strict Offline-Only Mode (Block All Internet Traffic)")
-                                        checked: airGappedSection._isOfflineOnly
-                                        onToggled: {
-                                            if (typeof CompanyNetworkSettings !== "undefined" && CompanyNetworkSettings) {
-                                                CompanyNetworkSettings.offlineOnlyMode = !CompanyNetworkSettings.offlineOnlyMode
-                                            }
-                                        }
-                                    }
-
-                                    SettingsButton {
-                                        text: qsTr("Import .qgctiledb Map Pack")
-                                        enabled: !root._currentlyImportOrExporting
-                                        onClicked: importFileDialog.open()
-                                    }
-                                }
-                            }
-                        }
-
-                        // 1. OFFLINE MAP ENGINE STATUS & METRICS CARD
-                        SettingsSection {
-                            id: mapCacheSection
-                            title: qsTr("OFFLINE MAP CACHE & CHANDIPUR TILE ENGINE")
-                            iconName: "map"
-                            statusText: root._currentlyImportOrExporting ? qsTr("IMPORTING") : qsTr("READY")
-                            statusKind: root._currentlyImportOrExporting ? "warn" : "ok"
-                            expanded: true
-                            onHeaderClicked: root._toggleSection(mapCacheSection)
-
-                            ColumnLayout {
-                                id: mapOverviewCol
-                                Layout.fillWidth: true
-                                spacing: 14
-
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: CompanyTheme.spacingSm
-
-                                    // IconVector {
-                                        // name: "map"
-                                        // size: 18
-                                        // color: CompanyTheme.primary
-                                    // }
-
-                                    // ColumnLayout {
-                                        // spacing: 1
-                                        // Layout.fillWidth: true
-                                        // Text {
-                                            // text: qsTr("OFFLINE MAP CACHE & CHANDIPUR TILE ENGINE")
-                                            // color: CompanyTheme.textPrimary
-                                            // font.pointSize: CompanyTheme.fontH2
-                                            // font.bold: true
-                                        // }
-                                        // Text {
-                                            // text: qsTr("Local SQLite tile database (qgcMapCache.db) provides instant, seamless mapping when disconnected from the internet")
-                                            // color: CompanyTheme.textSecondary
-                                            // font.pointSize: CompanyTheme.fontSmall
-                                        // }
-                                    // }
-
-                                    Item { Layout.fillWidth: true }
-
-                                    SettingsButton {
-                                        text: qsTr("Reload Tile Sets")
-                                        // isOutline: true
-                                        enabled: !root._currentlyImportOrExporting
-                                        onClicked: {
-                                            if (root._mapEngineManager) {
-                                                root._mapEngineManager.loadTileSets()
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // Rectangle { Layout.fillWidth: true; height: 1; color: CompanyTheme.borderCard }
-
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: CompanyTheme.spacingMd
-
-                                    // Tile 1: Installed Tile Sets
-                                    Rectangle {
-                                        Layout.fillWidth: true
-                                        Layout.preferredHeight: 64
-                                        radius: 8
-                                        color: SettingsStyle.bgInput
-                                        border.color: SettingsStyle.border
-                                        border.width: 1
-
-                                        ColumnLayout {
-                                            anchors.fill: parent
-                                            anchors.margins: CompanyTheme.spacingSm
-                                            spacing: 2
-
-                                            Text {
-                                                text: qsTr("INSTALLED TILE SETS")
-                                                color: CompanyTheme.textMuted
-                                                font.pointSize: CompanyTheme.fontTiny
-                                                font.bold: true
-                                            }
-                                            Text {
-                                                text: root._mapEngineManager && root._mapEngineManager.tileSets ? root._mapEngineManager.tileSets.count.toString() : "0"
-                                                color: CompanyTheme.textPrimary
-                                                font.pointSize: CompanyTheme.fontH2
-                                                font.bold: true
-                                                font.family: CompanyTheme.fontMono
-                                            }
-                                            Text {
-                                                text: qsTr("sets")
-                                                color: CompanyTheme.textSecondary
-                                                font.pointSize: 8
-                                            }
-                                        }
-                                    }
-
-                                    // Tile 2: Total Cached Tiles
-                                    Rectangle {
-                                        Layout.fillWidth: true
-                                        Layout.preferredHeight: 64
-                                        radius: 8
-                                        color: SettingsStyle.bgInput
-                                        border.color: SettingsStyle.border
-                                        border.width: 1
-
-                                        ColumnLayout {
-                                            anchors.fill: parent
-                                            anchors.margins: CompanyTheme.spacingSm
-                                            spacing: 2
-
-                                            Text {
-                                                text: qsTr("TOTAL CACHED TILES")
-                                                color: CompanyTheme.textMuted
-                                                font.pointSize: CompanyTheme.fontTiny
-                                                font.bold: true
-                                            }
-                                            Text {
-                                                text: root._mapEngineManager ? root._mapEngineManager.tileCountStr : "0"
-                                                color: CompanyTheme.textPrimary
-                                                font.pointSize: CompanyTheme.fontH2
-                                                font.bold: true
-                                                font.family: CompanyTheme.fontMono
-                                            }
-                                            Text {
-                                                text: qsTr("tiles")
-                                                color: CompanyTheme.textSecondary
-                                                font.pointSize: 8
-                                            }
-                                        }
-                                    }
-
-                                    // Tile 3: Disk Cache Size
-                                    Rectangle {
-                                        Layout.fillWidth: true
-                                        Layout.preferredHeight: 64
-                                        radius: 8
-                                        color: SettingsStyle.bgInput
-                                        border.color: SettingsStyle.border
-                                        border.width: 1
-
-                                        ColumnLayout {
-                                            anchors.fill: parent
-                                            anchors.margins: CompanyTheme.spacingSm
-                                            spacing: 2
-
-                                            Text {
-                                                text: qsTr("DISK CACHE SIZE")
-                                                color: CompanyTheme.textMuted
-                                                font.pointSize: CompanyTheme.fontTiny
-                                                font.bold: true
-                                            }
-                                            Text {
-                                                text: root._mapEngineManager ? root._mapEngineManager.tileSizeStr : "0 MB"
-                                                color: CompanyTheme.textPrimary
-                                                font.pointSize: CompanyTheme.fontH2
-                                                font.bold: true
-                                                font.family: CompanyTheme.fontMono
-                                            }
-                                            Text {
-                                                text: qsTr("storage")
-                                                color: CompanyTheme.textSecondary
-                                                font.pointSize: 8
-                                            }
-                                        }
-                                    }
-
-                                    // Tile 4: Offline Status
-                                    Rectangle {
-                                        Layout.fillWidth: true
-                                        Layout.preferredHeight: 64
-                                        radius: 8
-                                        color: SettingsStyle.bgInput
-                                        border.color: SettingsStyle.border
-                                        border.width: 1
-
-                                        ColumnLayout {
-                                            anchors.fill: parent
-                                            anchors.margins: CompanyTheme.spacingSm
-                                            spacing: 2
-
-                                            Text {
-                                                text: qsTr("OFFLINE STATUS")
-                                                color: CompanyTheme.textMuted
-                                                font.pointSize: CompanyTheme.fontTiny
-                                                font.bold: true
-                                            }
-                                            Text {
-                                                text: qsTr("READY")
-                                                color: CompanyTheme.success
-                                                font.pointSize: CompanyTheme.fontH2
-                                                font.bold: true
-                                                font.family: CompanyTheme.fontMono
-                                            }
-                                            Text {
-                                                text: qsTr("zero-net")
-                                                color: CompanyTheme.textSecondary
-                                                font.pointSize: 8
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // 2. OFFLINE MAP PACKAGE IMPORT WORKFLOW CARD
-                        SettingsSection {
-                            id: mapImportSection
-                            title: qsTr("IMPORT OFFLINE MAP PACKAGE")
-                            iconName: "logs"
-                            statusText: root._currentlyImportOrExporting ? qsTr("IMPORTING") : ""
-                            statusKind: "warn"
-                            onHeaderClicked: root._toggleSection(mapImportSection)
-
-                            ColumnLayout {
-                                id: importWorkflowCol
-                                Layout.fillWidth: true
-                                spacing: 14
-
-                                // RowLayout {
-                                    // Layout.fillWidth: true
-                                    // spacing: CompanyTheme.spacingSm
-
-                                    // IconVector {
-                                        // name: "logs"
-                                        // size: 18
-                                        // color: CompanyTheme.primary
-                                    // }
-
-                                    // ColumnLayout {
-                                        // spacing: 1
-                                        // Layout.fillWidth: true
-                                        // Text {
-                                            // text: qsTr("IMPORT OFFLINE MAP PACKAGE")
-                                            // color: CompanyTheme.textPrimary
-                                            // font.pointSize: CompanyTheme.fontH2
-                                            // font.bold: true
-                                        // }
-                                        // Text {
-                                            // text: qsTr("Ingest pre-packaged satellite imagery and elevation terrain files (.qct, .zip, .tar.gz) into the local QGC map cache")
-                                            // color: CompanyTheme.textSecondary
-                                            // font.pointSize: CompanyTheme.fontSmall
-                                        // }
-                                    // }
-                                // }
-
-                                // Rectangle { Layout.fillWidth: true; height: 1; color: CompanyTheme.borderCard }
-
-                                // Import Action Row
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: CompanyTheme.spacingMd
-
-                                    SettingsButton {
-                                        text: qsTr("Select Map Package (.qct / .zip / .tar.gz)")
-                                        primary: true
-                                        small: false
-                                        enabled: !root._currentlyImportOrExporting
-                                        onClicked: {
-                                            if (root._mapEngineManager) {
-                                                root._mapEngineManager.resetAction()
-                                            }
-                                            mapImportDialog.openForLoad()
-                                        }
-                                    }
-
-                                    Text {
-                                        text: qsTr("Supported formats: QGC Tile Set (*.qct), Archive (*.zip, *.tar.gz, *.tgz)")
-                                        color: CompanyTheme.textMuted
-                                        font.pointSize: CompanyTheme.fontSmall
-                                        Layout.fillWidth: true
-                                    }
-                                }
-
-                                // Active Import Progress Banner
-                                Rectangle {
-                                    Layout.fillWidth: true
-                                    Layout.preferredHeight: 48
-                                    visible: root._currentlyImportOrExporting
-                                    radius: CompanyTheme.radiusSm
-                                    color: Qt.rgba(CompanyTheme.primary.r, CompanyTheme.primary.g, CompanyTheme.primary.b, 0.15)
-                                    border.color: CompanyTheme.primary
-                                    border.width: 1
-
-                                    RowLayout {
-                                        anchors.fill: parent
-                                        anchors.margins: CompanyTheme.spacingMd
-                                        spacing: CompanyTheme.spacingMd
-
-                                        IconVector {
-                                            name: "signal"
-                                            size: 16
-                                            color: CompanyTheme.primary
-                                        }
-
-                                        ColumnLayout {
-                                            spacing: 2
-                                            Layout.fillWidth: true
-
-                                            RowLayout {
-                                                Layout.fillWidth: true
-                                                Text {
-                                                    text: qsTr("Ingesting Map Package into Local Cache...")
-                                                    color: CompanyTheme.textPrimary
-                                                    font.pointSize: CompanyTheme.fontSmall
-                                                    font.bold: true
-                                                }
-                                                Item { Layout.fillWidth: true }
-                                                Text {
-                                                    text: "%1%".arg(root._mapEngineManager ? root._mapEngineManager.actionProgress : 0)
-                                                    color: CompanyTheme.primary
-                                                    font.pointSize: CompanyTheme.fontSmall
-                                                    font.family: CompanyTheme.fontMono
-                                                    font.bold: true
-                                                }
-                                            }
-
-                                            // Progress bar track
-                                            Rectangle {
-                                                Layout.fillWidth: true
-                                                Layout.preferredHeight: 6
-                                                radius: 3
-                                                color: CompanyTheme.bgCardSecondary
-
-                                                Rectangle {
-                                                    height: parent.height
-                                                    radius: 3
-                                                    color: CompanyTheme.primary
-                                                    width: parent.width * (root._mapEngineManager ? Math.max(0, Math.min(100, root._mapEngineManager.actionProgress)) / 100.0 : 0)
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // Error Banner
-                                Rectangle {
-                                    Layout.fillWidth: true
-                                    Layout.preferredHeight: 40
-                                    visible: root._mapEngineManager && root._mapEngineManager.errorMessage !== ""
-                                    radius: CompanyTheme.radiusSm
-                                    color: Qt.rgba(CompanyTheme.danger.r, CompanyTheme.danger.g, CompanyTheme.danger.b, 0.15)
-                                    border.color: CompanyTheme.danger
-                                    border.width: 1
-
-                                    RowLayout {
-                                        anchors.fill: parent
-                                        anchors.margins: CompanyTheme.spacingMd
-                                        spacing: CompanyTheme.spacingSm
-
-                                        Text {
-                                            text: qsTr("Import Error: %1").arg(root._mapEngineManager ? root._mapEngineManager.errorMessage : "")
-                                            color: CompanyTheme.danger
-                                            font.pointSize: CompanyTheme.fontSmall
-                                            font.bold: true
-                                            Layout.fillWidth: true
-                                        }
-
-                                        SettingsButton {
-                                            text: qsTr("Dismiss")
-                                            // isOutline: true
-                                            onClicked: {
-                                                if (root._mapEngineManager) {
-                                                    root._mapEngineManager.errorMessage = ""
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // 3. INSTALLED TILE SETS LIST CARD
-                        SettingsSection {
-                            id: tileSetsSection
-                            title: qsTr("INSTALLED TILE SETS")
-                            iconName: "layers"
-                            onHeaderClicked: root._toggleSection(tileSetsSection)
-
-                            ColumnLayout {
-                                id: tileSetsListCol
-                                Layout.fillWidth: true
-                                spacing: 14
-
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: CompanyTheme.spacingSm
-
-                                    // Text {
-                                        // text: qsTr("INSTALLED TILE SETS")
-                                        // color: CompanyTheme.textPrimary
-                                        // font.pointSize: CompanyTheme.fontH2
-                                        // font.bold: true
-                                    // }
-
-                                    Item { Layout.fillWidth: true }
-
-                                    Text {
-                                        text: qsTr("Stored in ~/.local/share/QGroundControl.org/QGroundControl/qgcMapCache.db")
-                                        color: SettingsStyle.textMuted
-                                        font.pixelSize: 11
-                                        font.family: SettingsStyle.fontMono
-                                    }
-                                }
-
-                                // Rectangle { Layout.fillWidth: true; height: 1; color: CompanyTheme.borderCard }
-
-                                // Empty State
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    spacing: CompanyTheme.spacingSm
-                                    visible: !root._mapEngineManager || !root._mapEngineManager.tileSets || root._mapEngineManager.tileSets.count === 0
-
-                                    Item { Layout.preferredHeight: 12 }
-                                    Text {
-                                        Layout.alignment: Qt.AlignHCenter
-                                        text: qsTr("NO CUSTOM TILE SETS INSTALLED")
-                                        color: CompanyTheme.textPrimary
-                                        font.pointSize: CompanyTheme.fontBody
-                                        font.bold: true
-                                    }
-                                    Text {
-                                        Layout.alignment: Qt.AlignHCenter
-                                        text: qsTr("Import a Chandipur range tile set package above for complete offline mission planning.")
-                                        color: CompanyTheme.textSecondary
-                                        font.pointSize: CompanyTheme.fontSmall
-                                    }
-                                    Item { Layout.preferredHeight: 12 }
-                                }
-
-                                // Repeater for Installed Tile Sets
-                                Repeater {
-                                    model: root._mapEngineManager ? root._mapEngineManager.tileSets : null
-
-                                    Rectangle {
-                                        id: tileSetRow
-                                        required property var object
-                                        required property int index
-
-                                        Layout.fillWidth: true
-                                        implicitHeight: 44
-                                        radius: CompanyTheme.radiusSm
-                                        color: index % 2 === 0 ? "transparent" : CompanyTheme.bgCardSecondary
-                                        border.color: CompanyTheme.borderCard
-                                        border.width: 1
-
-                                        RowLayout {
-                                            anchors.fill: parent
-                                            anchors.margins: CompanyTheme.spacingMd
-                                            spacing: CompanyTheme.spacingMd
-
-                                            Text {
-                                                text: tileSetRow.object ? tileSetRow.object.name : ""
-                                                color: CompanyTheme.textPrimary
-                                                font.pointSize: CompanyTheme.fontSmall
-                                                font.bold: true
-                                                Layout.fillWidth: true
-                                            }
-
-                                            Text {
-                                                text: tileSetRow.object ? tileSetRow.object.mapTypeStr : ""
-                                                color: CompanyTheme.textSecondary
-                                                font.pointSize: CompanyTheme.fontTiny
-                                                font.family: CompanyTheme.fontMono
-                                                Layout.preferredWidth: 140
-                                            }
-
-                                            Text {
-                                                text: (tileSetRow.object && tileSetRow.object.totalTileCountStr) ? tileSetRow.object.totalTileCountStr : "0"
-                                                color: CompanyTheme.primary
-                                                font.pointSize: CompanyTheme.fontSmall
-                                                font.family: CompanyTheme.fontMono
-                                                font.bold: true
-                                                Layout.preferredWidth: 100
-                                            }
-
-                                            Text {
-                                                text: (tileSetRow.object && tileSetRow.object.totalTilesSizeStr) ? tileSetRow.object.totalTilesSizeStr : "0 B"
-                                                color: CompanyTheme.textPrimary
-                                                font.pointSize: CompanyTheme.fontSmall
-                                                font.family: CompanyTheme.fontMono
-                                                Layout.preferredWidth: 90
-                                            }
-
-                                            SettingsButton {
-                                                text: qsTr("Delete")
-                                                // isOutline: true
-                                                danger: true
-                                                enabled: !tileSetRow.object.deleting && !root._currentlyImportOrExporting
-                                                onClicked: {
-                                                    if (root._mapEngineManager && tileSetRow.object) {
-                                                        root._mapEngineManager.deleteTileSet(tileSetRow.object)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                        Loader {
+                            Layout.fillWidth: true
+                            active: visible
+                            sourceComponent: OfflineMapsSettings { onToggleSection: (section) => root._toggleSection(section) }
                         }
                     }
 
@@ -5589,6 +5125,115 @@ Item {
 
                                 Text {
                                     text: qsTr("Show facility airspace zones on the tactical and mission-planning maps.")
+                                    color: CompanyTheme.textSecondary
+                                    font.pointSize: CompanyTheme.fontBody
+                                    wrapMode: Text.WordWrap
+                                    Layout.fillWidth: true
+                                }
+                            }
+                        }
+
+                        // MAP OVERLAYS: POSITIONS
+                        Rectangle {
+                            Layout.fillWidth: true
+                            radius: CompanyTheme.radiusMd
+                            color: CompanyTheme.bgCard
+                            border.color: CompanyTheme.borderCard
+                            border.width: 1
+                            implicitHeight: positionSettingsCol.implicitHeight + CompanyTheme.spacingLg * 2
+
+                            ColumnLayout {
+                                id: positionSettingsCol
+                                anchors.fill: parent
+                                anchors.margins: CompanyTheme.spacingLg
+                                spacing: CompanyTheme.spacingMd
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: CompanyTheme.spacingSm
+
+                                    IconVector { name: "gps"; size: 18; color: CompanyTheme.primary }
+                                    Text {
+                                        text: qsTr("POSITIONS")
+                                        color: CompanyTheme.textPrimary
+                                        font.pointSize: CompanyTheme.fontH2
+                                        font.bold: true
+                                        Layout.fillWidth: true
+                                    }
+                                }
+
+                                Flow {
+                                    Layout.fillWidth: true
+                                    spacing: CompanyTheme.spacingSm
+
+                                    Repeater {
+                                        model: [
+                                            { system: CoordinateDisplay.Geographic, label: qsTr("Latitude / longitude") },
+                                            { system: CoordinateDisplay.Utm, label: qsTr("UTM (WGS 84)") },
+                                            { system: CoordinateDisplay.KalianpurIIb, label: qsTr("Kalianpur Zone IIB") }
+                                        ]
+                                        delegate: ReadingsButton {
+                                            required property var modelData
+                                            label: modelData.label
+                                            selected: CoordinateDisplay.system === modelData.system
+                                            onClicked: CoordinateDisplay.system = modelData.system
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    text: qsTr("How positions are shown on this computer, and how waypoints are typed. The drone, missions and logs always use latitude and longitude.")
+                                    color: CompanyTheme.textSecondary
+                                    font.pointSize: CompanyTheme.fontBody
+                                    wrapMode: Text.WordWrap
+                                    Layout.fillWidth: true
+                                }
+                                Text {
+                                    visible: CoordinateDisplay.system === CoordinateDisplay.KalianpurIIb
+                                    text: qsTr("Kalianpur 1975, metres (EPSG:24380). Accurate to about 22 m: not for precise targeting or surveying. Covers 21° to 29.47° north and 82° to 97.42° east.")
+                                    color: CompanyTheme.warning
+                                    font.pointSize: CompanyTheme.fontBody
+                                    wrapMode: Text.WordWrap
+                                    Layout.fillWidth: true
+                                }
+                            }
+                        }
+
+                        // MAP OVERLAYS: CAMERA VIEW AREA
+                        Rectangle {
+                            Layout.fillWidth: true
+                            radius: CompanyTheme.radiusMd
+                            color: CompanyTheme.bgCard
+                            border.color: CompanyTheme.borderCard
+                            border.width: 1
+                            implicitHeight: cameraAreaSettingsCol.implicitHeight + CompanyTheme.spacingLg * 2
+
+                            ColumnLayout {
+                                id: cameraAreaSettingsCol
+                                anchors.fill: parent
+                                anchors.margins: CompanyTheme.spacingLg
+                                spacing: CompanyTheme.spacingMd
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: CompanyTheme.spacingSm
+
+                                    IconVector { name: "camera"; size: 18; color: CompanyTheme.primary }
+                                    Text {
+                                        text: qsTr("CAMERA VIEW AREA")
+                                        color: CompanyTheme.textPrimary
+                                        font.pointSize: CompanyTheme.fontH2
+                                        font.bold: true
+                                        Layout.fillWidth: true
+                                    }
+                                    Switch {
+                                        checked: CompanyTelemetry.cameraFootprintEnabled
+                                        onToggled: CompanyTelemetry.cameraFootprintEnabled = checked
+                                    }
+                                }
+
+                                Text {
+                                    text: qsTr("Show the ground the camera sees on the tactical map and the small map card.")
                                     color: CompanyTheme.textSecondary
                                     font.pointSize: CompanyTheme.fontBody
                                     wrapMode: Text.WordWrap
@@ -5709,7 +5354,7 @@ Item {
                             title: qsTr("AUTOMATIC MISSION GEOFENCE")
                             iconName: "shield"
                             statusText: (root._netSettings && root._netSettings.geoFenceEnabled)
-                                        ? qsTr("ACTIVE · %1 m FROM DRONE").arg(Math.round(root._netSettings.geoFenceDiameterM))
+                                        ? qsTr("ON · RADIUS %1 m").arg(Math.round(root._netSettings.geoFenceRadiusM))
                                         : qsTr("DISABLED")
                             statusKind: (root._netSettings && root._netSettings.geoFenceEnabled) ? "ok" : "idle"
                             expanded: true
@@ -5720,7 +5365,7 @@ Item {
                                 spacing: 14
 
                                 Text {
-                                    text: qsTr("When enabled, a circular inclusion GeoFence is calculated from the drone's center point outward by the configured distance for every mission, shown on both the Mission Planner and Fly maps, and uploaded with the mission.")
+                                    text: qsTr("Adds a circle around the drone to every mission and shows it on the maps. The app asks before it changes the drone's own fence. Switching this off does not switch off a fence already set in the drone.")
                                     color: CompanyTheme.textSecondary
                                     font.pointSize: CompanyTheme.fontBody
                                     wrapMode: Text.WordWrap
@@ -5747,7 +5392,7 @@ Item {
                                         spacing: 4
                                         Layout.fillWidth: true
                                         Text {
-                                            text: qsTr("GeoFence Distance from Drone Center (m)")
+                                            text: qsTr("Radius (m)")
                                             color: CompanyTheme.textSecondary
                                             font.pointSize: CompanyTheme.fontSmall
                                         }
@@ -5786,7 +5431,7 @@ Item {
                                         spacing: 4
                                         Layout.fillWidth: true
                                         Text {
-                                            text: qsTr("Fence Boundary Summary")
+                                            text: qsTr("Fence Size")
                                             color: CompanyTheme.textSecondary
                                             font.pointSize: CompanyTheme.fontSmall
                                         }
@@ -5803,8 +5448,8 @@ Item {
                                                 anchors.left: parent.left
                                                 anchors.leftMargin: 10
                                                 text: root._netSettings
-                                                      ? qsTr("%1 m from drone center  (Total span: %2 m)").arg(root._netSettings.geoFenceRadiusM.toFixed(0)).arg((root._netSettings.geoFenceRadiusM * 2.0).toFixed(0))
-                                                      : qsTr("500 m from drone center")
+                                                      ? qsTr("Radius %1 m (%2 m across)").arg(root._netSettings.geoFenceRadiusM.toFixed(0)).arg((root._netSettings.geoFenceRadiusM * 2.0).toFixed(0))
+                                                      : ""
                                                 color: (root._netSettings && root._netSettings.geoFenceEnabled) ? CompanyTheme.primary : CompanyTheme.textMuted
                                                 font.pointSize: CompanyTheme.fontBody
                                                 font.family: CompanyTheme.fontMono
@@ -6006,7 +5651,7 @@ Item {
                                                 color: CompanyTheme.textPrimary
                                                 font.family: CompanyTheme.fontMono
                                                 font.pointSize: CompanyTheme.fontSmall
-                                                text: "192.168.1.150"
+                                                text: AddressBook.value("tether").split(":")[0] || "192.168.1.150"
                                             }
                                         }
                                     }
@@ -6030,7 +5675,7 @@ Item {
                                                 color: CompanyTheme.textPrimary
                                                 font.family: CompanyTheme.fontMono
                                                 font.pointSize: CompanyTheme.fontSmall
-                                                text: "50000"
+                                                text: AddressBook.value("tether").split(":")[1] || "50000"
                                             }
                                         }
                                     }
@@ -6046,6 +5691,8 @@ Item {
                                         onClicked: {
                                             if (tetherSettingsCol._tether) {
                                                 tetherSettingsCol._tether.connectLink(tetherEndpointInput.text, parseInt(tetherPortInput.text))
+                                                // Not an address for a serial link; it is refused then
+                                                AddressBook.save("tether", tetherEndpointInput.text.trim() + ":" + tetherPortInput.text.trim())
                                             }
                                         }
                                     }
@@ -7348,27 +6995,6 @@ Item {
         onAcceptedForLoad: (file) => {
             close()
             lensErrorNotice.text = LensCalibration.importFile(file)
-        }
-    }
-
-    // Offline Map Import File Dialog
-    QGCFileDialog {
-        id: mapImportDialog
-        folder: QGroundControl.settingsManager.appSettings.missionSavePath
-        nameFilters: [ qsTr("Map Tile Sets (*.qct *.zip *.tar.gz *.tgz *.db)") ]
-        title: qsTr("Select Offline Map Package")
-
-        onAcceptedForLoad: (file) => {
-            close()
-            if (root._mapEngineManager) {
-                root._mapEngineManager.resetAction()
-                var f = file.toLowerCase()
-                if (f.endsWith(".zip") || f.endsWith(".tar.gz") || f.endsWith(".tgz")) {
-                    root._mapEngineManager.importArchive(file)
-                } else {
-                    root._mapEngineManager.importSets(file)
-                }
-            }
         }
     }
 }

@@ -3,6 +3,7 @@ import Company.UI
 
 import QGroundControl
 import QGroundControl.Controls
+import QGroundControl.FactControls
 import QGroundControl.FlightMap
 import QGroundControl.Geo
 import QGroundControl.PlanView
@@ -204,6 +205,12 @@ Item {
         }
     }
 
+    function _deleteFenceCircles(geoFenceController) {
+        while (geoFenceController.circles && geoFenceController.circles.count > 0) {
+            geoFenceController.deleteCircle(0);
+        }
+    }
+
     function _applySafetyGeoFence(centerCoord) {
         if (!planMasterController || !planMasterController.geoFenceController) {
             return;
@@ -211,9 +218,7 @@ Item {
         var gfc = planMasterController.geoFenceController;
         var netSettings = (typeof CompanyNetworkSettings !== "undefined" && CompanyNetworkSettings) ? CompanyNetworkSettings : null;
         if (!netSettings || !netSettings.geoFenceEnabled) {
-            if (gfc.circles && gfc.circles.count > 0) {
-                gfc.removeAll();
-            }
+            root._deleteFenceCircles(gfc);
             return;
         }
         var radiusM = Number(netSettings.geoFenceRadiusM);
@@ -231,9 +236,7 @@ Item {
         }
 
         // Replace existing fence circles with the configured diameter circle
-        if (gfc.circles && gfc.circles.count > 0) {
-            gfc.removeAll();
-        }
+        root._deleteFenceCircles(gfc);
         var topLeft = fenceCenter.atDistanceAndAzimuth(radiusM, 315);
         var bottomRight = fenceCenter.atDistanceAndAzimuth(radiusM, 135);
         gfc.addInclusionCircle(topLeft, bottomRight);
@@ -248,29 +251,80 @@ Item {
             }
         }
         gfc.clearAllInteractive();
+    }
 
-        // Also sync autopilot circular fence parameters if a vehicle is connected
-        if (root._hasVehicle && root._activeVehicle && root._activeVehicle.parameterManager) {
-            var pm = root._activeVehicle.parameterManager;
-            if (pm.parameterExists(-1, "FENCE_ENABLE")) {
-                pm.getParameter(-1, "FENCE_ENABLE").rawValue = 1;
-            }
-            if (pm.parameterExists(-1, "FENCE_RADIUS")) {
-                pm.getParameter(-1, "FENCE_RADIUS").rawValue = radiusM;
-            }
-            if (pm.parameterExists(-1, "GF_MAX_HOR_DIST")) {
-                pm.getParameter(-1, "GF_MAX_HOR_DIST").rawValue = radiusM;
+    // Bound to one vehicle at construction, so rebuilt for each one once its parameters are loaded
+    Instantiator {
+        id: droneParameters
+        model: root._activeVehicle && root._activeVehicle.parameterManager
+               && root._activeVehicle.parameterManager.parametersReady ? [root._activeVehicle.id] : []
+        delegate: FactPanelController {}
+    }
+
+    function _droneParameter(name) {
+        var controller = droneParameters.object as FactPanelController;
+        return controller ? controller.getParameterFact(-1, name, false) : null;
+    }
+
+    // The drone's own fence parameters that differ from the radius in the settings
+    function _droneFenceChanges(radiusM) {
+        var wanted = { "FENCE_ENABLE": 1, "FENCE_RADIUS": radiusM, "GF_MAX_HOR_DIST": radiusM };
+        var changes = [];
+        for (var name in wanted) {
+            var fact = root._droneParameter(name);
+            if (fact && Math.abs(fact.rawValue - wanted[name]) > 0.5) {
+                changes.push({ fact: fact, value: wanted[name] });
             }
         }
+        return changes;
+    }
+
+    function _droneFenceText() {
+        var enabled = root._droneParameter("FENCE_ENABLE");
+        var radius = root._droneParameter("FENCE_RADIUS") || root._droneParameter("GF_MAX_HOR_DIST");
+        // PX4 has no switch: a distance of 0 is no fence
+        if (enabled ? enabled.rawValue === 0 : (!radius || radius.rawValue === 0)) {
+            return qsTr("off");
+        }
+        return radius ? qsTr("on, radius %1 m").arg(Math.round(radius.rawValue)) : qsTr("on");
+    }
+
+    // Asks before changing the drone's own fence, then calls next. Cancel changes nothing and does not call it.
+    function _confirmDroneFence(cancelText, next) {
+        var settings = CompanyNetworkSettings;
+        var changes = settings.geoFenceEnabled && CrewStation.flightAllowed
+            ? root._droneFenceChanges(settings.geoFenceRadiusM) : [];
+        if (changes.length === 0) {
+            next();
+            return;
+        }
+        var radiusM = Math.round(settings.geoFenceRadiusM);
+        var vehicle = root._activeVehicle;
+        QGroundControl.showMessageDialog(root, qsTr("Change the Drone's Fence?"),
+            qsTr("Fence in the drone now: %1\nNew fence: on, radius %2 m (%3 m across)\n\nWhat the drone does at the fence is set in the drone. It may refuse to arm without GPS while its fence is on.\n\n%4")
+                .arg(root._droneFenceText()).arg(radiusM).arg(radiusM * 2).arg(cancelText),
+            Dialog.Ok | Dialog.Cancel, function () {
+                // Another drone, or none, may be active by the time the operator answers
+                if (!vehicle || vehicle !== root._activeVehicle) {
+                    return;
+                }
+                changes.forEach(function (change) { change.fact.rawValue = change.value; });
+                next();
+            });
+    }
+
+    function _onSafetyGeoFenceChanged() {
+        root._applySafetyGeoFence(root._activeCenterCoord());
+        root._confirmDroneFence(qsTr("Cancel leaves the drone's fence as it is."), function () {});
     }
 
     Connections {
         target: (typeof CompanyNetworkSettings !== "undefined" && CompanyNetworkSettings) ? CompanyNetworkSettings : null
         function onGeoFenceEnabledChanged() {
-            root._applySafetyGeoFence(root._activeCenterCoord());
+            root._onSafetyGeoFenceChanged();
         }
         function onGeoFenceDiameterMChanged() {
-            root._applySafetyGeoFence(root._activeCenterCoord());
+            root._onSafetyGeoFenceChanged();
         }
     }
 
@@ -278,6 +332,14 @@ Item {
     // Mission Upload & Pre-Flight Validation Helper
     // ====================================================================
     function _executeUpload() {
+        if (!CrewStation.flightAllowed) {
+            CrewStation.notifyFlightBlocked();
+            return;
+        }
+        root._confirmDroneFence(qsTr("Cancel uploads nothing."), root._uploadPlan);
+    }
+
+    function _uploadPlan() {
         root._ensureTakeoffAndReturnHome(_activeCenterCoord());
         root._applySafetyGeoFence(_activeCenterCoord());
         root._autoSaveMissionOnUpload();
@@ -2109,6 +2171,11 @@ Item {
                 }
             }
 
+            // 3b3. Photos for a map, taken while the mission is flown
+            MappingPanel {
+                Layout.fillWidth: true
+            }
+
             // 3c. Collapsible Flight Parameters (Photogrammetry Survey Planner)
             FlightParametersPanel {
                 id: flightParamsCard
@@ -2381,7 +2448,7 @@ Item {
                                         return "--";
                                     if (itemDelegate.object.specifiesCoordinate) {
                                         var c = itemDelegate.object.coordinate;
-                                        return c.latitude.toFixed(4) + "°, " + c.longitude.toFixed(4) + "°";
+                                        return CompanyTelemetry.positionText(c.latitude, c.longitude, 4);
                                     }
                                     return itemDelegate.object.commandDescription || "";
                                 }
@@ -2576,6 +2643,14 @@ Item {
                 editorMap.pan(165, 0);
             }
         }
+    }
+
+    MapCoverageNotice {
+        anchors.bottom: bottomExecutionStrip.top
+        anchors.bottomMargin: CompanyTheme.spacingSm
+        anchors.horizontalCenter: parent.horizontalCenter
+        missionItems: root._visualItems
+        z: 10
     }
 
     // ====================================================================
@@ -2891,14 +2966,30 @@ Item {
         property string altUnits: "m"
         property int targetIndex: -1
         property var targetItem: null
+        /// Coordinate system the position is typed in
+        property int entrySystem: CoordinateDisplay.Geographic
+        property string openedPosition: ""
+
+        function typedPosition() {
+            return [latInput.text, lonInput.text, zoneInput.text].join("|");
+        }
 
         function openForItem(item, viIndex) {
             if (!item)
                 return;
             targetItem = item;
             targetIndex = viIndex;
-            latInput.text = item.specifiesCoordinate ? item.coordinate.latitude.toFixed(7) : "";
-            lonInput.text = item.specifiesCoordinate ? item.coordinate.longitude.toFixed(7) : "";
+            var grid = item.specifiesCoordinate ? CompanyTelemetry.gridPosition(item.coordinate.latitude, item.coordinate.longitude) : {};
+            entrySystem = grid.name !== undefined ? CoordinateDisplay.system : CoordinateDisplay.Geographic;
+            if (grid.name !== undefined) {
+                latInput.text = grid.easting.toFixed(2);
+                lonInput.text = grid.northing.toFixed(2);
+            } else {
+                latInput.text = item.specifiesCoordinate ? item.coordinate.latitude.toFixed(7) : "";
+                lonInput.text = item.specifiesCoordinate ? item.coordinate.longitude.toFixed(7) : "";
+            }
+            zoneInput.text = grid.zone || "";
+            openedPosition = typedPosition();
             if (item.isSimpleItem && item.altitude) {
                 altInput.text = Number(item.altitude.value).toFixed(1);
                 altUnits = item.altitude.units || "m";
@@ -2973,13 +3064,42 @@ Item {
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 4
+                    visible: waypointEditModal.entrySystem === CoordinateDisplay.Utm
+
+                    Text {
+                        color: CompanyTheme.textSecondary
+                        font.bold: true
+                        font.pointSize: CompanyTheme.fontTiny
+                        text: qsTr("UTM zone (for example 45N)")
+                    }
+
+                    TextField {
+                        id: zoneInput
+
+                        Layout.fillWidth: true
+                        color: CompanyTheme.textPrimary
+                        font.family: CompanyTheme.fontMono
+
+                        background: Rectangle {
+                            border.color: CompanyTheme.borderCard
+                            color: CompanyTheme.bgInput
+                            radius: CompanyTheme.radiusSm
+                        }
+                    }
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
                     visible: waypointEditModal.targetItem && waypointEditModal.targetItem.specifiesCoordinate
 
                     Text {
                         color: CompanyTheme.textSecondary
                         font.bold: true
                         font.pointSize: CompanyTheme.fontTiny
-                        text: qsTr("Latitude")
+                        text: waypointEditModal.entrySystem === CoordinateDisplay.Utm ? qsTr("Easting (UTM, m)")
+                            : waypointEditModal.entrySystem === CoordinateDisplay.KalianpurIIb ? qsTr("Easting (Kalianpur Zone IIB, m)")
+                            : qsTr("Latitude")
                     }
 
                     TextField {
@@ -3006,7 +3126,9 @@ Item {
                         color: CompanyTheme.textSecondary
                         font.bold: true
                         font.pointSize: CompanyTheme.fontTiny
-                        text: qsTr("Longitude")
+                        text: waypointEditModal.entrySystem === CoordinateDisplay.Utm ? qsTr("Northing (UTM, m)")
+                            : waypointEditModal.entrySystem === CoordinateDisplay.KalianpurIIb ? qsTr("Northing (Kalianpur Zone IIB, m)")
+                            : qsTr("Longitude")
                     }
 
                     TextField {
@@ -3177,15 +3299,15 @@ Item {
                                 waypointEditModal.visible = false;
                                 return;
                             }
-                            if (item.specifiesCoordinate) {
-                                var lat = Number(latInput.text);
-                                var lon = Number(lonInput.text);
-                                if (isNaN(lat) || isNaN(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
-                                    editErrorText.text = qsTr("Enter valid Latitude (-90..90) and Longitude (-180..180).");
+                            // Rounding must not move a position that was not edited
+                            if (item.specifiesCoordinate && waypointEditModal.typedPosition() !== waypointEditModal.openedPosition) {
+                                var typed = CoordinateDisplay.parse(waypointEditModal.entrySystem, latInput.text, lonInput.text, zoneInput.text);
+                                if (typed.error !== undefined) {
+                                    editErrorText.text = typed.error;
                                     return;
                                 }
                                 var curAlt = item.coordinate ? item.coordinate.altitude : 0;
-                                item.coordinate = QtPositioning.coordinate(lat, lon, curAlt);
+                                item.coordinate = QtPositioning.coordinate(typed.latitude, typed.longitude, curAlt);
                             }
                             if (item.isSimpleItem && item.altitude) {
                                 var alt = Number(altInput.text);

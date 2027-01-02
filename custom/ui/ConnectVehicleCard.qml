@@ -521,7 +521,7 @@ Item {
                     FieldLabel { text: qsTr("TCP port") }
                     InputField {
                         id: hostField
-                        placeholderText: qsTr("e.g. 192.168.168.11")
+                        placeholderText: qsTr("e.g. %1").arg(AddressBook.droneHost)
                     }
                     InputField {
                         id: tcpPortField

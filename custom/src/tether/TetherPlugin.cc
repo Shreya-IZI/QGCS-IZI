@@ -1,4 +1,5 @@
 #include "TetherPlugin.h"
+#include "AddressBook.h"
 #include "CompanyCsvLogger.h"
 #include "CompanyFlightLogManager.h"
 #include "CompanyNetworkSettings.h"
@@ -9,12 +10,14 @@
 #include "SurveyFlightParameters.h"
 #include "SafeTManager.h"
 #include "TetherOptions.h"
+#include "OfflineMaps.h"
 #include "QGCLoggingCategory.h"
 #include "QGCMapEngineManager.h"
 #include "QGCPalette.h"
 #include "SettingsManager.h"
 #include "VehicleMissionMonitor.h"
 #include "VideoSettings.h"
+#include "VideoTimestamps.h"
 
 #include <QtCore/QApplicationStatic>
 #include <QtCore/QCoreApplication>
@@ -102,6 +105,11 @@ void TetherPlugin::paletteOverride(const QString &colorName, QGCPalette::Palette
     }
 }
 
+QString TetherPlugin::videoTimeText(qint64 arrivalMs) const
+{
+    return VideoTimestamps::instance()->fullText(arrivalMs);
+}
+
 void TetherPlugin::createRootWindow(QQmlApplicationEngine *qmlEngine)
 {
     qCDebug(TetherPluginLog) << "Loading IZI Tethered Drone GCS Root Window QML";
@@ -119,6 +127,11 @@ void TetherPlugin::createRootWindow(QQmlApplicationEngine *qmlEngine)
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "FleetSyncManager", new FleetSyncManager(qGuiApp));
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "FlightLogAnalyzer", FlightLogAnalyzer::instance());
     qmlRegisterType<SurveyFlightParameters>("Company.UI", 1, 0, "SurveyFlightParameters");
+    qmlRegisterSingletonInstance("Company.UI", 1, 0, "AddressBook", AddressBook::instance());
+    qmlRegisterSingletonInstance("Company.UI", 1, 0, "OfflineMaps", OfflineMaps::instance());
+    qmlRegisterSingletonInstance("Company.UI", 1, 0, "VideoTimestamps", VideoTimestamps::instance());
+    qmlRegisterType<VideoFrameTime>("Company.UI", 1, 0, "VideoFrameTime");
+    VideoTimestamps::instance()->init();
     qmlEngine->rootContext()->setContextProperty(QStringLiteral("companyCsvLogger"), CompanyCsvLogger::instance());
     qmlEngine->rootContext()->setContextProperty(QStringLiteral("companyFlightLogManager"), CompanyFlightLogManager::instance());
     qmlEngine->rootContext()->setContextProperty(QStringLiteral("flightLogAnalyzer"), FlightLogAnalyzer::instance());

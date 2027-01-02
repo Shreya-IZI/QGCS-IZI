@@ -1,10 +1,16 @@
 #include "CustomPlugin.h"
 #include "APMMavlinkStreamRateSettings.h"
+#include "ChangeDetector.h"
 #include "CompanyCsvLogger.h"
 #include "CompanyDataOutput.h"
 #include "CompanyFlightLogManager.h"
 #include "CompanyNetworkSettings.h"
 #include "CompanyPayloadInterface.h"
+#include "AddressBook.h"
+#include "CrewStation.h"
+#include "MappingController.h"
+#include "CoordinateDisplay.h"
+#include "ReadingsLayout.h"
 #include "CustomOptions.h"
 #include "FactMetaData.h"
 #include "FleetSyncManager.h"
@@ -14,18 +20,24 @@
 #include "PpkGpsLogger.h"
 #include "SeaSplashDetector.h"
 #include "SurveyFlightParameters.h"
+#include "TargetLocator.h"
 #include "VehicleMissionMonitor.h"
 #include "VisionLinkLocalDb.h"
 #include "VisionLinkSyncWorker.h"
+#include "WaypointGoTo.h"
 #include "GremsyVioPayloadAdapter.h"
+#include "MissionReport.h"
+#include "OfflineMaps.h"
 #include "QGCLoggingCategory.h"
 #include "QGCMapEngineManager.h"
 #include "QGCPalette.h"
 #include "SettingsManager.h"
 #include "SimulatedPayloadAdapter.h"
+#include "UnitsSettings.h"
 #include "VideoFrameMirror.h"
 #include "VideoManager.h"
 #include "VideoSettings.h"
+#include "VideoTimestamps.h"
 
 #include <QtCore/QApplicationStatic>
 #include <QtCore/QCoreApplication>
@@ -77,6 +89,22 @@ void CustomPlugin::adjustSettingMetaData(const QString &settingsGroup, FactMetaD
     if ((settingsGroup == APMMavlinkStreamRateSettings::settingsGroup) &&
         (metaData.name() == APMMavlinkStreamRateSettings::streamRatePositionName)) {
         metaData.setRawDefaultValue(10);
+    }
+
+    // The flight display, the laser and the wind are always in meters. Units taken from the computer's language would
+    // show the same height in feet next to it, and there is nowhere in this app to choose them.
+    if (settingsGroup == UnitsSettings::settingsGroup) {
+        const QString name = metaData.name();
+        if (name == UnitsSettings::horizontalDistanceUnitsName) {
+            metaData.setRawDefaultValue(UnitsSettings::HorizontalDistanceUnitsMeters);
+            userVisible = false;
+        } else if (name == UnitsSettings::verticalDistanceUnitsName) {
+            metaData.setRawDefaultValue(UnitsSettings::VerticalDistanceUnitsMeters);
+            userVisible = false;
+        } else if (name == UnitsSettings::speedUnitsName) {
+            metaData.setRawDefaultValue(UnitsSettings::SpeedUnitsMetersPerSecond);
+            userVisible = false;
+        }
     }
 }
 
@@ -131,11 +159,23 @@ void CustomPlugin::paletteOverride(const QString &colorName, QGCPalette::Palette
     }
 }
 
+QString CustomPlugin::videoTimeText(qint64 arrivalMs) const
+{
+    return VideoTimestamps::instance()->fullText(arrivalMs);
+}
+
 void CustomPlugin::createRootWindow(QQmlApplicationEngine *qmlEngine)
 {
     qCDebug(CustomPluginLog) << "Loading Company GCS Main Window QML";
     (void) qmlRegisterUncreatableType<QGCMapEngineManager>("QGroundControl.QGCMapEngineManager", 1, 0, "QGCMapEngineManager", "Reference only");
     (void) QGCMapEngineManager::instance();
+    qmlRegisterSingletonInstance("Company.UI", 1, 0, "AddressBook", AddressBook::instance());
+    qmlRegisterSingletonInstance("Company.UI", 1, 0, "OfflineMaps", OfflineMaps::instance());
+    qmlRegisterSingletonInstance("Company.UI", 1, 0, "MissionReport", MissionReport::instance());
+    qmlRegisterSingletonInstance("Company.UI", 1, 0, "VideoTimestamps", VideoTimestamps::instance());
+    qmlRegisterType<VideoFrameTime>("Company.UI", 1, 0, "VideoFrameTime");
+    VideoTimestamps::instance()->init();
+    qmlRegisterSingletonInstance("Company.UI", 1, 0, "ChangeDetector", ChangeDetector::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "CompanyCsvLogger", CompanyCsvLogger::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "CompanyFlightLogManager", CompanyFlightLogManager::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "CompanyNetworkSettings", CompanyNetworkSettings::instance());
@@ -145,16 +185,22 @@ void CustomPlugin::createRootWindow(QQmlApplicationEngine *qmlEngine)
     auto* fleetSync = new FleetSyncManager(qGuiApp);
     (void) connect(SeaSplashDetector::instance(), &SeaSplashDetector::splashRecorded, fleetSync,
                    &FleetSyncManager::reportSplash);
+    qmlRegisterSingletonInstance("Company.UI", 1, 0, "CoordinateDisplay", CoordinateDisplay::instance());
+    qmlRegisterSingletonInstance("Company.UI", 1, 0, "CrewStation", CrewStation::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "FleetSyncManager", fleetSync);
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "FlightLogAnalyzer", FlightLogAnalyzer::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "ImageAcquisitionManager", ImageAcquisitionManager::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "LensCalibration", LensCalibration::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "PpkGpsLogger", PpkGpsLogger::instance());
+    qmlRegisterSingletonInstance("Company.UI", 1, 0, "ReadingsLayout", ReadingsLayout::instance());
+    qmlRegisterSingletonInstance("Company.UI", 1, 0, "MappingController", MappingController::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "SeaSplashDetector", SeaSplashDetector::instance());
+    qmlRegisterSingletonInstance("Company.UI", 1, 0, "TargetLocator", TargetLocator::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "VehicleMissionMonitor",
                                  VehicleMissionMonitor::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "VisionLinkLocalDb", VisionLinkLocalDb::instance());
     qmlRegisterSingletonInstance("Company.UI", 1, 0, "VisionLinkSyncWorker", VisionLinkSyncWorker::instance());
+    qmlRegisterSingletonInstance("Company.UI", 1, 0, "WaypointGoTo", WaypointGoTo::instance());
     qmlRegisterType<SurveyFlightParameters>("Company.UI", 1, 0, "SurveyFlightParameters");
     PpkGpsLogger::instance()->init();
     VisionLinkLocalDb::instance()->init();
@@ -204,7 +250,11 @@ void CustomPlugin::createRootWindow(QQmlApplicationEngine *qmlEngine)
                                 VideoManager::instance(), &VideoManager::setThermalVideoUrl);
     }
 
+    // Before any drone or camera connects, so the role applies from the first message
+    CrewStation::instance()->start();
+
     if (_vioAdapter) {
+        AddressBook::instance()->setCameraControl(_vioAdapter);
         // Opens the payload MAVLink link; the camera IP follows the operator-entered RTSP URL
         _vioAdapter->start();
     }

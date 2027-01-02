@@ -83,6 +83,12 @@ public:
     Q_INVOKABLE void startAutoTrigger();
     Q_INVOKABLE void stopAutoTrigger();
     Q_INVOKABLE void triggerSingleShot();
+    /// Takes one photo with the camera and saves the live picture on this PC.
+    /// @param tellDrone Also have the drone record the photo in its log
+    /// @return name of the copy on this PC, empty without live video
+    QString capturePhoto(const QGeoCoordinate& position, bool tellDrone);
+    /// While mapping, photos reported by the drone are handled by MappingController
+    void setMappingActive(bool active) { _mappingActive = active; }
 
     // Mission-based organization
     Q_INVOKABLE QString createMission(const QString &missionName);
@@ -119,8 +125,6 @@ private:
     void _disconnectVehicle();
     void _setStatus(const QString &msg);
     void _ensureActiveMission();
-    void _sendVehicleTriggerStart();
-    void _sendVehicleTriggerStop();
     void _executeCapture();
     /// Saves the current live video frame into the active mission folder.
     /// @return the file name, empty without live video
@@ -146,6 +150,7 @@ private:
     QElapsedTimer _videoFrameAge;
     QTimer            _intervalTimer;
     bool              _autoTriggerActive = false;
+    bool              _mappingActive = false;
     int               _triggerMode = TriggerDistance;
     double            _triggerDistanceM = 8.0;
     double            _triggerIntervalSec = 2.0;

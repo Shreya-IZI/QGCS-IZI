@@ -112,3 +112,33 @@ void ImageAcquisitionManagerTest::_noVideoSavesNothing()
     manager.triggerSingleShot();
     QVERIFY(manager.missionImages().isEmpty());
 }
+
+void ImageAcquisitionManagerTest::_tellsDroneOncePerPhoto()
+{
+    _connect();
+    // The simulated drone counts the photo command but does not know it
+    ignoreLogMessage("API.QGCApplication.AppMessage", QtDebugMsg, QRegularExpression("DO_DIGICAM_CONTROL"));
+    QVideoSink sink;
+    SeaSplashDetector::instance()->setVideoSink(&sink);
+    ImageAcquisitionManager manager;
+    for (const bool video : {false, true}) {
+        if (video) {
+            sink.setVideoFrame(testFrame());
+        }
+        mockLink()->clearReceivedMavCommandCounts();
+        manager.setTriggerMode(ImageAcquisitionManager::TriggerDistance);
+        manager.startAutoTrigger();
+        (void) manager.capturePhoto(vehicle()->coordinate(), true);
+        QTRY_COMPARE_WITH_TIMEOUT(mockLink()->receivedMavCommandCount(MAV_CMD_DO_DIGICAM_CONTROL), 1,
+                                  TestTimeout::mediumMs());
+        manager.stopAutoTrigger();
+        // The drone must not also trigger by itself
+        QTest::qWait(300);
+        QCOMPARE(mockLink()->receivedMavCommandCount(MAV_CMD_DO_SET_CAM_TRIGG_DIST), 0);
+
+        mockLink()->clearReceivedMavCommandCounts();
+        (void) manager.capturePhoto(vehicle()->coordinate(), false);
+        QTest::qWait(500);
+        QCOMPARE(mockLink()->receivedMavCommandCount(MAV_CMD_DO_DIGICAM_CONTROL), 0);
+    }
+}

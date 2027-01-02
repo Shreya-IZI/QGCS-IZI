@@ -34,7 +34,6 @@ constexpr qint64 kGpsEpochUnixSec = 315964800LL;  // 1980-01-06T00:00:00Z
 constexpr int kGpsUtcLeapSeconds = 18;           // GPS - UTC offset since 2017-01-01
 constexpr double kSecondsPerWeek = 604800.0;
 constexpr double kRadToDeg = 57.2957795130823208768;
-constexpr quint32 kArduPilotLogBitGpsRaw = (1u << 19);
 }  // namespace
 
 Q_APPLICATION_STATIC(PpkGpsLogger, _ppkGpsLoggerInstance);
@@ -239,24 +238,17 @@ bool PpkGpsLogger::enableOnboardPpkParams()
     bool changed = false;
     const int compId = ParameterManager::defaultComponentId;
     if (pm->parameterExists(compId, QStringLiteral("GPS_RAW_DATA"))) {
-        if (Fact *fact = pm->getParameter(compId, QStringLiteral("GPS_RAW_DATA"))) {
+        Fact *const fact = pm->getParameter(compId, QStringLiteral("GPS_RAW_DATA"));
+        // Other values are raw logging modes too
+        if (fact && fact->rawValue().toInt() == 0) {
             fact->setRawValue(1);
             changed = true;
-        }
-    }
-    if (pm->parameterExists(compId, QStringLiteral("LOG_BITMASK"))) {
-        if (Fact *fact = pm->getParameter(compId, QStringLiteral("LOG_BITMASK"))) {
-            const quint32 mask = fact->rawValue().toUInt();
-            if ((mask & kArduPilotLogBitGpsRaw) == 0u) {
-                fact->setRawValue(mask | kArduPilotLogBitGpsRaw);
-                changed = true;
-            }
         }
     }
 
     _refreshOnboardPpkState();
     if (changed) {
-        _setStatus(tr("Enabled onboard raw GNSS logging (GPS_RAW_DATA=1, LOG_BITMASK GPS_RAW)."));
+        _setStatus(tr("Enabled onboard raw GNSS logging (GPS_RAW_DATA=1). Restart the drone to apply it."));
     } else if (_onboardPpkSupported) {
         _setStatus(tr("Onboard PPK raw GNSS logging is already enabled."));
     } else {

@@ -1,5 +1,7 @@
 #include "FleetSyncManager.h"
 
+#include "AddressBook.h"
+
 #include <QtCore/QDateTime>
 #include <QtCore/QDir>
 #include <QtCore/QFile>
@@ -136,7 +138,7 @@ QString remoteLogKey(const QString &fileName, qint64 size)
 FleetSyncManager::FleetSyncManager(QObject *parent)
     : QObject(parent)
 {
-    QString baseUrl = qEnvironmentVariable("QGC_FLEET_API_URL", QStringLiteral("http://127.0.0.1:5001/api")).trimmed();
+    QString baseUrl = AddressBook::fleetUrl();
     while (baseUrl.endsWith(u'/')) {
         baseUrl.chop(1);
     }
@@ -148,7 +150,7 @@ FleetSyncManager::FleetSyncManager(QObject *parent)
                          || host == QStringLiteral("127.0.0.1")
                          || host == QStringLiteral("::1");
     if (!parsedUrl.isValid() || (scheme != QStringLiteral("https") && !(scheme == QStringLiteral("http") && isLoopback))) {
-        _setErrorMessage(QStringLiteral("QGC_FLEET_API_URL must use HTTPS, except for a loopback development server."));
+        _setErrorMessage(QStringLiteral("The fleet server address must use HTTPS, except for a server on this computer."));
         return;
     }
 

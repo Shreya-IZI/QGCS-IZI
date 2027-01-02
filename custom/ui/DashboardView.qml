@@ -20,6 +20,13 @@ Item {
     readonly property real _heading:            CompanyTelemetry.heading
     readonly property bool _isNarrow:           width < 1024 || ScreenTools.isMobile
 
+    // The map and camera leave room for the readings, so nothing covers the picture. With the panel closed the
+    // bottom strip shows the main values instead.
+    property bool readingsPanelOpen:            !_isNarrow
+    readonly property bool _feedShown:          currentSubView !== "PFD" && currentSubView !== "SYSTEM"
+    readonly property bool _readingsShown:      _feedShown && readingsPanelOpen
+    readonly property real _feedLeft:           _readingsShown ? readingsPanel.width : 0
+
     // ------------------------------------------------------------------------
     // Safety Confirmation Interlock State & Handlers
     // ------------------------------------------------------------------------
@@ -30,6 +37,8 @@ Item {
     property color  _confirmColor:      CompanyTheme.warning
     property string _confirmIcon:       ""
     property bool   _isExecutingAction: false
+    property var    _confirmWaypoint:   null
+    readonly property bool _confirmingGoTo: _confirmActionType === "GOTO_CONTINUE" || _confirmActionType === "GOTO_HOLD"
 
     // Safety Feedback / Abort Notification Toast
     property string _safetyNotificationText:    ""
@@ -90,8 +99,57 @@ Item {
         }
     }
 
+    Connections {
+        target: WaypointGoTo
+        function onWaypointsChanged() {
+            if (root._confirmDialogOpen && root._confirmingGoTo) {
+                root.invalidateConfirmation(qsTr("Command cancelled — the mission on the drone has changed."))
+            }
+        }
+        function onFinished(ok, message) {
+            root.showSafetyNotification(message, !ok)
+            CompanyTelemetry.say(message)
+        }
+    }
+
+    // Kept live while the dialog is open, as the drone may still be moving
+    function _goToMessage(actionType, waypoint) {
+        var distance = CompanyTelemetry.hasValidCoord
+            ? CompanyTelemetry.distanceText(CompanyTelemetry.coordinate.distanceTo(waypoint.coordinate)) : "--"
+        var plannedKnown = !isNaN(waypoint.heightM)
+        var planned = plannedKnown ? CompanyTelemetry.heightText(waypoint.heightM) : qsTr("its planned height above ground")
+        if (actionType === "GOTO_CONTINUE") {
+            return qsTr("UAS #%1 will fly to waypoint %2, %3 away, at %4, then carry on with the mission from there.")
+                .arg(CompanyTelemetry.vehicleId).arg(waypoint.number).arg(distance).arg(planned)
+        }
+        var height = CompanyTelemetry.altitudeRelative
+        var text = qsTr("UAS #%1 will fly straight to waypoint %2, %3 away, at its present height of %4, and wait there. It does not avoid obstacles.")
+            .arg(CompanyTelemetry.vehicleId).arg(waypoint.number).arg(distance)
+            .arg(isNaN(height) ? "--" : CompanyTelemetry.heightText(height))
+        if (!plannedKnown) {
+            text += "\n\n" + qsTr("WARNING: this waypoint is planned by height above ground, so check that the present height is safe there.")
+        } else if (isNaN(height) || height < waypoint.heightM - 1) {
+            text += "\n\n" + qsTr("WARNING: this is LOWER than the waypoint's planned height of %1.").arg(planned)
+        }
+        return text
+    }
+
+    function requestWaypointGoTo(actionType, waypoint) {
+        var reason = WaypointGoTo.blockReason(waypoint, actionType === "GOTO_HOLD")
+        if (reason !== "") {
+            showSafetyNotification(reason)
+            return
+        }
+        _confirmWaypoint = waypoint
+        requestActionConfirmation(actionType)
+    }
+
     function requestActionConfirmation(actionType) {
         if (_isExecutingAction) return
+        if (!CrewStation.flightAllowed) {
+            CrewStation.notifyFlightBlocked()
+            return
+        }
 
         // 1. Connection & Comms Pre-check
         if (!CompanyTelemetry.hasVehicle || !CompanyTelemetry.activeVehicle) {
@@ -162,6 +220,17 @@ Item {
             _confirmTitle = qsTr("Confirm Mission Start")
             _confirmMessage = qsTr("Start the uploaded mission for UAS #%1?\nThe vehicle may begin autonomous flight.").arg(CompanyTelemetry.vehicleId)
             _confirmColor = CompanyTheme.primary
+            _confirmIcon = "flight"
+            break
+
+        case "GOTO_CONTINUE":
+        case "GOTO_HOLD":
+            if (!_confirmWaypoint) return
+            _confirmTitle = actionType === "GOTO_HOLD" ? qsTr("Fly to Waypoint %1 and Hold").arg(_confirmWaypoint.number)
+                                                       : qsTr("Continue from Waypoint %1").arg(_confirmWaypoint.number)
+            _confirmMessage = Qt.binding(() => root._confirmingGoTo && root._confirmWaypoint
+                                               ? root._goToMessage(root._confirmActionType, root._confirmWaypoint) : "")
+            _confirmColor = CompanyTheme.warning
             _confirmIcon = "flight"
             break
 
@@ -276,6 +345,20 @@ Item {
             root.currentSubView = "MAP"
             break
 
+        case "GOTO_CONTINUE":
+        case "GOTO_HOLD":
+            var hold = action === "GOTO_HOLD"
+            var reason = WaypointGoTo.blockReason(_confirmWaypoint, hold)
+            if (reason === "") {
+                tacticalMapView.selectedWaypoint = null
+                if (hold) WaypointGoTo.flyAndHold(_confirmWaypoint)
+                else WaypointGoTo.continueFrom(_confirmWaypoint)
+            } else {
+                showSafetyNotification(reason)
+            }
+            _confirmWaypoint = null
+            break
+
         case "EMERGENCY_STOP":
             CompanyTelemetry.say("Emergency motor stop executed")
             vehicle.emergencyStop()
@@ -303,12 +386,14 @@ Item {
     Item {
         id: visualCanvas
         anchors.fill: parent
+        anchors.leftMargin: root._feedLeft
 
         // Viewport 1: Moving Tactical FlightMap (Default QGC View)
         TacticalMapView {
             id: tacticalMapView
             anchors.fill: parent
             visible: root.currentSubView === "MAP"
+            onWaypointActionRequested: (action, waypoint) => root.requestWaypointGoTo(action, waypoint)
         }
 
         // Viewport 2: Glass Cockpit Primary Flight Display (PFD)
@@ -326,6 +411,7 @@ Item {
         // Viewport 4: Unified Payload Camera Workspace (Daylight EO / Thermal IR / Dual Split)
         CameraView {
             id: primaryCameraView
+            clockNeeded: root.visible && root._readingsShown
             anchors.fill: parent
             hasMapPip: mapPipWidget.visible
             mapPipClearance: mapPipWidget.visible ? (mapPipWidget.width + CompanyTheme.spacingMd) : 0
@@ -359,7 +445,7 @@ Item {
     Rectangle {
         id: viewSwitcherPill
         anchors.top: parent.top
-        anchors.left: parent.left
+        anchors.left: visualCanvas.left
         anchors.margins: CompanyTheme.spacingMd
         z: 20
         height: 36
@@ -431,26 +517,62 @@ Item {
     }
 
     // ------------------------------------------------------------------------
-    // 2b. Tactical Attitude Horizon HUD Overlay (Collapsible Avionics Widget)
+    // 2a. Who has the camera, with a separate payload pilot
     // ------------------------------------------------------------------------
-    // Starts bottom-left above the telemetry strip; the operator can drag it anywhere on screen (position is not persisted)
-    AttitudeHorizonHUD {
-        id: attitudeHudOverlay
-        x: CompanyTheme.spacingMd
-        // y: viewSwitcherPill.y + viewSwitcherPill.height + CompanyTheme.spacingMd
-        y: bottomTelemetryStrip.y - height - CompanyTheme.spacingMd
-        z: 20
-        visible: root.currentSubView === "MAP"
+    CrewStationBar {
+        id: crewStationBar
+        anchors.top: parent.top
+        anchors.topMargin: CompanyTheme.spacingMd
+        anchors.left: viewSwitcherPill.right
+        anchors.leftMargin: CompanyTheme.spacingSm
+        z: 21
 
         WheelBlocker { }
+    }
 
-        DragHandler {
-            target: attitudeHudOverlay
-            cursorShape: Qt.ClosedHandCursor
-            xAxis.minimum: 0
-            xAxis.maximum: root.width - attitudeHudOverlay.width
-            yAxis.minimum: 0
-            yAxis.maximum: root.height - attitudeHudOverlay.height
+    // ------------------------------------------------------------------------
+    // 2b. Readings beside the map / camera
+    // ------------------------------------------------------------------------
+    ReadingsPanel {
+        id: readingsPanel
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        anchors.left: parent.left
+        z: 20
+        visible: root._readingsShown
+        mapView: tacticalMapView
+        cameraView: primaryCameraView
+        showHorizon: root.currentSubView === "MAP" || primaryCameraView.showHudOverlay
+        onCloseRequested: root.readingsPanelOpen = false
+
+        WheelBlocker { }
+    }
+
+    Rectangle {
+        anchors.left: parent.left
+        anchors.verticalCenter: parent.verticalCenter
+        z: 20
+        visible: root._feedShown && !root.readingsPanelOpen
+        width: 24
+        height: 96
+        radius: CompanyTheme.radiusSm
+        color: openReadingsMouse.containsMouse ? CompanyTheme.bgCardHover : CompanyTheme.bgOverlayDark
+
+        Text {
+            anchors.centerIn: parent
+            rotation: -90
+            text: qsTr("READINGS")
+            color: CompanyTheme.textPrimary
+            font.pointSize: CompanyTheme.fontTiny
+            font.bold: true
+        }
+
+        MouseArea {
+            id: openReadingsMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.readingsPanelOpen = true
         }
     }
 
@@ -482,7 +604,7 @@ Item {
         id: mapPipWidget
         // Starts bottom-left above the telemetry strip; dragging replaces these bindings for the rest of the
         // session (DashboardView lives for the whole app run, so the position survives page switches)
-        x: CompanyTheme.spacingMd
+        x: root._feedLeft + CompanyTheme.spacingMd
         y: bottomTelemetryStrip.y - height - CompanyTheme.spacingMd
         width: implicitWidth
         height: implicitHeight
@@ -571,17 +693,27 @@ Item {
         ToolTip.text: qsTr("Open Mission Planner")
     }
 
+    // Mapping is set up on the mission planning page; its warnings are shown here during the flight
+    Connections {
+        target: MappingController
+        function onNotice(text, warning) { root.showSafetyNotification(text, warning) }
+    }
+
     // ------------------------------------------------------------------------
     // 3. Floating Bottom Operational Telemetry Strip (DJI Glass HUD)
     // ------------------------------------------------------------------------
     Rectangle {
         id: bottomTelemetryStrip
+        // The rest is on the other side of the flight mode
+        readonly property int _leftCount: Math.min(4, ReadingsLayout.strip.length)
+        clip: true
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.margins: CompanyTheme.spacingMd
         z: 10
-        height: 38
+        visible: !root._readingsShown
+        height: visible ? 38 : 0
         radius: CompanyTheme.radiusMd
         color: CompanyTheme.bgGlass
         border.color: CompanyTheme.borderGlass
@@ -595,69 +727,20 @@ Item {
             anchors.rightMargin: CompanyTheme.spacingMd
             spacing: CompanyTheme.spacingMd
 
-            // Column 1: ALT
-            RowLayout {
-                spacing: 5
-                Text { text: "ALT"; color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny; font.bold: true }
-                Text {
-                    text: CompanyTelemetry.altitudeRelativeStr
-                    color: CompanyTheme.textPrimary
-                    font.pointSize: CompanyTheme.fontSmall
-                    font.family: CompanyTheme.fontMono
-                    font.bold: true
+            Repeater {
+                model: ReadingsLayout.strip.slice(0, bottomTelemetryStrip._leftCount)
+                delegate: RowLayout {
+                    id: leftValue
+                    required property string modelData
+                    required property int index
+                    visible: !root._isNarrow || index < 2
+                    spacing: CompanyTheme.spacingMd
+                    ReadingsStripItem { key: leftValue.modelData; zoomText: primaryCameraView._zoomText }
+                    Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 14; color: CompanyTheme.borderCard }
                 }
             }
 
-            Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 14; color: CompanyTheme.borderCard }
-
-            // Column 2: GS
-            RowLayout {
-                spacing: 5
-                Text { text: "GS"; color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny; font.bold: true }
-                Text {
-                    text: CompanyTelemetry.groundSpeedStr
-                    color: CompanyTheme.textPrimary
-                    font.pointSize: CompanyTheme.fontSmall
-                    font.family: CompanyTheme.fontMono
-                    font.bold: true
-                }
-            }
-
-            Rectangle { visible: !root._isNarrow; Layout.preferredWidth: 1; Layout.preferredHeight: 14; color: CompanyTheme.borderCard }
-
-            // Column 3: VS
-            RowLayout {
-                visible: !root._isNarrow
-                spacing: 5
-                Text { text: "VS"; color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny; font.bold: true }
-                Text {
-                    text: CompanyTelemetry.climbRateStr
-                    color: CompanyTheme.textPrimary
-                    font.pointSize: CompanyTheme.fontSmall
-                    font.family: CompanyTheme.fontMono
-                    font.bold: true
-                }
-            }
-
-            Rectangle { visible: !root._isNarrow; Layout.preferredWidth: 1; Layout.preferredHeight: 14; color: CompanyTheme.borderCard }
-
-            // Column 4: HDG
-            RowLayout {
-                visible: !root._isNarrow
-                spacing: 5
-                Text { text: "HDG"; color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny; font.bold: true }
-                Text {
-                    text: CompanyTelemetry.headingStr
-                    color: CompanyTheme.textPrimary
-                    font.pointSize: CompanyTheme.fontSmall
-                    font.family: CompanyTheme.fontMono
-                    font.bold: true
-                }
-            }
-
-            Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 14; color: CompanyTheme.borderCard }
-
-            // Column 5: MODE (Interactive Flight Mode Selector)
+            // MODE (Interactive Flight Mode Selector)
             Rectangle {
                 id: dashModePill
                 implicitWidth: dashModeRow.implicitWidth + 14
@@ -673,7 +756,7 @@ Item {
                     spacing: 5
                     Text { text: "MODE"; color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny; font.bold: true }
                     Text {
-                        text: root._hasVehicle && root._flightMode !== "" ? root._flightMode.toUpperCase() : "STANDBY"
+                        text: CompanyTelemetry.flightMode !== "" ? CompanyTelemetry.flightMode.toUpperCase() : "STANDBY"
                         color: CompanyTheme.primary
                         font.pointSize: CompanyTheme.fontSmall
                         font.bold: true
@@ -698,181 +781,33 @@ Item {
                     }
                 }
 
-                Popup {
+                FlightModePopup {
                     id: dashFlightModePopup
                     y: parent.height + 4
-                    width: 210
-                    padding: 8
-                    modal: true
-                    focus: true
-                    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-
-                    background: Rectangle {
-                        color: CompanyTheme.bgSidebar
-                        radius: CompanyTheme.radiusMd
-                        border.color: CompanyTheme.borderCard
-                        border.width: 1
-                    }
-
-                    contentItem: ColumnLayout {
-                        spacing: 4
-
-                        Text {
-                            text: qsTr("SELECT FLIGHT MODE")
-                            color: CompanyTheme.textMuted
-                            font.pointSize: CompanyTheme.fontTiny
-                            font.bold: true
-                        }
-
-                        Repeater {
-                            model: (root._hasVehicle && CompanyTelemetry.activeVehicle) ? CompanyTelemetry.activeVehicle.flightModes : []
-                            delegate: Rectangle {
-                                required property string modelData
-                                readonly property bool isCurrent: modelData === root._flightMode
-                                Layout.fillWidth: true
-                                implicitHeight: 28
-                                radius: CompanyTheme.radiusSm
-                                color: isCurrent ? CompanyTheme.primary : (modeItemMouse.containsMouse ? CompanyTheme.bgCardElevated : CompanyTheme.bgCardSecondary)
-
-                                Text {
-                                    anchors.left: parent.left
-                                    anchors.leftMargin: 10
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    text: modelData
-                                    color: isCurrent ? CompanyTheme.textLight : CompanyTheme.textPrimary
-                                    font.pointSize: CompanyTheme.fontSmall
-                                    font.bold: isCurrent
-                                }
-
-                                MouseArea {
-                                    id: modeItemMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: {
-                                        if (CompanyTelemetry.activeVehicle) {
-                                            CompanyTelemetry.activeVehicle.flightMode = modelData
-                                        }
-                                        dashFlightModePopup.close()
-                                    }
-                                }
-                            }
-                        }
-                    }
                 }
             }
             Item { Layout.fillWidth: true }
 
-            // Column 6: LINK
-            RowLayout {
-                visible: !root._isNarrow
-                spacing: 5
-                IconVector {
-                    name: "signal"
-                    size: 13
-                    color: {
-                        if (!root._hasVehicle) return CompanyTheme.textMuted
-                        return CompanyTelemetry.communicationLost ? CompanyTheme.danger : CompanyTheme.success
-                    }
-                }
-                Text { text: "LINK"; color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny; font.bold: true }
-                Text {
-                    text: {
-                        if (!root._hasVehicle) return "--%"
-                        if (CompanyTelemetry.communicationLost) return "LOST"
-                        if (CompanyTelemetry.hasRadioStatus) {
-                            return CompanyTelemetry.radioLrssiStr + " (" + CompanyTelemetry.linkQualityPercent + "%)"
-                        }
-                        return CompanyTelemetry.linkQualityPercent + "%"
-                    }
-                    color: {
-                        if (!root._hasVehicle) return CompanyTheme.textMuted
-                        if (CompanyTelemetry.communicationLost) return CompanyTheme.danger
-                        if (CompanyTelemetry.isSignalWeak) return CompanyTheme.warning
-                        return CompanyTheme.textPrimary
-                    }
-                    font.pointSize: CompanyTheme.fontSmall
-                    font.family: CompanyTheme.fontMono
-                    font.bold: true
-                }
+            ReadingsWarnings {
+                readonly property var _shownKeys: ReadingsLayout.strip.filter(function(key, index) {
+                    return !root._isNarrow || index < 2 || index === ReadingsLayout.strip.length - 1
+                })
+                batteryShown: _shownKeys.indexOf("battery") >= 0
+                gpsShown: _shownKeys.indexOf("gps") >= 0 || _shownKeys.indexOf("satellites") >= 0
+                linkShown: _shownKeys.indexOf("link") >= 0
             }
 
-            Rectangle { visible: !root._isNarrow; Layout.preferredWidth: 1; Layout.preferredHeight: 14; color: CompanyTheme.borderCard }
-
-            // Column 7: SATS
-            RowLayout {
-                visible: !root._isNarrow
-                spacing: 5
-                IconVector {
-                    name: "satellite"
-                    size: 13
-                    color: {
-                        if (!root._hasVehicle) return CompanyTheme.textMuted
-                        if (CompanyTelemetry.gpsLock >= 3) return CompanyTheme.success
-                        if (CompanyTelemetry.gpsLock >= 2) return CompanyTheme.warning
-                        return CompanyTheme.danger
-                    }
-                }
-                Text { text: "SATS"; color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny; font.bold: true }
-                Text {
-                    text: {
-                        if (!CompanyTelemetry.hasVehicle) return "--"
-                        var countStr = CompanyTelemetry.gpsCountStr
-                        if (CompanyTelemetry.gpsLockString !== "" && CompanyTelemetry.gpsLockString !== "No Fix" && CompanyTelemetry.gpsLockString !== "--") {
-                            countStr += " (" + CompanyTelemetry.gpsLockString + ")"
-                        }
-                        return countStr
-                    }
-                    color: CompanyTheme.textPrimary
-                    font.pointSize: CompanyTheme.fontSmall
-                    font.family: CompanyTheme.fontMono
-                }
-            }
-
-            Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 14; color: CompanyTheme.borderCard }
-
-            // Column 8: BAT
-            RowLayout {
-                spacing: 5
-                IconVector {
-                    name: "battery"
-                    size: 13
-                    color: {
-                        if (!CompanyTelemetry.hasBattery) return CompanyTheme.textMuted
-                        var pct = CompanyTelemetry.batteryPercent
-                        if (pct > 30) return CompanyTheme.success
-                        if (pct > 15) return CompanyTheme.warning
-                        return CompanyTheme.danger
-                    }
-                }
-                Text { text: "BAT"; color: CompanyTheme.textMuted; font.pointSize: CompanyTheme.fontTiny; font.bold: true }
-                Text {
-                    text: {
-                        if (!CompanyTelemetry.hasBattery) return "--%"
-                        var str = CompanyTelemetry.batteryPercentStr
-                        if (!isNaN(CompanyTelemetry.batteryVoltage)) {
-                            str += " • " + CompanyTelemetry.batteryVoltageStr
-                        }
-                        if (CompanyTelemetry.hasBatteryConsumed) {
-                            str += " • " + CompanyTelemetry.batteryConsumedMahStr
-                        }
-                        if (CompanyTelemetry.hasBatteryTimeRemaining) {
-                            str += " (" + CompanyTelemetry.batteryEnduranceShortStr + ")"
-                        }
-                        return str
-                    }
-                    color: {
-                        if (!CompanyTelemetry.hasBattery) return CompanyTheme.textMuted
-                        if (CompanyTelemetry.isCriticalEndurance) return CompanyTheme.danger
-                        if (CompanyTelemetry.isLowEndurance) return CompanyTheme.warning
-                        var pct = CompanyTelemetry.batteryPercent
-                        if (pct > 30) return CompanyTheme.success
-                        if (pct > 15) return CompanyTheme.warning
-                        return CompanyTheme.danger
-                    }
-                    font.pointSize: CompanyTheme.fontSmall
-                    font.family: CompanyTheme.fontMono
-                    font.bold: true
+            Repeater {
+                model: ReadingsLayout.strip.slice(bottomTelemetryStrip._leftCount)
+                delegate: RowLayout {
+                    id: rightValue
+                    required property string modelData
+                    required property int index
+                    readonly property bool last: index === ReadingsLayout.strip.length - bottomTelemetryStrip._leftCount - 1
+                    visible: !root._isNarrow || last
+                    spacing: CompanyTheme.spacingMd
+                    Rectangle { visible: rightValue.index > 0; Layout.preferredWidth: 1; Layout.preferredHeight: 14; color: CompanyTheme.borderCard }
+                    ReadingsStripItem { key: rightValue.modelData; zoomText: primaryCameraView._zoomText }
                 }
             }
         }
@@ -939,7 +874,7 @@ Item {
                     }
 
                     StatusBadge {
-                        text: root._confirmActionType
+                        text: root._confirmingGoTo ? qsTr("GO-TO") : root._confirmActionType
                         badgeColor: root._confirmColor
                         showDot: true
                     }
@@ -1036,7 +971,7 @@ Item {
                         // Track prompt text
                         Text {
                             anchors.centerIn: parent
-                            text: qsTr("SLIDE RIGHT TO CONFIRM %1 >>>").arg(root._confirmActionType)
+                            text: qsTr("SLIDE RIGHT TO CONFIRM %1 >>>").arg(root._confirmingGoTo ? qsTr("GO-TO") : root._confirmActionType)
                             color: CompanyTheme.textSecondary
                             font.bold: true
                             font.pointSize: CompanyTheme.fontTiny
@@ -1109,7 +1044,7 @@ Item {
     Rectangle {
         id: safetyToast
         anchors.top: parent.top
-        anchors.topMargin: CompanyTheme.spacingLg
+        anchors.topMargin: 56  // Below the message from the drone that often arrives at the same time
         anchors.horizontalCenter: parent.horizontalCenter
         width: Math.min(parent.width - 40, toastRow.implicitWidth + 32)
         height: 42

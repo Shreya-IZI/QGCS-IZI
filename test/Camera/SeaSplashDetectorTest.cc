@@ -14,6 +14,7 @@
 #include <cmath>
 
 #include "AppSettings.h"
+#include "CameraGeometry.h"
 #include "CompanyCsvLogger.h"
 #include "CompanyPayloadInterface.h"
 #include "LensCalibration.h"
@@ -21,6 +22,7 @@
 #include "MockLink.h"
 #include "SeaSplashDetector.h"
 #include "SettingsManager.h"
+#include "TargetLocator.h"
 #include "Vehicle.h"
 
 UT_REGISTER_TEST(SeaSplashDetectorTest, TestLabel::Integration, TestLabel::Vehicle)
@@ -89,10 +91,10 @@ void SeaSplashDetectorTest::cleanup()
     VehicleTestManualConnect::cleanup();
 }
 
-void SeaSplashDetectorTest::_pointGimbal(double pitchDeg, double yawDeg, bool yawFromNose)
+void SeaSplashDetectorTest::_pointGimbal(double pitchDeg, double yawDeg, bool yawFromNose, double rollDeg)
 {
     mavlink_gimbal_device_attitude_status_t status{};
-    mavlink_euler_to_quaternion(0.0f, static_cast<float>(qDegreesToRadians(pitchDeg)),
+    mavlink_euler_to_quaternion(static_cast<float>(qDegreesToRadians(rollDeg)), static_cast<float>(qDegreesToRadians(pitchDeg)),
                                 static_cast<float>(qDegreesToRadians(yawDeg)), status.q);
     status.flags =
         yawFromNose ? GIMBAL_DEVICE_FLAGS_YAW_IN_VEHICLE_FRAME : GIMBAL_DEVICE_FLAGS_YAW_IN_EARTH_FRAME;
@@ -103,31 +105,41 @@ void SeaSplashDetectorTest::_pointGimbal(double pitchDeg, double yawDeg, bool ya
     const CompanyCsvLogger* const csv = CompanyCsvLogger::instance();
     QTRY_VERIFY_WITH_TIMEOUT(
         csv->hasLiveGimbalAttitude() && qAbs(csv->lastGimbalPitch() - pitchDeg) < 0.01 &&
+            qAbs(csv->lastGimbalRoll() - rollDeg) < 0.01 &&
             qAbs(std::remainder((yawFromNose ? csv->lastGimbalBodyYaw() : csv->lastGimbalYaw()) - yawDeg, 360.0)) <
                 0.01,
         TestTimeout::mediumMs());
 }
 
-// Builds the ray from the camera's own axes in north/east/down, unlike the detector's in-plane trigonometry
 void SeaSplashDetectorTest::_compareWithExpected(double right, double down, double pitchDeg, double yawDeg)
+{
+    const QVariantMap splash = SeaSplashDetector::instance()->latestSplash();
+    QVERIFY(splash.value("hasGeo").toBool());
+    _compareWithExpected(splash, vehicle()->altitudeAMSL()->rawValue().toDouble(), right, down, pitchDeg, yawDeg, 0.0);
+}
+
+// Builds the ray from the camera's own axes in north/east/down, unlike the detector's in-plane trigonometry
+void SeaSplashDetectorTest::_compareWithExpected(const QVariantMap& location, double heightM, double right, double down,
+                                                 double pitchDeg, double yawDeg, double rollDeg)
 {
     const double pitch = qDegreesToRadians(pitchDeg);
     const double yaw = qDegreesToRadians(yawDeg);
+    const double roll = qDegreesToRadians(rollDeg);
     const double ahead[3] = {std::cos(pitch) * std::cos(yaw), std::cos(pitch) * std::sin(yaw), -std::sin(pitch)};
     const double side[3] = {-std::sin(yaw), std::cos(yaw), 0.0};
     const double below[3] = {ahead[1] * side[2] - ahead[2] * side[1], ahead[2] * side[0] - ahead[0] * side[2],
                              ahead[0] * side[1] - ahead[1] * side[0]};
     double ray[3];
     for (int i = 0; i < 3; ++i) {
-        ray[i] = ahead[i] + right * side[i] + down * below[i];
+        // Rolled to the right, the camera's right side dips and its lower side swings left
+        const double rolledSide = std::cos(roll) * side[i] + std::sin(roll) * below[i];
+        const double rolledBelow = std::cos(roll) * below[i] - std::sin(roll) * side[i];
+        ray[i] = ahead[i] + right * rolledSide + down * rolledBelow;
     }
-    const double height = vehicle()->altitudeAMSL()->rawValue().toDouble();
-    const double north = height * ray[0] / ray[2];
-    const double east = height * ray[1] / ray[2];
+    const double north = heightM * ray[0] / ray[2];
+    const double east = heightM * ray[1] / ray[2];
 
-    const QVariantMap splash = SeaSplashDetector::instance()->latestSplash();
-    QVERIFY(splash.value("hasGeo").toBool());
-    const QGeoCoordinate found(splash.value("latitude").toDouble(), splash.value("longitude").toDouble());
+    const QGeoCoordinate found(location.value("latitude").toDouble(), location.value("longitude").toDouble());
     const QGeoCoordinate drone = vehicle()->coordinate();
     constexpr double kEarthRadiusM = 6371000.0;
     const double foundNorth = qDegreesToRadians(found.latitude() - drone.latitude()) * kEarthRadiusM;
@@ -184,6 +196,76 @@ void SeaSplashDetectorTest::_noLocationNearHorizon()
     _pointGimbal(-10.0, 0.0, false);
     SeaSplashDetector::instance()->simulateSplashEvent(0.5, 0.1);
     QVERIFY(!SeaSplashDetector::instance()->latestSplash().value("hasGeo").toBool());
+}
+
+void SeaSplashDetectorTest::_locatesAnyPointWithTiltedCamera_data()
+{
+    QTest::addColumn<double>("pitchDeg");
+    QTest::addColumn<double>("rollDeg");
+    QTest::newRow("level") << -45.0 << 0.0;
+    QTest::newRow("rolled right") << -45.0 << 12.0;
+    QTest::newRow("rolled left, steep") << -75.0 << -20.0;
+}
+
+void SeaSplashDetectorTest::_locatesAnyPointWithTiltedCamera()
+{
+    QFETCH(double, pitchDeg);
+    QFETCH(double, rollDeg);
+    constexpr double kYawDeg = 130.0;
+    constexpr double kFlyingHeightM = 60.0;
+    // Taking off creates QGCPressure, which warns on computers without a pressure sensor
+    ignoreLogMessage("Utilities.QGCSensors", QtWarningMsg, QRegularExpression("[Pp]ressure"));
+    vehicle()->sendMavCommand(vehicle()->defaultComponentId(), MAV_CMD_NAV_TAKEOFF, true, 0, 0, 0, 0, 0, 0,
+                              static_cast<float>(kFlyingHeightM));
+    QTRY_VERIFY_WITH_TIMEOUT(qAbs(vehicle()->altitudeRelative()->rawValue().toDouble() - kFlyingHeightM) < 0.5,
+                             TestTimeout::longMs());
+    _pointGimbal(pitchDeg, kYawDeg, false, rollDeg);
+
+    const TargetLocator* const locator = TargetLocator::instance();
+    // The ground in view is 40 m below the drone, although the takeoff point is 60 m below
+    constexpr double kLaserHeightM = 40.0;
+    const double laserM = kLaserHeightM / std::sin(qDegreesToRadians(-pitchDeg));
+    for (const QPointF& direction : {QPointF(0, 0), QPointF(0.5, 0.3), QPointF(-0.5, 0.3), QPointF(0.4, -0.3)}) {
+        const QVariantMap byHeight = locator->locate(direction.x(), direction.y(), qQNaN());
+        QVERIFY(!byHeight.isEmpty());
+        _compareWithExpected(byHeight, vehicle()->altitudeRelative()->rawValue().toDouble(), direction.x(),
+                             direction.y(), pitchDeg, kYawDeg, rollDeg);
+        const QVariantMap byLaser = locator->locate(direction.x(), direction.y(), laserM);
+        QVERIFY(!byLaser.isEmpty());
+        _compareWithExpected(byLaser, kLaserHeightM, direction.x(), direction.y(), pitchDeg, kYawDeg, rollDeg);
+        QVERIFY(qAbs(vehicle()->altitudeAMSL()->rawValue().toDouble() - byLaser.value("altitude").toDouble() -
+                     kLaserHeightM) < 0.01);
+    }
+    // Above the horizon
+    QVERIFY(locator->locate(0.0, -10.0, qQNaN()).isEmpty());
+
+    // The corners of the ground in view are where the corners of the picture point
+    const double halfWidth = std::tan(qDegreesToRadians(0.5 * 50.0));
+    const double halfHeight = std::tan(qDegreesToRadians(0.5 * 30.0));
+    const QVariantList corners = locator->footprint(50.0, 30.0, qQNaN());
+    QCOMPARE(corners.size(), 4);
+    const QList<QPointF> pictureCorners{QPointF(-halfWidth, -halfHeight), QPointF(halfWidth, -halfHeight),
+                                        QPointF(halfWidth, halfHeight), QPointF(-halfWidth, halfHeight)};
+    for (int i = 0; i < corners.size(); ++i) {
+        const auto corner = corners.at(i).value<QGeoCoordinate>();
+        const QVariantMap location{{"latitude", corner.latitude()}, {"longitude", corner.longitude()}};
+        _compareWithExpected(location, vehicle()->altitudeRelative()->rawValue().toDouble(), pictureCorners.at(i).x(),
+                             pictureCorners.at(i).y(), pitchDeg, kYawDeg, rollDeg);
+    }
+
+    // Level: only the picture's lower part shows ground, from 60 m / tan(15 deg) = 224 m ahead to the horizon limit
+    _pointGimbal(0.0, kYawDeg, false);
+    const QVariantList level = locator->footprint(50.0, 30.0, qQNaN());
+    QCOMPARE(level.size(), 4);
+    const auto distanceTo = [&](int i) { return vehicle()->coordinate().distanceTo(level.at(i).value<QGeoCoordinate>()); };
+    const double nearM = kFlyingHeightM / halfHeight * std::hypot(1.0, halfWidth);
+    QVERIFY(qAbs(distanceTo(2) - nearM) < 5.0 && qAbs(distanceTo(3) - nearM) < 5.0);
+    QVERIFY(distanceTo(0) > 1000.0 && distanceTo(0) <= CameraGeometry::MAX_FOOTPRINT_M + 5.0);
+    QVERIFY(qAbs(distanceTo(0) - distanceTo(1)) < 5.0);
+
+    // Looking at the sky there is no ground to draw
+    _pointGimbal(20.0, kYawDeg, false);
+    QVERIFY(locator->footprint(50.0, 30.0, qQNaN()).isEmpty());
 }
 
 void SeaSplashDetectorTest::_splitViewFindsAndLocatesSplash_data()

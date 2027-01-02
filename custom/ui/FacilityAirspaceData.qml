@@ -167,7 +167,7 @@ QtObject {
         if (typeof CompanyNetworkSettings !== "undefined" && CompanyNetworkSettings && CompanyNetworkSettings.offlineOnlyMode) {
             root.loading = false;
             if (root.features.length === 0 && !root._loadCachedAirspace()) {
-                root.errorMessage = qsTr("Offline mode active — toggle Strict Offline-Only OFF once in Settings > Offline Maps to cache zones.");
+                root.errorMessage = qsTr("Internet lock is on. Zones are the ones saved last. To update them, allow the internet in Settings > Offline Maps.");
             } else {
                 root.errorMessage = "";
             }
