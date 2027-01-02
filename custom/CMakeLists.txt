@@ -365,6 +365,7 @@ endif()
 
 set(CUSTOM_LIBRARIES
     CompanyUIModule
+    GeographicLib::GeographicLib
     PARENT_SCOPE
 )
 
