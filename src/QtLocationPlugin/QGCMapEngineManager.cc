@@ -260,6 +260,7 @@ void QGCMapEngineManager::_tileSetDeleted(quint64 setID)
             (void) _tileSets->removeAt(i);
             delete set;
             emit tileSetsChanged();
+            emit savedMapsChanged();
             break;
         }
     }
@@ -300,6 +301,10 @@ void QGCMapEngineManager::taskError(QGCMapTask::TaskType type, const QString &er
     serror += error;
 
     setErrorMessage(serror);
+
+    if ((type == QGCMapTask::TaskType::taskImport) || (type == QGCMapTask::TaskType::taskExport)) {
+        setImportAction(ImportAction::ActionDone);
+    }
 
     qCWarning(QGCMapEngineManagerLog) << serror;
 }
@@ -364,7 +369,7 @@ int QGCMapEngineManager::selectedCount() const
     return count;
 }
 
-bool QGCMapEngineManager::importSets(const QString &path)
+bool QGCMapEngineManager::importSets(const QString &path, const QString &mapType)
 {
     setImportAction(ImportAction::ActionNone);
 
@@ -374,7 +379,7 @@ bool QGCMapEngineManager::importSets(const QString &path)
 
     setImportAction(ImportAction::ActionImporting);
 
-    QGCImportTileTask *task = new QGCImportTileTask(path, _importReplace);
+    QGCImportTileTask *task = new QGCImportTileTask(path, _importReplace, mapType);
     (void) connect(task, &QGCImportTileTask::actionCompleted, this, &QGCMapEngineManager::_actionCompleted);
     (void) connect(task, &QGCImportTileTask::actionProgress, this, &QGCMapEngineManager::_actionProgressHandler);
     (void) connect(task, &QGCMapTask::error, this, &QGCMapEngineManager::taskError);
@@ -442,6 +447,7 @@ void QGCMapEngineManager::_actionCompleted()
 
     if (oldState == ImportAction::ActionImporting) {
         loadTileSets();
+        emit savedMapsChanged();
     }
 }
 

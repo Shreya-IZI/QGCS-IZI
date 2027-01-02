@@ -104,6 +104,8 @@ QGCApplication::QGCApplication(int& argc, char* argv[], const QGCCommandLinePars
     qCDebug(QGCApplicationLog) << "Settings location" << settings.fileName()
                                << "Is writable?:" << settings.isWritable();
 
+    QGCNetworkHelper::loadOfflineOnlyMode();
+
     if (!settings.isWritable()) {
         qCWarning(QGCApplicationLog) << "Setings location is not writable";
     }
@@ -503,6 +505,11 @@ void QGCApplication::showRebootAppMessage(const QString& message, const QString&
         return;
     }
 
+    // Settings are persisted immediately; suppress the restart prompt during normal UI use.
+    if (!runningUnitTests()) {
+        return;
+    }
+
     showAppMessage(message, title);
 }
 
@@ -802,6 +809,7 @@ void QGCApplication::shutdown()
     if (_qmlAppEngine) {
         QGCCorePlugin::instance()->destroyQmlApplicationEngine(_qmlAppEngine);
         _qmlAppEngine = nullptr;
+        _mainRootWindow = nullptr;  // destroyed with the engine; a late Quit event must not use it
     }
 
     QGCCorePlugin::instance()->cleanup();

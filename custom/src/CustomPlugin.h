@@ -23,8 +23,10 @@ public:
 
     // Overrides from QGCCorePlugin
     QGCOptions *options() override;
+    void adjustSettingMetaData(const QString &settingsGroup, FactMetaData &metaData, bool &userVisible) override;
     void paletteOverride(const QString &colorName, QGCPalette::PaletteColorInfo_t &colorInfo) override;
     void createRootWindow(QQmlApplicationEngine *qmlEngine) override;
+    QString videoTimeText(qint64 arrivalMs) const override;
 
 private:
     CustomOptions *_options = nullptr;

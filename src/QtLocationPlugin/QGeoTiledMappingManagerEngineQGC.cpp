@@ -81,13 +81,11 @@ QGeoTiledMappingManagerEngineQGC::QGeoTiledMappingManagerEngineQGC(const QVarian
     });
 
     m_prefetchStyle = QGCNetworkHelper::isInternetAvailable() ? QGeoTiledMap::PrefetchTwoNeighbourLayers : QGeoTiledMap::NoPrefetching;
-    (void) connect(QNetworkInformation::instance(), &QNetworkInformation::reachabilityChanged, this, [this](QNetworkInformation::Reachability newReachability) {
-        if (newReachability == QNetworkInformation::Reachability::Online) {
-            m_prefetchStyle = QGeoTiledMap::PrefetchTwoNeighbourLayers;
-        } else {
-            m_prefetchStyle = QGeoTiledMap::NoPrefetching;
-        }
-    });
+    if (QNetworkInformation::loadDefaultBackend() && QNetworkInformation::instance()) {
+        (void) connect(QNetworkInformation::instance(), &QNetworkInformation::reachabilityChanged, this, [this]() {
+            m_prefetchStyle = QGCNetworkHelper::isInternetAvailable() ? QGeoTiledMap::PrefetchTwoNeighbourLayers : QGeoTiledMap::NoPrefetching;
+        });
+    }
 
     Q_ASSERT(m_networkManager);
     QGeoTileFetcherQGC *tileFetcher = new QGeoTileFetcherQGC(m_networkManager, parameters, this);

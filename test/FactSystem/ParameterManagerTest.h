@@ -11,6 +11,8 @@ private slots:
 
     void _noFailure();
     void _requestListNoResponse();
+    void _asksAgainWhenLinkReturns();
+    void _asksAgainWhileSilent();
     void _requestListMissingParamSuccess();
     void _requestListMissingParamFail();
     void _paramWriteNoAckRetry();

@@ -12,6 +12,7 @@
 #include <QtQuick/QQuickItem>
 
 #include "QGCLoggingCategory.h"
+#include "QGCNetworkHelper.h"
 
 QGC_LOGGING_CATEGORY(QtMultimediaReceiverLog, "Video.QtMultimediaReceiver")
 
@@ -142,7 +143,13 @@ void QtMultimediaReceiver::start(uint32_t timeout)
         emit onStartComplete(STATUS_INVALID_URL);
         return;
     }
-    _mediaPlayer->setSource(QUrl::fromUserInput(_uri));
+    const QUrl source = QUrl::fromUserInput(_uri);
+    if (!source.host().isEmpty() && QGCNetworkHelper::isBlocked(source.host())) {
+        qCWarning(QtMultimediaReceiverLog) << "Video from the internet is blocked:" << source.host();
+        emit onStartComplete(STATUS_INVALID_URL);
+        return;
+    }
+    _mediaPlayer->setSource(source);
 
     _frameTimer.setInterval(timeout);
 

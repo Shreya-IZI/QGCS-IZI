@@ -5,6 +5,7 @@
 
 #include <cstring>
 
+#include "CrewStation.h"
 #include "LinkManager.h"
 #include "MAVLinkProtocol.h"
 #include "QGCLoggingCategory.h"
@@ -117,6 +118,26 @@ void GremsyVioLink::setCameraParam(const QString &paramId, uint32_t value)
     _sendReliable(QStringLiteral("P:") + paramId, message);
 }
 
+void GremsyVioLink::requestCameraParam(const QString &paramId)
+{
+    if (!_channelValid) {
+        return;
+    }
+
+    mavlink_param_ext_request_read_t request{};
+    request.target_system = _payloadSystemId;
+    request.target_component = _cameraComponentId;
+    request.param_index = -1;
+    (void) qstrncpy(request.param_id, paramId.toLatin1().constData(),
+                    MAVLINK_MSG_PARAM_EXT_REQUEST_READ_FIELD_PARAM_ID_LEN);
+
+    mavlink_message_t message{};
+    (void) mavlink_msg_param_ext_request_read_encode_chan(
+        static_cast<uint8_t>(MAVLinkProtocol::instance()->getSystemId()),
+        static_cast<uint8_t>(MAVLinkProtocol::getComponentId()), _channel, &message, &request);
+    _sendMessage(message);
+}
+
 void GremsyVioLink::sendCameraCommand(uint16_t command, float p1, float p2, float p3, float p4, float p5, float p6,
                                       float p7, bool reliable)
 {
@@ -168,6 +189,11 @@ void GremsyVioLink::_sendCommand(uint8_t targetComponent, uint16_t command, cons
     }
 }
 
+void GremsyVioLink::dropPending()
+{
+    _pending.clear();
+}
+
 void GremsyVioLink::_sendReliable(const QString &key, const mavlink_message_t &message)
 {
     // A newer request with the same key replaces the older one (e.g. palette pressed twice)
@@ -181,7 +207,7 @@ void GremsyVioLink::_sendReliable(const QString &key, const mavlink_message_t &m
 
 void GremsyVioLink::_sendMessage(const mavlink_message_t &message)
 {
-    if (!_socket) {
+    if (!_socket || !CrewStation::instance()->maySendToCamera(message)) {
         return;
     }
 
@@ -217,7 +243,7 @@ void GremsyVioLink::_handleMessage(const mavlink_message_t &message)
 {
     switch (message.msgid) {
     case MAVLINK_MSG_ID_HEARTBEAT:
-        if (_isGimbalComponent(message.compid)) {
+        if (isGimbalComponent(message.compid)) {
             _gimbalComponentId = message.compid;
         }
         if (_isCameraComponent(message.compid) || (message.compid == PayloadComponentId)) {
@@ -333,7 +359,7 @@ bool GremsyVioLink::_isCameraComponent(uint8_t compId)
     return (compId >= MAV_COMP_ID_CAMERA) && (compId <= MAV_COMP_ID_CAMERA6);
 }
 
-bool GremsyVioLink::_isGimbalComponent(uint8_t compId)
+bool GremsyVioLink::isGimbalComponent(uint8_t compId)
 {
     return (compId == MAV_COMP_ID_GIMBAL) || ((compId >= MAV_COMP_ID_GIMBAL2) && (compId <= MAV_COMP_ID_GIMBAL6));
 }

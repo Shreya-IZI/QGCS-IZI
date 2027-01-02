@@ -98,6 +98,8 @@ private:
     void _ensureVideoSinkInPipeline();
     bool _addVideoSink(GstPad *pad);
     void _noteTeeFrame();
+    void _noteStreamTime(GstPad *pad, GstBuffer *buffer);
+    void _noteRecordedFrame(const GstBuffer *buffer);
     void _noteVideoSinkFrame();
     void _noteEndOfStream();
     /// -Unlink the branch from the src pad
@@ -146,6 +148,10 @@ private:
     GstPad *_eosProbePad = nullptr;  // ref-held: probe install pad, kept so removal targets the right pad regardless of _decoder lifecycle
     gulong _keyframeWatchId = 0;
     bool _recordingStopRequested = false;
+    /// splitmuxsink aborts the whole process on an EOS that arrives before any frame
+    std::atomic<bool> _recordingHasFrames = false;
+    GstClockTime _recordingFirstPts = GST_CLOCK_TIME_NONE;  ///< Streaming thread only, like the next one
+    GstClockTime _recordingLastPts = GST_CLOCK_TIME_NONE;
 
     mutable QMutex _decoderNameMutex;  // QString refcount isn't thread-safe across reader/writer threads
     QString _decoderName;

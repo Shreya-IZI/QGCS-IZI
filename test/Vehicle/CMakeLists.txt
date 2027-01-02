@@ -9,6 +9,22 @@ target_sources(${CMAKE_PROJECT_NAME}
         APMAirframeComponentControllerTest.h
         APMStartMissionTest.cc
         APMStartMissionTest.h
+        AddressBookTest.cc
+        GeoTiffTest.cc
+        GeoTiffTest.h
+        MissionReportTest.cc
+        MissionReportTest.h
+        OfflineMapsTest.cc
+        OfflineMapsTest.h
+        VideoTimestampsTest.cc
+        VideoTimestampsTest.h
+        AddressBookTest.h
+        CompanyCsvLoggerTest.cc
+        CompanyCsvLoggerTest.h
+        CompanyDataOutputTest.cc
+        CompanyDataOutputTest.h
+        CrewStationTest.cc
+        CrewStationTest.h
         FTPManagerTest.cc
         FTPManagerTest.h
         FTPControllerTest.cc
@@ -31,6 +47,10 @@ target_sources(${CMAKE_PROJECT_NAME}
         PX4ExternalFlightModesTest.h
         PX4HasGripperTest.cc
         PX4HasGripperTest.h
+        CompanySafetySettingsTest.cc
+        CompanySafetySettingsTest.h
+        PpkGpsLoggerTest.cc
+        PpkGpsLoggerTest.h
         RemoteIDManagerTest.cc
         RemoteIDManagerTest.h
         RequestMessageTest.cc
@@ -58,6 +78,16 @@ add_subdirectory(ComponentInformation)
 
 add_qgc_test(APMAirframeComponentControllerTest LABELS Integration Vehicle)
 add_qgc_test(APMStartMissionTest LABELS Integration Vehicle)
+add_qgc_test(AddressBookTest LABELS Integration Vehicle)
+add_qgc_test(OfflineMapsTest LABELS Integration Vehicle)
+add_qgc_test(GeoTiffTest LABELS Unit)
+add_qgc_test(MissionReportTest LABELS Unit)
+add_qgc_test(VideoTimestampsTest LABELS Integration Vehicle)
+add_qgc_test(CompanyCsvLoggerTest LABELS Integration Vehicle)
+add_qgc_test(CompanyDataOutputTest LABELS Integration Vehicle)
+add_qgc_test(CompanySafetySettingsTest LABELS Unit)
+add_qgc_test(PpkGpsLoggerTest LABELS Integration Vehicle)
+add_qgc_test(CrewStationTest LABELS Integration Vehicle)
 add_qgc_test(FTPControllerTest LABELS Integration Vehicle RESOURCE_LOCK TempFiles)
 add_qgc_test(FTPManagerTest LABELS Integration Vehicle)
 add_qgc_test(FirmwareUpgradeControllerTest LABELS Unit Vehicle)

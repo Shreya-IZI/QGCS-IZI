@@ -32,6 +32,8 @@ public:
     // Tiles
     bool saveTile(const QString &hash, const QString &format, const QByteArray &img, const QString &type, quint64 tileSet);
     std::unique_ptr<QGCCacheTile> getTile(const QString &hash);
+    /// Cut out of the closest saved picture that shows a larger area. Null if there is none, and for ground heights.
+    std::unique_ptr<QGCCacheTile> getEnlargedTile(const QString &hash);
     std::optional<quint64> findTile(const QString &hash);
 
     // Tile Sets
@@ -61,6 +63,10 @@ public:
     // Import/Export
     DatabaseResult importSetsReplace(const QString &path, ProgressCallback progressCb);
     DatabaseResult importSetsMerge(const QString &path, ProgressCallback progressCb);
+    /// MBTiles is a common file format for map pictures. They become a tile set of this map type and replace pictures
+    /// that are already there.
+    DatabaseResult importMbTiles(const QString &path, const QString &mapType, ProgressCallback progressCb);
+    static bool isMbTiles(const QString &path);
     DatabaseResult exportSets(const QList<TileSetRecord> &sets, const QString &path, ProgressCallback progressCb);
 
     // Exposed for unit tests only

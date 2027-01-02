@@ -122,7 +122,9 @@ CompanyFlightLogManager::CompanyFlightLogManager(QObject *parent)
 
     _initGroundTelemetrySettings();
 
+    _autoSyncDelayTimer->setObjectName(QStringLiteral("postFlightDelayTimer"));  // Lets tests shorten the wait
     _autoSyncDelayTimer->setSingleShot(true);
+    _autoSyncDelayTimer->setInterval(kPostFlightSyncDelayMs);
     _retryTimer->setSingleShot(true);
     _telemetryPollTimer->setInterval(1000);
 
@@ -357,6 +359,11 @@ void CompanyFlightLogManager::_handleActiveVehicleChanged(Vehicle *vehicle)
         } else {
             _onboardSyncStatus = QStringLiteral("IDLE");
             emit onboardSyncStatusChanged();
+            if (_latestLogVehicleId == _vehicle->id()) {
+                // The link was lost before the log of the last flight was downloaded
+                _latestLogAttempts = 0;
+                _autoSyncDelayTimer->start();
+            }
         }
     } else {
         qCDebug(CompanyFlightLogManagerLog) << "Vehicle Disconnected";
@@ -391,8 +398,13 @@ void CompanyFlightLogManager::_handleArmedChanged(bool armed)
         // Inhibit/abort heavy onboard log downloads while actively airborne to preserve bandwidth for flight controls
         if (_isDownloading) {
             qCWarning(CompanyFlightLogManagerLog) << "Safety Lockout: Cancelling active download due to aircraft arming!";
+            const bool wasLatestLog = _latestLogDownloading;
             cancel();
+            if (wasLatestLog) {
+                _latestLogVehicleId = _vehicle->id();
+            }
         }
+        _autoSyncDelayTimer->stop();
 
         _onboardSyncStatus = QStringLiteral("WAITING FOR FLIGHT END");
         emit onboardSyncStatusChanged();
@@ -410,6 +422,10 @@ void CompanyFlightLogManager::_handleArmedChanged(bool armed)
 
         _onboardSyncStatus = QStringLiteral("IDLE");
         emit onboardSyncStatusChanged();
+        if (_latestLogVehicleId == _vehicle->id()) {
+            _latestLogAttempts = 0;
+            _autoSyncDelayTimer->start();
+        }
     }
 }
 
@@ -488,6 +504,11 @@ void CompanyFlightLogManager::_executeAutomatedLogSync()
     }
 
     qCDebug(CompanyFlightLogManagerLog) << "Executing automated onboard flight log synchronization";
+    if (_isDownloading) {
+        // The log list cannot be read during another download
+        _autoSyncDelayTimer->start();
+        return;
+    }
     refresh();
 }
 
@@ -504,6 +525,9 @@ void CompanyFlightLogManager::_handleLogControllerRequestingListChanged()
     if (!_isRequestingList) {
         // Log catalog query completed — sync models and evaluate automated downloads
         _syncWithOnboardController();
+        if (_vehicle && !_vehicle->armed() && _latestLogVehicleId == _vehicle->id()) {
+            _downloadLatestLog();
+        }
     }
 }
 
@@ -648,6 +672,9 @@ void CompanyFlightLogManager::_handleLogControllerDownloadingLogsChanged()
         _onboardSyncStatus = QStringLiteral("VERIFYING");
         emit onboardSyncStatusChanged();
         _verifyDownloadedFiles();
+        if (_latestLogDownloading) {
+            _finishLatestLogDownload();
+        }
     }
 }
 
@@ -777,7 +804,9 @@ void CompanyFlightLogManager::_refreshTelemetryHistory()
         return;
     }
 
-    const QFileInfoList files = dir.entryInfoList(QStringList() << QStringLiteral("*.tlog"), QDir::Files, QDir::Time);
+    const QFileInfoList files = dir.entryInfoList(
+        QStringList() << QStringLiteral("*.tlog") << QStringLiteral("telemetry_*.csv"),
+        QDir::Files, QDir::Time);
     for (const QFileInfo &fi : files) {
         bool alreadyPresent = false;
         for (int i = 0; i < _logEntriesModel->count(); ++i) {
@@ -789,7 +818,11 @@ void CompanyFlightLogManager::_refreshTelemetryHistory()
         }
 
         if (!alreadyPresent) {
-            CompanyLogEntry *const telEntry = new CompanyLogEntry(1, 0, QStringLiteral("Telemetry (.tlog)"), fi.size(),
+            const bool isCsv = fi.suffix().compare(QStringLiteral("csv"), Qt::CaseInsensitive) == 0;
+            const QString typeLabel = isCsv
+                ? QStringLiteral("Telemetry + Gimbal (.csv)")
+                : QStringLiteral("Telemetry (.tlog)");
+            CompanyLogEntry *const telEntry = new CompanyLogEntry(1, 0, typeLabel, fi.size(),
                                                                   fi.lastModified(), QStringLiteral("SAVED"), false,
                                                                   fi.absoluteFilePath(), this);
             telEntry->setIntegrityStatus(QStringLiteral("Verified"));
@@ -826,6 +859,92 @@ void CompanyFlightLogManager::downloadSelected()
     }
 }
 
+void CompanyFlightLogManager::downloadLogAfterLanding()
+{
+    if (!_vehicle) {
+        return;
+    }
+    _latestLogVehicleId = _vehicle->id();
+    _latestLogAttempts = 0;
+    if (!_vehicle->armed()) {
+        _autoSyncDelayTimer->start();
+    }
+}
+
+void CompanyFlightLogManager::_downloadLatestLog()
+{
+    OnboardLogController* const onboardCtrl = OnboardLogController::instance();
+    if (onboardCtrl->downloadingLogs()) {
+        _autoSyncDelayTimer->start();
+        return;
+    }
+
+    const QGCOnboardLogEntry* latest = nullptr;
+    QmlObjectListModel* const nativeModel = onboardCtrl->model();
+    for (int i = 0; i < nativeModel->count(); ++i) {
+        const QGCOnboardLogEntry* const entry = nativeModel->value<QGCOnboardLogEntry*>(i);
+        if (!entry || !entry->received() || entry->size() == 0) {
+            continue;
+        }
+        // Without a GPS fix the vehicle does not know the date of a log
+        const bool bothDated = latest && latest->time().date().year() >= 2010 && entry->time().date().year() >= 2010;
+        if (!latest || (bothDated && entry->time() != latest->time() ? entry->time() > latest->time()
+                                                                     : entry->id() > latest->id())) {
+            latest = entry;
+        }
+    }
+
+    CompanyLogEntry* target = nullptr;
+    for (int i = 0; latest && i < _logEntriesModel->count(); ++i) {
+        CompanyLogEntry* const entry = _logEntriesModel->value<CompanyLogEntry*>(i);
+        if (entry && entry->isOnboard() && entry->uasId() == _vehicle->id() && entry->logId() == latest->id()) {
+            target = entry;
+            break;
+        }
+    }
+    if (!target) {
+        if (++_latestLogAttempts < kMaxDownloadRetries) {
+            _autoSyncDelayTimer->start();
+        } else {
+            qCWarning(CompanyFlightLogManagerLog) << "The vehicle did not list the log of the last flight";
+            _latestLogVehicleId = 0;
+        }
+        return;
+    }
+
+    _latestLogVehicleId = 0;
+    _latestLogDownloading = true;
+    _latestLogUasId = _vehicle->id();
+    _latestLogId = latest->id();
+    _latestLogSize = latest->size();
+    _latestLogRequestedAt = QDateTime::currentDateTime();
+    _triggerOnboardLogDownload({target});
+}
+
+void CompanyFlightLogManager::_finishLatestLogDownload()
+{
+    _latestLogDownloading = false;
+    const QFileInfoList files = QDir(onboardLogSavePath()).entryInfoList(QDir::Files, QDir::Time);
+    for (const QFileInfo& file : files) {
+        if (file.lastModified() < _latestLogRequestedAt) {
+            break;
+        }
+        if (file.size() >= _latestLogSize) {
+            qCDebug(CompanyFlightLogManagerLog) << "Downloaded the log of the last flight:" << file.fileName();
+            return;
+        }
+    }
+
+    if (!_vehicle) {
+        _latestLogVehicleId = _latestLogUasId;
+    } else if (++_latestLogAttempts < kMaxDownloadRetries) {
+        _latestLogVehicleId = _vehicle->id();
+        _autoSyncDelayTimer->start();
+    } else {
+        qCWarning(CompanyFlightLogManagerLog) << "Could not download the log of the last flight, log" << _latestLogId;
+    }
+}
+
 void CompanyFlightLogManager::selectAll(bool select)
 {
     for (int i = 0; i < _logEntriesModel->count(); ++i) {
@@ -839,6 +958,8 @@ void CompanyFlightLogManager::selectAll(bool select)
 
 void CompanyFlightLogManager::cancel()
 {
+    _latestLogVehicleId = 0;
+    _latestLogDownloading = false;
     OnboardLogController *const onboardCtrl = OnboardLogController::instance();
     if (onboardCtrl) {
         onboardCtrl->cancel();
@@ -983,9 +1104,24 @@ void CompanyFlightLogManager::downloadDirectEthernet(int logId)
 
     const QString droneIp = netSettings->ethernetLogDroneIP();
     const int httpPort = netSettings->ethernetLogHttpPort();
-    if (!netSettings->isValidIPv4(droneIp)) {
-        qCWarning(CompanyFlightLogManagerLog) << "downloadDirectEthernet: Invalid drone IP configuration:" << droneIp;
+    if (!netSettings->isValidIPv4(droneIp) && !netSettings->isValidHost(droneIp)) {
+        qCWarning(CompanyFlightLogManagerLog) << "downloadDirectEthernet: Invalid drone IP/host configuration:" << droneIp;
         return;
+    }
+    if (netSettings->ethernetIpMode() == QStringLiteral("Approved Static IP")) {
+        if (!netSettings->ethernetStaticIpApproved()) {
+            _onboardSyncStatus = QStringLiteral("STATIC IP NOT APPROVED");
+            emit onboardSyncStatusChanged();
+            qCWarning(CompanyFlightLogManagerLog) << "downloadDirectEthernet: Static IP requires explicit approval before use";
+            return;
+        }
+        const QString conflict = netSettings->checkIpConflict(droneIp);
+        if (!conflict.isEmpty()) {
+            _onboardSyncStatus = QStringLiteral("IP CONFLICT DETECTED");
+            emit onboardSyncStatusChanged();
+            qCWarning(CompanyFlightLogManagerLog) << "downloadDirectEthernet:" << conflict;
+            return;
+        }
     }
 
     uint targetId = static_cast<uint>(logId > 0 ? logId : 1);
@@ -1089,6 +1225,132 @@ void CompanyFlightLogManager::downloadDirectEthernet(int logId)
             _onboardSyncStatus = QStringLiteral("FALLBACK TO MAVLINK FTP");
             emit onboardSyncStatusChanged();
             downloadSelected();
+        }
+    });
+}
+
+void CompanyFlightLogManager::downloadPayloadDataEthernet()
+{
+    CompanyNetworkSettings *const netSettings = CompanyNetworkSettings::instance();
+    if (!netSettings || !netSettings->ethernetLogEnabled()) {
+        _payloadOffloadStatus = tr("High-speed Ethernet offload is disabled.");
+        emit payloadOffloadStatusChanged();
+        return;
+    }
+    if (_vehicle && _vehicle->armed()) {
+        _payloadOffloadStatus = tr("Blocked while vehicle is armed.");
+        emit payloadOffloadStatusChanged();
+        return;
+    }
+
+    const QString droneHost = netSettings->ethernetLogDroneIP().trimmed();
+    const int httpPort = netSettings->ethernetLogHttpPort();
+    if (!netSettings->isValidIPv4(droneHost) && !netSettings->isValidHost(droneHost)) {
+        _payloadOffloadStatus = tr("Invalid drone host/IP: %1").arg(droneHost);
+        emit payloadOffloadStatusChanged();
+        return;
+    }
+    if (netSettings->ethernetIpMode() == QStringLiteral("Approved Static IP")) {
+        if (!netSettings->ethernetStaticIpApproved()) {
+            _payloadOffloadStatus = tr("Static IP must be approved in settings before offload.");
+            emit payloadOffloadStatusChanged();
+            return;
+        }
+        const QString conflict = netSettings->checkIpConflict(droneHost);
+        if (!conflict.isEmpty()) {
+            _payloadOffloadStatus = conflict;
+            emit payloadOffloadStatusChanged();
+            return;
+        }
+    }
+
+    SettingsManager *sm = SettingsManager::instance();
+    const QString basePhotoDir = (sm && sm->appSettings()) ? sm->appSettings()->photoSavePath() : onboardLogSavePath();
+    const QString stamp = QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd_HHmmss"));
+    const QString destDir = QDir(basePhotoDir).filePath(QStringLiteral("EthernetOffload/%1").arg(stamp));
+    QDir().mkpath(destDir);
+
+    const QUrl indexUrl(QStringLiteral("http://%1:%2/payload/").arg(droneHost).arg(httpPort));
+    _payloadOffloadStatus = tr("Querying payload media at %1...").arg(indexUrl.toString());
+    emit payloadOffloadStatusChanged();
+
+    auto *nam = new QNetworkAccessManager(this);
+    QNetworkRequest req(indexUrl);
+    req.setTransferTimeout(8000);
+    QNetworkReply *indexReply = nam->get(req);
+    (void) connect(indexReply, &QNetworkReply::finished, this, [this, indexReply, nam, destDir, droneHost, httpPort]() {
+        const QByteArray body = indexReply->readAll();
+        const auto err = indexReply->error();
+        const QString errStr = indexReply->errorString();
+        indexReply->deleteLater();
+
+        if (err != QNetworkReply::NoError) {
+            nam->deleteLater();
+            _payloadOffloadStatus = tr("Payload endpoint unreachable (%1)").arg(errStr);
+            emit payloadOffloadStatusChanged();
+            return;
+        }
+
+        // Parse either JSON array of filenames/URLs or HTML href directory listing
+        QStringList files;
+        const QJsonDocument doc = QJsonDocument::fromJson(body);
+        if (doc.isArray()) {
+            for (const QJsonValue &v : doc.array()) {
+                if (v.isString()) {
+                    files.append(v.toString());
+                } else if (v.isObject() && v.toObject().contains(QStringLiteral("name"))) {
+                    files.append(v.toObject().value(QStringLiteral("name")).toString());
+                }
+            }
+        } else {
+            static const QRegularExpression kHrefRe(QStringLiteral(R"re(href="([^"]+\.(?:jpg|jpeg|png|tif|tiff|mp4|mkv|mov|ts|bin))")re"),
+                                                    QRegularExpression::CaseInsensitiveOption);
+            auto it = kHrefRe.globalMatch(QString::fromUtf8(body));
+            while (it.hasNext()) {
+                files.append(it.next().captured(1));
+            }
+        }
+
+        if (files.isEmpty()) {
+            nam->deleteLater();
+            _payloadOffloadStatus = tr("No payload media files listed at http://%1:%2/payload/").arg(droneHost).arg(httpPort);
+            emit payloadOffloadStatusChanged();
+            return;
+        }
+
+        auto remaining = std::make_shared<int>(files.size());
+        auto savedCount = std::make_shared<int>(0);
+        _payloadOffloadStatus = tr("Downloading %1 payload files over Ethernet...").arg(files.size());
+        emit payloadOffloadStatusChanged();
+
+        for (const QString &entry : files) {
+            const QString fileName = QFileInfo(entry).fileName();
+            if (fileName.isEmpty()) {
+                if (--(*remaining) <= 0) nam->deleteLater();
+                continue;
+            }
+            const QUrl fileUrl = entry.startsWith(QStringLiteral("http"))
+                ? QUrl(entry)
+                : QUrl(QStringLiteral("http://%1:%2/payload/%3").arg(droneHost).arg(httpPort).arg(fileName));
+            QNetworkRequest fReq(fileUrl);
+            fReq.setTransferTimeout(60000);
+            QNetworkReply *fReply = nam->get(fReq);
+            (void) connect(fReply, &QNetworkReply::finished, this, [this, fReply, nam, destDir, fileName, remaining, savedCount]() {
+                if (fReply->error() == QNetworkReply::NoError) {
+                    QFile out(QDir(destDir).filePath(fileName));
+                    if (out.open(QIODevice::WriteOnly)) {
+                        out.write(fReply->readAll());
+                        out.close();
+                        ++(*savedCount);
+                    }
+                }
+                fReply->deleteLater();
+                if (--(*remaining) <= 0) {
+                    nam->deleteLater();
+                    _payloadOffloadStatus = tr("Offloaded %1 payload file(s) to %2").arg(*savedCount).arg(destDir);
+                    emit payloadOffloadStatusChanged();
+                }
+            });
         }
     });
 }

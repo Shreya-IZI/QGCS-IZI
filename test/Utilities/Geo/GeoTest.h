@@ -16,6 +16,9 @@ private slots:
 
     void _convertGeoToUTM_test();
     void _convertUTMToGeo_test();
+    void _convertKalianpurIIb_test_data();
+    void _convertKalianpurIIb_test();
+    void _kalianpurIIbArea_test();
     void _convertGeoToMGRS_test();
     void _convertMGRSToGeo_test();
 

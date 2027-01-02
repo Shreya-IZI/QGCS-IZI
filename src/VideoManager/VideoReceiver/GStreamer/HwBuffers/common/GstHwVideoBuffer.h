@@ -54,9 +54,16 @@ public:
     /// Human-readable GPU path identifier (e.g. "DMABuf"); string literal, safe from any thread.
     virtual const char* storageTag() const { return "Unknown"; }
 
+    /// While true, mapTextures leaves the sample in place. Set it around QVideoFrame::toImage() on a frame that is also
+    /// shown: whoever maps the textures first otherwise takes the sample, and the video is drawn black.
+    void setKeepSample(bool keep) noexcept { _keepSample = keep; }
+
     /// Transfers GstSample ownership out for early pool-slot release in mapTextures.
     GstSample* takeSample() noexcept
     {
+        if (_keepSample && _sample) {
+            return gst_sample_ref(_sample);
+        }
         GstSample* s = _sample;
         _sample = nullptr;
         return s;
@@ -92,6 +99,7 @@ protected:
                                GstHw::MapDiagnostics& diag, GstBuffer*& outBuffer) const;
 
     GstSample* _sample = nullptr;
+    bool _keepSample = false;
     GstVideoInfo _videoInfo = {};
     QVideoFrameFormat _format;
 };

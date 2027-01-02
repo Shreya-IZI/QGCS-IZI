@@ -60,6 +60,14 @@ ParameterManager::ParameterManager(Vehicle *vehicle)
     _paramRequestListTimer.setInterval(QGC::runningUnitTests() ? kTestInitialRequestIntervalMs : kParamRequestListTimeoutMs);
     (void) connect(&_paramRequestListTimer, &QTimer::timeout, this, &ParameterManager::_paramRequestListTimeout);
 
+    _requestAgainTimer.setSingleShot(true);
+    (void) connect(&_requestAgainTimer, &QTimer::timeout, this, &ParameterManager::_requestAgain);
+    (void) connect(_vehicle->vehicleLinkManager(), &VehicleLinkManager::communicationLostChanged, this, [this](bool lost) {
+        if (!lost && _requestAgainTimer.isActive()) {
+            _requestAgainTimer.start(kLinkRegainedSettleMs);
+        }
+    });
+
     _waitingParamTimeoutTimer.setSingleShot(true);
     _waitingParamTimeoutTimer.setInterval(QGC::runningUnitTests() ? 500 : 3000);
     if (!_logReplay) {
@@ -156,6 +164,7 @@ void ParameterManager::_handleParamValue(int componentId, const QString &paramet
     }
 
     _paramRequestListTimer.stop();
+    _requestAgainTimer.stop();
 
     // Used to debug cache crc misses (turn on ParameterManagerDebugCacheFailureLog)
     if (!_initialLoadComplete && !_logReplay && _debugCacheCRC.contains(componentId) && _debugCacheCRC[componentId]) {
@@ -637,6 +646,7 @@ void ParameterManager::_startParameterDownload(uint8_t componentId)
     if (!sharedLink) {
         return;
     }
+    _requestAgainTimer.stop();
 
     if (sharedLink->linkConfiguration()->isHighLatency() || _logReplay) {
         // These links don't load params
@@ -1409,10 +1419,32 @@ void ParameterManager::_paramRequestListTimeout()
         _startParameterDownload(MAV_COMP_ID_ALL);
     } else if (!_vehicle->genericFirmware()) {
         const QString errorMsg = tr("Vehicle %1 did not respond to request for parameters. "
-                                    "This will cause %2 to be unable to display its full user interface.").arg(_vehicle->id()).arg(QCoreApplication::applicationName());
+                                    "This will cause %2 to be unable to display its full user interface. "
+                                    "%2 will keep asking until the vehicle answers.").arg(_vehicle->id()).arg(QCoreApplication::applicationName());
         qCDebug(ParameterManagerLog) << errorMsg;
-        QGC::showAppMessage(errorMsg);
+        if (!_noResponseReported) {
+            _noResponseReported = true;
+            QGC::showAppMessage(errorMsg);
+        }
+        if (!_disableAllRetries) {
+            _requestAgainTimer.start(QGC::runningUnitTests() ? kTestRequestAgainMs : kRequestAgainMs);
+        }
     }
+}
+
+void ParameterManager::_requestAgain()
+{
+    // Stopped by _startParameterDownload once the request is really on its way
+    _requestAgainTimer.start(QGC::runningUnitTests() ? kTestRequestAgainMs : kRequestAgainMs);
+
+    // The download would crowd out telemetry and commands in flight. As on connect, armed stands in for flying.
+    if (_vehicle->vehicleLinkManager()->communicationLost() || _vehicle->armed()) {
+        return;
+    }
+
+    qCDebug(ParameterManagerLog) << _logVehiclePrefix(-1) << "Asking again for the parameters";
+    _initialRequestRetryCount = 0;
+    _startParameterDownload(MAV_COMP_ID_ALL);
 }
 
 QString ParameterManager::_remapParamNameToVersion(const QString &paramName) const

@@ -1,3 +1,5 @@
+#include <algorithm>
+
 #include "QmlObjectListModel.h"
 #include "ParameterEditorController.h"
 #include "AppMessages.h"
@@ -183,6 +185,9 @@ ParameterEditorController::~ParameterEditorController()
 
 void ParameterEditorController::_buildListsForComponent(int compId)
 {
+    if (!_parameterMgr) {
+        return;
+    }
     for (const QString& factName: _parameterMgr->parameterNames(compId)) {
         Fact* fact = _parameterMgr->getParameter(compId, factName);
 
@@ -247,6 +252,10 @@ void ParameterEditorController::_buildLists(void)
             }
             break;
         }
+    }
+
+    if (!_parameterMgr) {
+        return;
     }
 
     // Now add other random components
@@ -328,13 +337,21 @@ void ParameterEditorController::_factAdded(int compId, Fact* fact)
 
     // Insert in sorted order
     auto& facts = group->facts;
+    bool factInserted = false;
     for (int i=0; i<facts.rowCount(); i++) {
         if (facts.factAt(i)->name() > fact->name()) {
             facts.insert(i, fact);
-            return;
+            factInserted = true;
+            break;
         }
     }
-    facts.append(fact);
+    if (!factInserted) {
+        facts.append(fact);
+    }
+
+    if (_showAll || !_searchText.isEmpty() || _showModifiedOnly || _showFavoritesOnly) {
+        _searchTimer.start();
+    }
 }
 
 void ParameterEditorController::saveToFile(const QString& filename)
@@ -633,17 +650,26 @@ bool ParameterEditorController::buildDiffFromFile(const QString& filename)
 
 void ParameterEditorController::refresh(void)
 {
+    if (!_parameterMgr) {
+        return;
+    }
     _parameterMgr->refreshAllParameters();
 }
 
 void ParameterEditorController::resetAllToDefaults(void)
 {
+    if (!_parameterMgr) {
+        return;
+    }
     _parameterMgr->resetAllParametersToDefaults();
     refresh();
 }
 
 void ParameterEditorController::resetAllToVehicleConfiguration(void)
 {
+    if (!_parameterMgr) {
+        return;
+    }
     _parameterMgr->resetAllToVehicleConfiguration();
     refresh();
 }
@@ -679,7 +705,7 @@ void ParameterEditorController::_hideReadOnlyChanged(void)
     setCurrentCategory(category);
 
     // Re-trigger search if active
-    if (!_searchText.isEmpty() || _showModifiedOnly) {
+    if (!_searchText.isEmpty() || _showModifiedOnly || _showFavoritesOnly || _showAll) {
         _performSearch();
     }
 }
@@ -690,7 +716,7 @@ void ParameterEditorController::_performSearch(void)
 
     QStringList rgSearchStrings = _searchText.split(' ', Qt::SkipEmptyParts);
 
-    if (rgSearchStrings.isEmpty() && !_showModifiedOnly && !_showFavoritesOnly) {
+    if (rgSearchStrings.isEmpty() && !_showModifiedOnly && !_showFavoritesOnly && !_showAll) {
         ParameterEditorCategory* category = _categories.count() ? _categories.value<ParameterEditorCategory*>(0) : nullptr;
         setCurrentCategory(category);
         _searchParameters.clear();
@@ -705,34 +731,48 @@ void ParameterEditorController::_performSearch(void)
         _searchParameters.beginReset();
         _searchParameters.clear();
 
-        for (int compId : _parameterMgr->componentIds()) {
-            for (const QString &paraName: _parameterMgr->parameterNames(compId)) {
-                Fact* fact = _parameterMgr->getParameter(compId, paraName);
-                bool matched = _shouldShow(fact);
-                // All of the search items must match in order for the parameter to be added to the list
-                if (matched) {
-                    for (int i = 0; i < rgSearchStrings.size(); ++i) {
-                        const QRegularExpression &re = regexList.at(i);
-                        if (re.isValid()) {
-                            if (!fact->name().contains(re) &&
-                                    !fact->shortDescription().contains(re) &&
-                                    !fact->longDescription().contains(re)) {
-                                matched = false;
-                            }
-                        } else {
-                            const QString &searchItem = rgSearchStrings.at(i);
-                            if (!fact->name().contains(searchItem, Qt::CaseInsensitive) &&
-                                    !fact->shortDescription().contains(searchItem, Qt::CaseInsensitive) &&
-                                    !fact->longDescription().contains(searchItem, Qt::CaseInsensitive)) {
-                                matched = false;
+        QList<Fact*> matchedFacts;
+        if (_parameterMgr) {
+            for (int compId : _parameterMgr->componentIds()) {
+                for (const QString &paraName: _parameterMgr->parameterNames(compId)) {
+                    Fact* fact = _parameterMgr->getParameter(compId, paraName);
+                    if (!fact) {
+                        continue;
+                    }
+                    bool matched = _shouldShow(fact);
+                    // All of the search items must match in order for the parameter to be added to the list
+                    if (matched) {
+                        for (int i = 0; i < rgSearchStrings.size(); ++i) {
+                            const QRegularExpression &re = regexList.at(i);
+                            if (re.isValid()) {
+                                if (!fact->name().contains(re) &&
+                                        !fact->shortDescription().contains(re) &&
+                                        !fact->longDescription().contains(re)) {
+                                    matched = false;
+                                }
+                            } else {
+                                const QString &searchItem = rgSearchStrings.at(i);
+                                if (!fact->name().contains(searchItem, Qt::CaseInsensitive) &&
+                                        !fact->shortDescription().contains(searchItem, Qt::CaseInsensitive) &&
+                                        !fact->longDescription().contains(searchItem, Qt::CaseInsensitive)) {
+                                    matched = false;
+                                }
                             }
                         }
                     }
-                }
-                if (matched) {
-                    _searchParameters.append(fact);
+                    if (matched) {
+                        matchedFacts.append(fact);
+                    }
                 }
             }
+        }
+
+        std::sort(matchedFacts.begin(), matchedFacts.end(), [](const Fact* a, const Fact* b) {
+            return a->name().compare(b->name(), Qt::CaseInsensitive) < 0;
+        });
+
+        for (Fact* fact : matchedFacts) {
+            _searchParameters.append(fact);
         }
 
         _searchParameters.endReset();
@@ -743,6 +783,8 @@ void ParameterEditorController::_performSearch(void)
 
             _currentCategory    = nullptr;
             _currentGroup       = nullptr;
+            emit currentCategoryChanged();
+            emit currentGroupChanged();
         }
     }
 }
@@ -761,6 +803,9 @@ void ParameterEditorController::_currentCategoryChanged(void)
 
 void ParameterEditorController::_currentGroupChanged(void)
 {
+    if (!_currentGroup && (_showAll || !_searchText.isEmpty() || _showModifiedOnly || _showFavoritesOnly)) {
+        return;
+    }
     _parameters = _currentGroup ? &_currentGroup->facts : nullptr;
     emit parametersChanged();
 }
@@ -768,6 +813,10 @@ void ParameterEditorController::_currentGroupChanged(void)
 void ParameterEditorController::setCurrentCategory(QObject* currentCategory)
 {
     ParameterEditorCategory* category = qobject_cast<ParameterEditorCategory*>(currentCategory);
+    if (category && _showAll) {
+        _showAll = false;
+        emit showAllChanged();
+    }
     if (category != _currentCategory) {
         _currentCategory = category;
         emit currentCategoryChanged();
@@ -777,10 +826,24 @@ void ParameterEditorController::setCurrentCategory(QObject* currentCategory)
 void ParameterEditorController::setCurrentGroup(QObject* currentGroup)
 {
     ParameterEditorGroup* group = qobject_cast<ParameterEditorGroup*>(currentGroup);
+    if (group && _showAll) {
+        _showAll = false;
+        emit showAllChanged();
+    }
     if (group != _currentGroup) {
         _currentGroup = group;
         emit currentGroupChanged();
     }
+}
+
+void ParameterEditorController::setShowAll(bool showAll)
+{
+    if (_showAll == showAll) {
+        return;
+    }
+    _showAll = showAll;
+    emit showAllChanged();
+    _performSearch();
 }
 
 QStringList ParameterEditorController::favoriteParameterNames(void) const

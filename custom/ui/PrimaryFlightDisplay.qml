@@ -1110,6 +1110,7 @@ Item {
                     Text {
                         text: {
                             if (!root._hasVehicle || isNaN(root._lat) || isNaN(root._lon)) return "LAT -- • LON --"
+                            if (CoordinateDisplay.system !== 0) return CompanyTelemetry.positionText(root._lat, root._lon, 6)
                             return "LAT " + root._lat.toFixed(6) + "°  LON " + root._lon.toFixed(6) + "°"
                         }
                         color: CompanyTheme.textSecondary

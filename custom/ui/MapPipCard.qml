@@ -210,6 +210,16 @@ Item {
                     }
                 }
 
+                // Ground the camera sees
+                MapPolygon {
+                    visible: CompanyTelemetry.cameraFootprint.length === 4
+                    path: CompanyTelemetry.cameraFootprint
+                    color: Qt.rgba(0.0, 0.85, 1.0, 0.16)
+                    border.color: CompanyTheme.primary
+                    border.width: 1.5
+                    z: 10
+                }
+
                 // Aircraft position marker
                 MapQuickItem {
                     coordinate: root._hasValidCoord ? root._vehicleCoord : QtPositioning.coordinate()

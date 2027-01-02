@@ -33,6 +33,8 @@ public:
 
     /// PARAM_EXT_SET (UINT32) to the camera component, retried until PARAM_EXT_ACK
     void setCameraParam(const QString &paramId, uint32_t value);
+    /// Asks the camera component for a value; it arrives as PARAM_EXT_VALUE through messageReceived
+    void requestCameraParam(const QString &paramId);
 
     /// COMMAND_LONG to the camera component. Reliable commands are retried until COMMAND_ACK.
     void sendCameraCommand(uint16_t command, float p1 = 0, float p2 = 0, float p3 = 0, float p4 = 0,
@@ -45,7 +47,11 @@ public:
     /// COMMAND_LONG to the gimbal component (learned from its heartbeat, MAV_COMP_ID_GIMBAL by default)
     void sendGimbalCommand(uint16_t command, float p1 = 0, float p2 = 0, float p3 = 0, float p4 = 0,
                            float p5 = 0, float p6 = 0, float p7 = 0, bool reliable = false);
+    /// Forgets requests that wait for an acknowledgement, so they are not repeated
+    void dropPending();
+
     static constexpr uint8_t PayloadComponentId = MAV_COMP_ID_USER2;
+    [[nodiscard]] static bool isGimbalComponent(uint8_t compId);
 
 signals:
     void connectedChanged(bool connected);
@@ -72,7 +78,6 @@ private:
     void _handleMessage(const mavlink_message_t &message);
     void _setConnected(bool connected);
     [[nodiscard]] static bool _isCameraComponent(uint8_t compId);
-    [[nodiscard]] static bool _isGimbalComponent(uint8_t compId);
 
     static constexpr int MaxAttempts = 3;
     static constexpr int AckTimeoutMs = 1000;

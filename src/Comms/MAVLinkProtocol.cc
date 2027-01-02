@@ -539,5 +539,8 @@ void MAVLinkProtocol::_vehicleCountChanged()
 
 int MAVLinkProtocol::getSystemId() const
 {
+    if (const int secondary = _secondarySystemId) {
+        return secondary;
+    }
     return SettingsManager::instance()->mavlinkSettings()->gcsMavlinkSystemID()->rawValue().toInt();
 }

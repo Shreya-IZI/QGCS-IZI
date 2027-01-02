@@ -541,7 +541,7 @@ void GimbalController::sendPitchBodyYaw(float pitch, float yaw, bool showError)
     }
 
     _rateSenderTimer.stop();
-    _activeGimbal->setAbsolutePitch(0.0f);
+    _activeGimbal->setPitchRate(0.0f);
     _activeGimbal->setYawRate(0.0f);
 
     // qCDebug(GimbalControllerLog) << "sendPitch: " << pitch << " BodyYaw: " << yaw;
@@ -570,7 +570,7 @@ void GimbalController::sendPitchAbsoluteYaw(float pitch, float yaw, bool showErr
     }
 
     _rateSenderTimer.stop();
-    _activeGimbal->setAbsolutePitch(0.0f);
+    _activeGimbal->setPitchRate(0.0f);
     _activeGimbal->setYawRate(0.0f);
 
     if (yaw > 180.0f) {

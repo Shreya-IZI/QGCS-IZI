@@ -6,6 +6,8 @@
 #include <QtCore/QSet>
 #include <QtCore/QString>
 
+#include <atomic>
+
 #include "LinkInterface.h"
 #include "MAVLinkEnums.h"
 #include "MAVLinkMessageType.h"
@@ -30,6 +32,11 @@ public:
     static QString getName() { return QStringLiteral("MAVLink protocol"); }
 
     int getSystemId() const;
+
+    /// Makes this a second station beside the pilot's: it uses this system ID, and its heartbeat does not count as a
+    /// ground station's, so the drone still notices when it loses the pilot. 0 returns to the settings.
+    void setSecondaryStation(int systemId) { _secondarySystemId = systemId; }
+    bool isSecondaryStation() const { return _secondarySystemId != 0; }
 
     static int getComponentId() { return MAV_COMP_ID_MISSIONPLANNER; }
 
@@ -93,6 +100,7 @@ private:
     float _runningLossPercent[MAVLINK_COMM_NUM_BUFFERS]{};
 
     bool _initialized = false;
+    std::atomic_int _secondarySystemId = 0;
 
     static constexpr const char* _tempLogFileTemplate = "FlightDataXXXXXX";
     static constexpr const char* _logFileExtension = "mavlink";

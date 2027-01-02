@@ -57,6 +57,7 @@ tools/
 ├── analyze.py               # Static analysis and formatting (clang-format, clang-tidy, cppcheck, clazy)
 ├── android_mem_capture.py   # Sample Android app memory over adb (soak testing)
 ├── build_profile.py         # Summarize Ninja and Clang time-trace build hotspots
+├── calibrate_lens.py        # Measure camera lens distortion from checkerboard pictures
 ├── check_deps.py            # Check for outdated dependencies
 ├── clean.py                 # Clean build artifacts and caches
 ├── configure.py             # CMake configuration wrapper

@@ -147,8 +147,12 @@ void LinkInterface::writeBytesThreadSafe(const char *bytes, int length)
     (void) QMetaObject::invokeMethod(this, "_writeBytes", Qt::AutoConnection, data);
 }
 
-void LinkInterface::sendMessageThreadSafe(mavlink_message_t &message)
+bool LinkInterface::sendMessageThreadSafe(mavlink_message_t &message)
 {
+    if (!outgoingAllowed(message)) {
+        return false;
+    }
+
     // Re-sign with a current timestamp; the cached-resend path (Vehicle::sendMessageMultiple) otherwise ships frozen
     // signed bytes whose timestamp drifts behind wall clock and gets OLD_TIMESTAMP-rejected. No-op when signing is
     // disabled or the message isn't outgoing-signed. The secret key stays in the signing layer.
@@ -159,6 +163,7 @@ void LinkInterface::sendMessageThreadSafe(mavlink_message_t &message)
     uint8_t buffer[MAVLINK_MAX_PACKET_LEN];
     const int len = mavlink_msg_to_send_buffer(buffer, &message);
     writeBytesThreadSafe(reinterpret_cast<const char *>(buffer), len);
+    return true;
 }
 
 void LinkInterface::removeVehicleReference()

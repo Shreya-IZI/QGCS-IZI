@@ -585,6 +585,64 @@ Item {
                     ctx.stroke()
                     break
 
+                case "drone":
+                    // Quadcopter arms & rotors
+                    ctx.beginPath()
+                    ctx.moveTo(4.2*f, 4.2*f); ctx.lineTo(11.8*f, 11.8*f)
+                    ctx.moveTo(11.8*f, 4.2*f); ctx.lineTo(4.2*f, 11.8*f)
+                    ctx.stroke()
+                    // 4 rotor rings
+                    ctx.beginPath()
+                    ctx.arc(3.5*f, 3.5*f, 2.0*f, 0, 2*Math.PI)
+                    ctx.stroke()
+                    ctx.beginPath()
+                    ctx.arc(12.5*f, 3.5*f, 2.0*f, 0, 2*Math.PI)
+                    ctx.stroke()
+                    ctx.beginPath()
+                    ctx.arc(3.5*f, 12.5*f, 2.0*f, 0, 2*Math.PI)
+                    ctx.stroke()
+                    ctx.beginPath()
+                    ctx.arc(12.5*f, 12.5*f, 2.0*f, 0, 2*Math.PI)
+                    ctx.stroke()
+                    // Center body
+                    ctx.beginPath()
+                    ctx.arc(8*f, 8*f, 2.2*f, 0, 2*Math.PI)
+                    ctx.fill()
+                    break
+
+                case "pilot":
+                    // Man / Operator silhouette
+                    ctx.beginPath()
+                    ctx.arc(8*f, 4.8*f, 2.4*f, 0, 2*Math.PI)
+                    ctx.stroke()
+                    ctx.beginPath()
+                    ctx.moveTo(3.2*f, 13.5*f)
+                    ctx.bezierCurveTo(3.2*f, 10.0*f, 5.2*f, 8.8*f, 8*f, 8.8*f)
+                    ctx.bezierCurveTo(10.8*f, 8.8*f, 12.8*f, 10.0*f, 12.8*f, 13.5*f)
+                    ctx.stroke()
+                    break
+
+                case "edit":
+                    // Pencil icon
+                    ctx.beginPath()
+                    ctx.moveTo(10.8*f, 2.8*f); ctx.lineTo(13.2*f, 5.2*f); ctx.lineTo(5.6*f, 12.8*f); ctx.lineTo(2.8*f, 13.2*f); ctx.lineTo(3.2*f, 10.4*f); ctx.closePath()
+                    ctx.stroke()
+                    ctx.beginPath()
+                    ctx.moveTo(9.4*f, 4.2*f); ctx.lineTo(11.8*f, 6.6*f)
+                    ctx.stroke()
+                    break
+
+                case "delete":
+                    // Trash can icon
+                    ctx.beginPath()
+                    ctx.moveTo(3.2*f, 4.5*f); ctx.lineTo(12.8*f, 4.5*f)
+                    ctx.moveTo(6.2*f, 4.5*f); ctx.lineTo(6.6*f, 2.8*f); ctx.lineTo(9.4*f, 2.8*f); ctx.lineTo(9.8*f, 4.5*f)
+                    ctx.moveTo(4.4*f, 4.5*f); ctx.lineTo(5.0*f, 13.2*f); ctx.lineTo(11.0*f, 13.2*f); ctx.lineTo(11.6*f, 4.5*f)
+                    ctx.moveTo(6.8*f, 6.8*f); ctx.lineTo(6.8*f, 11.2*f)
+                    ctx.moveTo(9.2*f, 6.8*f); ctx.lineTo(9.2*f, 11.2*f)
+                    ctx.stroke()
+                    break
+
                 default:
                     ctx.beginPath()
                     ctx.arc(8*f, 8*f, 4*f, 0, 2*Math.PI)

@@ -61,6 +61,10 @@ Item {
     }
 
     function _selectSensor(sensor) {
+        if (root._vioUi && !CrewStation.cameraAllowed) {
+            CrewStation.notifyCameraBlocked()
+            return
+        }
         root.activeSensor = sensor
         if (root._vioUi) {
             if (root._payload) {
@@ -356,6 +360,40 @@ Item {
                         font.bold: true
                     }
                 }
+            }
+
+            // Live Camera FOV Badge (bottom-right of PIP video)
+            Rectangle {
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.margins: 6
+                height: 18
+                width: pipFovTxt.implicitWidth + 10
+                radius: 4
+                color: Qt.rgba(0.04, 0.06, 0.09, 0.84)
+                border.color: root.activeSensor === "RGB" ? CompanyTheme.djiCyan : CompanyTheme.accent
+                border.width: 1
+                z: 12
+
+                Text {
+                    id: pipFovTxt
+                    anchors.centerIn: parent
+                    text: root.activeSensor === "RGB"
+                        ? qsTr("FOV %1×%2").arg(CompanyTelemetry.rgbHfovStr).arg(CompanyTelemetry.rgbVfovStr)
+                        : qsTr("IR %1×%2").arg(CompanyTelemetry.thermalHfovStr).arg(CompanyTelemetry.thermalVfovStr)
+                    color: root.activeSensor === "RGB" ? CompanyTheme.djiCyan : CompanyTheme.accent
+                    font.pointSize: 6.5
+                    font.bold: true
+                    font.family: CompanyTheme.fontMono
+                }
+            }
+
+            VideoTimeLabel {
+                videoSink: pipVideoOutput.videoSink
+                active: root.visible && !root.collapsed && root._vioUi && root._isRgbActive
+                small: true
+                marginBottom: 28
+                z: 6
             }
 
             // Click anywhere on video surface to swap to full camera workspace

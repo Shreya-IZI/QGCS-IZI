@@ -17,6 +17,8 @@ public:
     ~SubtitleWriter();
 
     void startCapturingTelemetry(const QString &videoFile, QSize size);
+    /// Shows this text from the position in the video on, until the next frame. Call in the order of the positions.
+    void addFrameTime(qint64 positionUs, const QString &text);
     void stopCapturingTelemetry();
 
 private slots:
@@ -28,6 +30,10 @@ private:
     QSize _size;
     QTime _lastEndTime;
     QTimer _timer;
+    QString _frameTimeText;
+    qint64 _frameTimeMs = 0;
+
+    void _writeFrameTime(qint64 endMs);
 
     static constexpr int _kSampleRate = 1; ///< Sample rate in Hz for getting telemetry data, most players do weird stuff when > 1Hz
 };

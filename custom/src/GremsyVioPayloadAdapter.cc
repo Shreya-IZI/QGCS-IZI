@@ -1,5 +1,6 @@
 #include "GremsyVioPayloadAdapter.h"
 
+#include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
 #include <QtCore/QSettings>
 #include <QtCore/QtMath>
@@ -9,9 +10,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <iterator>
 #include <limits>
 
 #include "CompanyCsvLogger.h"
+#include "CrewStation.h"
 #include "CompanyNetworkSettings.h"
 #include "Fact.h"
 #include "GremsyVioLink.h"
@@ -49,9 +53,66 @@ constexpr const char *LegacyAutoVideoUrls[] = {
 constexpr const char *ParamViewSource = "C_SOURCE";
 constexpr const char *ParamIrPalette = "C_T_PALETTE";
 constexpr const char *ParamRecordSource = "C_V_REC";
+constexpr const char* ParamThermalZoom = "C_T_ZOOM";  ///< 0 is 1x, 7 is 8x
+constexpr int ThermalZoomMax = 8;
+constexpr const char* ParamTrackMode = "TRACK_MODE";
+constexpr const char* ParamLaserMode = "LRF_MODE";
+/// Measurements per second of each LRF_MODE; the last one is off
+constexpr int LaserRatesHz[] = {1, 4, 10, 0};
+constexpr int LaserOffRepeats = 3;
 
 // Payload parameter index streamed by the VIO management component (PayloadSdk payloadParams[])
 constexpr int PayloadParamLrfRange = 2;
+constexpr int PayloadParamTrackStatus = 7;
+
+// Gremsy gSDK: bits of SYS_STATUS.errors_count1 (state) and errors_count2 (faults)
+constexpr uint16_t GremsySensorError = 0x0004;
+constexpr uint16_t GremsyMotorsOn = 0x0010;
+constexpr uint16_t GremsyMotorsStarting = 0x0020;
+constexpr uint16_t GremsyAutoTuning = 0x0040;
+constexpr uint16_t GremsySearchingHome = 0x0100;
+constexpr uint16_t GremsySettingHome = 0x0200;
+constexpr uint16_t GremsySensorCalibration = 0x0400;
+constexpr uint16_t GremsyMotorPhaseError = 0x4000;
+constexpr uint16_t GremsyMotorAngleError = 0x8000;
+constexpr uint16_t GremsyImuFault = 0x0001;
+constexpr uint16_t GremsyTiltMotorFault = 0x0002;
+constexpr uint16_t GremsyRollMotorFault = 0x0004;
+constexpr uint16_t GremsyPanMotorFault = 0x0008;
+constexpr uint16_t GremsyMotorFaults = GremsyTiltMotorFault | GremsyRollMotorFault | GremsyPanMotorFault;
+/// Set when the gimbal has a MAVLink bootloader; not a fault
+constexpr uint16_t GremsyBootloaderPresent = 0x8000;
+
+constexpr qint64 GimbalHealthStaleMs = 5000;
+
+// Gremsy PayloadSdk: object tracking through MAV_CMD_USER_4 to the payload component
+constexpr float TrackerCommandGroup = 4.0f;
+constexpr float TrackerSetMode = 0.0f;
+constexpr float TrackerSetPosition = 1.0f;
+constexpr float TrackerStop = 0.0f;
+constexpr float TrackerActive = 1.0f;
+constexpr uint32_t TrackModeFollowObject = 0;
+constexpr int TrackerStatusIdle = 0;
+constexpr int TrackerStatusTracked = 1;
+constexpr int TrackerStatusLost = 2;
+/// The tracker works on a 1920 x 1080 frame whatever the stream size
+constexpr float TrackerFrameWidth = 1920.0f;
+constexpr float TrackerFrameHeight = 1080.0f;
+constexpr float TrackerBoxSize = 128.0f;
+constexpr int TrackerStatusIntervalMs = 200;
+/// Reports from before the start may still be on their way
+constexpr qint64 TrackerSettleMs = 1000;
+constexpr qint64 TrackerRetryMs = 2000;
+constexpr int TrackerMaxAttempts = 3;
+
+// camera_device_id in the CAMERA_FOV_STATUS of the VIO G1
+constexpr uint8_t FovDeviceEo = 1;
+constexpr uint8_t FovDeviceIr = 2;
+
+// The camera zooms in steps of unknown size, so a field of view is approached step by step
+constexpr int ZoomStepIntervalMs = 400;
+constexpr int ZoomMaxSteps = 60;
+constexpr float ZoomToleranceShare = 0.04f;
 
 constexpr int LrfStaleMs = 2000;
 
@@ -68,6 +129,23 @@ constexpr float GimbalLoopGain = 4.0f;
 constexpr float GimbalTargetToleranceDeg = 1.0f;
 constexpr float GimbalDeadbandDeg = 0.5f;
 constexpr qint64 GimbalTargetTimeoutMs = 20000;
+// Holding a compass direction
+constexpr float HoldTrimGain = 0.1f;  ///< Per control tick and degree
+constexpr float HoldTrimMaxErrorDeg = 15.0f;
+constexpr float HoldRestUnits = 2.0f;
+/// How far past straight behind the gimbal goes before it turns round the other way. Without this it would swing
+/// all the way round again and again when the direction is almost exactly behind the drone.
+constexpr float HoldOverlapDeg = 15.0f;
+constexpr qint64 HoldAttitudeStaleMs = 1000;
+
+float activeVehicleHeading()
+{
+    Vehicle* const vehicle = MultiVehicleManager::instance()->activeVehicle();
+    if (!vehicle || vehicle->vehicleLinkManager()->communicationLost()) {
+        return std::numeric_limits<float>::quiet_NaN();
+    }
+    return vehicle->heading()->rawValue().toFloat();
+}
 
 } // namespace
 
@@ -110,7 +188,11 @@ GremsyVioPayloadAdapter::GremsyVioPayloadAdapter(QObject *parent)
     (void) connect(_link, &GremsyVioLink::commandResult, this, &GremsyVioPayloadAdapter::_onCommandResult);
 
     _gimbalControlTimer.setInterval(GimbalControlIntervalMs);
+    _droneHeading = activeVehicleHeading;
     (void) connect(&_gimbalControlTimer, &QTimer::timeout, this, &GremsyVioPayloadAdapter::_onGimbalControlTimer);
+
+    _zoomTimer.setInterval(ZoomStepIntervalMs);
+    (void) connect(&_zoomTimer, &QTimer::timeout, this, &GremsyVioPayloadAdapter::_requestFov);
 
     _statusTimer.setInterval(1000);
     (void) connect(&_statusTimer, &QTimer::timeout, this, &GremsyVioPayloadAdapter::_onStatusTimer);
@@ -122,6 +204,11 @@ GremsyVioPayloadAdapter::~GremsyVioPayloadAdapter()
 {
     _statusTimer.stop();
     _gimbalControlTimer.stop();
+    _releaseLaser();
+    if (cameraConnected()) {
+        // Nobody would be left to stop the camera from following
+        stopTracking();
+    }
 }
 
 void GremsyVioPayloadAdapter::start()
@@ -146,8 +233,70 @@ void GremsyVioPayloadAdapter::start()
         _onActiveVehicleChanged(multiVehicleManager->activeVehicle());
     }
 
+    CrewStation* const crew = CrewStation::instance();
+    (void) connect(crew, &CrewStation::cameraControlEnding, this, &GremsyVioPayloadAdapter::_onControlEnding);
+    (void) connect(crew, &CrewStation::cameraControlGained, this, &GremsyVioPayloadAdapter::_onControlGained);
+    (void) connect(crew, &CrewStation::cameraStateReceived, this, &GremsyVioPayloadAdapter::_adoptCameraState);
+
+    // The plugin that owns this is destroyed too late to send anything
+    (void) connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, this,
+                   &GremsyVioPayloadAdapter::_releaseLaser);
+
     _openLink();
     _statusTimer.start();
+}
+
+bool GremsyVioPayloadAdapter::_mayControl()
+{
+    if (CrewStation::instance()->cameraAllowed()) {
+        return true;
+    }
+    CrewStation::instance()->notifyCameraBlocked();
+    return false;
+}
+
+void GremsyVioPayloadAdapter::_onControlEnding()
+{
+    _releaseLaser();
+    _link->dropPending();
+    _stopZoomToFov();
+    _setHeldDirection(std::numeric_limits<float>::quiet_NaN());
+    _hasGimbalTarget = false;
+    if (!cameraConnected()) {
+        return;
+    }
+    stopTracking();
+    // Repeated at once, as nothing can be sent afterwards and a lost stop would leave the gimbal slewing
+    for (int i = 0; i < GimbalStopRepeats; ++i) {
+        _setGimbalSpeed(0.0f, 0.0f);
+    }
+    _gimbalStopRepeats = 0;
+    _gimbalControlTimer.stop();
+}
+
+void GremsyVioPayloadAdapter::_onControlGained()
+{
+    if (!cameraConnected()) {
+        return;
+    }
+    // The other station may have dropped out in the middle of a movement
+    _link->sendPayloadCommand(MAV_CMD_USER_4, TrackerCommandGroup, 0, TrackerSetMode, TrackerStop);
+    _setGimbalSpeed(0.0f, 0.0f);
+}
+
+void GremsyVioPayloadAdapter::_adoptCameraState(const QString& view, const QString& palette)
+{
+    if (_viewToSource(view) >= 0 && _cameraView != view) {
+        CompanyPayloadInterface::setCameraView(view);
+        _thermalFollowsZoom = false;
+        emit activeSensorChanged();
+        emit fovChanged();
+        emit zoomChanged();
+    }
+    if (_paletteToId(palette) >= 0 && _thermalPalette != palette) {
+        _thermalPalette = palette;
+        emit thermalPaletteChanged();
+    }
 }
 
 void GremsyVioPayloadAdapter::_onActiveVehicleChanged(Vehicle *vehicle)
@@ -175,7 +324,7 @@ void GremsyVioPayloadAdapter::_onVehicleCommunicationLostChanged(bool communicat
 
 void GremsyVioPayloadAdapter::_resetGimbalOnVehicleLoss()
 {
-    if (!cameraConnected()) {
+    if (!cameraConnected() || !CrewStation::instance()->cameraAllowed()) {
         return;
     }
     qCInfo(CompanyPayloadLog) << "Drone link lost - resetting gimbal";
@@ -265,6 +414,395 @@ QString GremsyVioPayloadAdapter::gimbalStatus() const
     return _hasAttitude ? QStringLiteral("VIO GIMBAL") : QStringLiteral("VIO CONNECTED");
 }
 
+bool GremsyVioPayloadAdapter::_isFresh(qint64 updatedMs) const
+{
+    return (updatedMs >= 0) && ((_clock.elapsed() - updatedMs) < GimbalHealthStaleMs);
+}
+
+bool GremsyVioPayloadAdapter::_motorsOff() const
+{
+    return _isFresh(_gremsyStatusMs) && !(_gremsyStatus & GremsyMotorsOn);
+}
+
+QString GremsyVioPayloadAdapter::gimbalMode() const
+{
+    if (_motorsOff()) {
+        return tr("Free (motors off)");
+    }
+    if (!_isFresh(_gimbalFlagsMs)) {
+        return QString();
+    }
+    if (_gimbalFlags & GIMBAL_DEVICE_FLAGS_RETRACT) {
+        return tr("Retracted");
+    }
+    return (_gimbalFlags & GIMBAL_DEVICE_FLAGS_YAW_LOCK) ? tr("Lock") : tr("Follow");
+}
+
+QString GremsyVioPayloadAdapter::gimbalActivity() const
+{
+    if (_motorsOff()) {
+        return tr("Inactive");
+    }
+    if (_gimbalFlagsMs < 0) {
+        return QString();
+    }
+    return _isFresh(_gimbalFlagsMs) ? tr("Active") : tr("Inactive");
+}
+
+QString GremsyVioPayloadAdapter::gimbalStabilization() const
+{
+    if (_motorsOff()) {
+        return tr("Off");
+    }
+    if (!_isFresh(_gimbalFlagsMs)) {
+        return QString();
+    }
+    constexpr uint16_t levelAxes = GIMBAL_DEVICE_FLAGS_ROLL_LOCK | GIMBAL_DEVICE_FLAGS_PITCH_LOCK;
+    const bool retracted = _gimbalFlags & GIMBAL_DEVICE_FLAGS_RETRACT;
+    return (!retracted && (_gimbalFlags & levelAxes)) ? tr("On") : tr("Off");
+}
+
+QStringList GremsyVioPayloadAdapter::_gimbalFaults() const
+{
+    QStringList faults;
+    if (_isFresh(_gimbalFlagsMs)) {
+        if (_gimbalFailureFlags & GIMBAL_DEVICE_ERROR_FLAGS_ENCODER_ERROR) {
+            faults += tr("Encoder");
+        }
+        if (_gimbalFailureFlags & GIMBAL_DEVICE_ERROR_FLAGS_POWER_ERROR) {
+            faults += tr("Power");
+        }
+        if (_gimbalFailureFlags & GIMBAL_DEVICE_ERROR_FLAGS_MOTOR_ERROR) {
+            faults += tr("Motor");
+        }
+        if (_gimbalFailureFlags & GIMBAL_DEVICE_ERROR_FLAGS_SOFTWARE_ERROR) {
+            faults += tr("Software");
+        }
+        if (_gimbalFailureFlags & GIMBAL_DEVICE_ERROR_FLAGS_COMMS_ERROR) {
+            faults += tr("Communication");
+        }
+    }
+    if (_isFresh(_gremsyStatusMs)) {
+        if ((_gremsyStatus & GremsySensorError) || (_gremsyErrors & GremsyImuFault)) {
+            faults += tr("Sensor");
+        }
+        if ((_gremsyStatus & (GremsyMotorPhaseError | GremsyMotorAngleError)) || (_gremsyErrors & GremsyMotorFaults)) {
+            faults += tr("Motor");
+        }
+        if (faults.isEmpty() && _gremsyErrors) {
+            faults += tr("Controller");
+        }
+    }
+    (void) faults.removeDuplicates();
+    return faults;
+}
+
+bool GremsyVioPayloadAdapter::gimbalFault() const
+{
+    return !_gimbalFaults().isEmpty();
+}
+
+QString GremsyVioPayloadAdapter::gimbalError() const
+{
+    const bool hasFlags = _isFresh(_gimbalFlagsMs);
+    const bool hasStatus = _isFresh(_gremsyStatusMs);
+    if (!hasFlags && !hasStatus) {
+        return QString();
+    }
+
+    const QStringList faults = _gimbalFaults();
+    if (!faults.isEmpty()) {
+        QStringList codes;
+        if (hasFlags && _gimbalFailureFlags) {
+            codes += QStringLiteral("0x%1").arg(_gimbalFailureFlags, 0, 16);
+        }
+        if (hasStatus && _gremsyErrors) {
+            codes += QStringLiteral("G-0x%1").arg(_gremsyErrors, 0, 16);
+        }
+        if (codes.isEmpty()) {
+            codes += QStringLiteral("S-0x%1").arg(_gremsyStatus, 0, 16);
+        }
+        return tr("%1 (%2)").arg(faults.join(QStringLiteral(", ")), codes.join(QStringLiteral(" ")));
+    }
+
+    constexpr uint32_t limits = GIMBAL_DEVICE_ERROR_FLAGS_AT_ROLL_LIMIT | GIMBAL_DEVICE_ERROR_FLAGS_AT_PITCH_LIMIT |
+                                GIMBAL_DEVICE_ERROR_FLAGS_AT_YAW_LIMIT;
+    if (hasFlags && (_gimbalFailureFlags & limits)) {
+        return tr("None (at end of travel)");
+    }
+    return tr("None");
+}
+
+QString GremsyVioPayloadAdapter::gimbalTemperature() const
+{
+    // MAVLink defines 0 as "not measured"
+    if (!_isFresh(_gimbalTemperatureMs) || (_gimbalTemperatureCdeg == 0)) {
+        return QString();
+    }
+    return QStringLiteral("%1 °C").arg(_gimbalTemperatureCdeg / 100.0, 0, 'f', 1);
+}
+
+QString GremsyVioPayloadAdapter::gimbalMotorStatus() const
+{
+    if (_isFresh(_gremsyStatusMs)) {
+        QStringList axes;
+        if (_gremsyErrors & GremsyTiltMotorFault) {
+            axes += tr("pitch");
+        }
+        if (_gremsyErrors & GremsyRollMotorFault) {
+            axes += tr("roll");
+        }
+        if (_gremsyErrors & GremsyPanMotorFault) {
+            axes += tr("yaw");
+        }
+        if (!axes.isEmpty()) {
+            return tr("Fault: %1").arg(axes.join(QStringLiteral(", ")));
+        }
+        if (_gremsyStatus & (GremsyMotorPhaseError | GremsyMotorAngleError)) {
+            return tr("Fault");
+        }
+    }
+    if (_isFresh(_gimbalFlagsMs) && (_gimbalFailureFlags & GIMBAL_DEVICE_ERROR_FLAGS_MOTOR_ERROR)) {
+        return tr("Fault");
+    }
+    if (_isFresh(_gremsyStatusMs)) {
+        if (_gremsyStatus & GremsyMotorsStarting) {
+            return tr("Starting");
+        }
+        return (_gremsyStatus & GremsyMotorsOn) ? tr("On, no fault") : tr("Off");
+    }
+    return _isFresh(_gimbalFlagsMs) ? tr("No fault") : QString();
+}
+
+QString GremsyVioPayloadAdapter::gimbalTracking() const
+{
+    switch (_trackPhase) {
+        case TrackPhase::Aiming:
+            return tr("Aiming");
+        case TrackPhase::Starting:
+            return tr("Starting");
+        case TrackPhase::Tracking:
+            return tr("Tracking");
+        case TrackPhase::Idle:
+            break;
+    }
+    if (!_isFresh(_trackingMs)) {
+        return QString();
+    }
+    // Gremsy PayloadSdk: (mode << 8) | status
+    switch (_trackingStatus & 0xFF) {
+        case TrackerStatusIdle:
+            return tr("Not tracking");
+        case TrackerStatusTracked:
+            return tr("Tracking");
+        case TrackerStatusLost:
+            return tr("Target lost");
+        default:
+            return tr("Unknown (%1)").arg(_trackingStatus);
+    }
+}
+
+QString GremsyVioPayloadAdapter::gimbalCalibration() const
+{
+    const bool hasStatus = _isFresh(_gremsyStatusMs);
+    const bool hasFlags = _isFresh(_gimbalFlagsMs);
+    if (hasStatus && (_gremsyStatus & GremsyAutoTuning)) {
+        return tr("Auto-tuning");
+    }
+    if (hasStatus && (_gremsyStatus & (GremsySearchingHome | GremsySettingHome))) {
+        return tr("Finding home position");
+    }
+    if ((hasStatus && (_gremsyStatus & GremsySensorCalibration)) ||
+        (hasFlags && (_gimbalFailureFlags & GIMBAL_DEVICE_ERROR_FLAGS_CALIBRATION_RUNNING))) {
+        return tr("Calibrating");
+    }
+    return (hasStatus || hasFlags) ? tr("Not running") : QString();
+}
+
+void GremsyVioPayloadAdapter::_handleGimbalHealth(const mavlink_message_t& message)
+{
+    // The drone's autopilot sends the same messages about itself
+    if (!GremsyVioLink::isGimbalComponent(message.compid)) {
+        return;
+    }
+
+    switch (message.msgid) {
+        case MAVLINK_MSG_ID_GIMBAL_DEVICE_ATTITUDE_STATUS: {
+            mavlink_gimbal_device_attitude_status_t status{};
+            mavlink_msg_gimbal_device_attitude_status_decode(&message, &status);
+            const bool changed = !_isFresh(_gimbalFlagsMs) || (_gimbalFlags != status.flags) ||
+                                 (_gimbalFailureFlags != status.failure_flags);
+            _gimbalFlags = status.flags;
+            _gimbalFailureFlags = status.failure_flags;
+            _gimbalFlagsMs = _clock.elapsed();
+            if (changed) {
+                emit gimbalHealthChanged();
+            }
+            break;
+        }
+        case MAVLINK_MSG_ID_SYS_STATUS: {
+            mavlink_sys_status_t status{};
+            mavlink_msg_sys_status_decode(&message, &status);
+            _gremsyStatus = status.errors_count1;
+            _gremsyErrors = status.errors_count2 & ~GremsyBootloaderPresent;
+            _gremsyStatusMs = _clock.elapsed();
+            emit gimbalHealthChanged();
+            break;
+        }
+        case MAVLINK_MSG_ID_RAW_IMU: {
+            mavlink_raw_imu_t imu{};
+            mavlink_msg_raw_imu_decode(&message, &imu);
+            // Shown through the once-a-second refresh; this arrives many times a second
+            _gimbalTemperatureCdeg = imu.temperature;
+            _gimbalTemperatureMs = _clock.elapsed();
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+void GremsyVioPayloadAdapter::_handleTrackingStatus(float value)
+{
+    if (!std::isfinite(value) || (value < 0.0f) || (value > 65535.0f)) {
+        return;
+    }
+    _trackingStatus = static_cast<int>(value);
+    _trackingMs = _clock.elapsed();
+
+    const int status = _trackingStatus & 0xFF;
+    if (_trackPhase == TrackPhase::Starting) {
+        const bool settled = (_trackingMs - _trackStartMs) > TrackerSettleMs;
+        if (settled && (status == TrackerStatusTracked)) {
+            _setTrackPhase(TrackPhase::Tracking);
+        } else if (settled && (status == TrackerStatusLost)) {
+            _endTracking(tr("Camera could not lock on - try a clearer target"));
+        }
+    } else if (_trackPhase == TrackPhase::Tracking) {
+        if (status == TrackerStatusLost) {
+            _endTracking(tr("Target lost - double-click it again"));
+        } else if (status == TrackerStatusIdle) {
+            _endTracking(tr("Camera stopped tracking"));
+        }
+    }
+    emit gimbalHealthChanged();
+}
+
+QString GremsyVioPayloadAdapter::targetTracking() const
+{
+    switch (_trackPhase) {
+        case TrackPhase::Aiming:
+            return QStringLiteral("AIMING");
+        case TrackPhase::Starting:
+            return QStringLiteral("STARTING");
+        case TrackPhase::Tracking:
+            return QStringLiteral("TRACKING");
+        case TrackPhase::Idle:
+            break;
+    }
+    return QString();
+}
+
+void GremsyVioPayloadAdapter::_setTrackPhase(TrackPhase phase)
+{
+    if (_trackPhase == phase) {
+        return;
+    }
+    _trackPhase = phase;
+    emit targetTrackingChanged();
+    emit gimbalHealthChanged();
+}
+
+bool GremsyVioPayloadAdapter::trackTarget(float pitchDeg, float yawDeg)
+{
+    if (!_mayControl()) {
+        return false;
+    }
+    // Side by side, the middle of the frame is the seam between the two pictures
+    if (!cameraConnected() || !_hasAttitude || (_cameraView == QStringLiteral("DUAL"))) {
+        return false;
+    }
+
+    _sendGimbalAngles(pitchDeg, yawDeg);
+    _link->setCameraParam(QString::fromLatin1(ParamTrackMode), TrackModeFollowObject);
+    _setTrackPhase(TrackPhase::Aiming);
+    return true;
+}
+
+void GremsyVioPayloadAdapter::stopTracking()
+{
+    const TrackPhase phase = _trackPhase;
+    if (phase == TrackPhase::Idle) {
+        return;
+    }
+    _setTrackPhase(TrackPhase::Idle);
+    if (phase == TrackPhase::Aiming) {
+        _hasGimbalTarget = false;
+    } else {
+        _link->sendPayloadCommand(MAV_CMD_USER_4, TrackerCommandGroup, 0, TrackerSetMode, TrackerStop);
+        _link->sendPayloadCommand(MAV_CMD_SET_MESSAGE_INTERVAL, PayloadParamTrackStatus, 1000 * 1000, 0, 0, 0, 0, 1,
+                                  false);
+    }
+    _setGimbalSpeed(0.0f, 0.0f);
+}
+
+void GremsyVioPayloadAdapter::_endTracking(const QString& reason)
+{
+    stopTracking();
+    emit targetTrackingFailed(reason);
+}
+
+void GremsyVioPayloadAdapter::_startCameraTracker()
+{
+    _trackStartMs = _clock.elapsed();
+    _trackAttempts++;
+    _setTrackPhase(TrackPhase::Starting);
+    _link->sendPayloadCommand(MAV_CMD_SET_MESSAGE_INTERVAL, PayloadParamTrackStatus, TrackerStatusIntervalMs * 1000, 0,
+                              0, 0, 0, 1, false);
+    // Repeated by _checkTrackingStart(), as the pair only works in this order
+    _link->sendPayloadCommand(MAV_CMD_USER_4, TrackerCommandGroup, 0, TrackerSetMode, TrackerActive, 0, 0, 0, false);
+
+    // The gimbal settles up to a degree away, which is far from the centre when zoomed in
+    float x = TrackerFrameWidth / 2;
+    float y = TrackerFrameHeight / 2;
+    if (fov() > 0.1f) {
+        const float pixelsPerTangent = (TrackerFrameWidth / 2) / std::tan(qDegreesToRadians(fov() / 2));
+        const float yawError = qDegreesToRadians(_gimbalTargetYaw - _yawRaw) * std::cos(qDegreesToRadians(_pitch));
+        const float pitchError = qDegreesToRadians(_gimbalTargetPitch - _pitch);
+        x = std::clamp(x + (pixelsPerTangent * std::tan(yawError)), 0.0f, TrackerFrameWidth);
+        y = std::clamp(y - (pixelsPerTangent * std::tan(pitchError)), 0.0f, TrackerFrameHeight);
+    }
+    _link->sendPayloadCommand(MAV_CMD_USER_4, TrackerCommandGroup, 0, TrackerSetPosition, x, y, TrackerBoxSize,
+                              TrackerBoxSize, false);
+}
+
+void GremsyVioPayloadAdapter::_checkTrackingStart()
+{
+    if (_trackPhase == TrackPhase::Tracking) {
+        if (!_isFresh(_trackingMs)) {
+            _endTracking(tr("Camera stopped reporting the target"));
+        }
+        return;
+    }
+    if ((_trackPhase != TrackPhase::Starting) || ((_clock.elapsed() - _trackStartMs) < TrackerRetryMs)) {
+        return;
+    }
+    if (_trackAttempts < TrackerMaxAttempts) {
+        _startCameraTracker();
+    } else {
+        _endTracking(tr("Camera did not confirm tracking"));
+    }
+}
+
+void GremsyVioPayloadAdapter::_clearGimbalHealth()
+{
+    _gimbalFlagsMs = -1;
+    _gremsyStatusMs = -1;
+    _gimbalTemperatureMs = -1;
+    _trackingMs = -1;
+    emit gimbalHealthChanged();
+}
+
 void GremsyVioPayloadAdapter::setPitch(float pitchDeg)
 {
     _sendGimbalAngles(pitchDeg, std::numeric_limits<float>::quiet_NaN());
@@ -293,14 +831,32 @@ void GremsyVioPayloadAdapter::center()
 
 void GremsyVioPayloadAdapter::setGimbalRate(float pitchRateDegS, float yawRateDegS)
 {
+    if (!CrewStation::instance()->cameraAllowed()) {
+        // A stop is also sent whenever the camera view loses focus
+        if (pitchRateDegS != 0.0f || yawRateDegS != 0.0f) {
+            CrewStation::instance()->notifyCameraBlocked();
+        }
+        return;
+    }
     if (!cameraConnected()) {
         _setError(tr("Camera not connected - gimbal unavailable"));
         return;
     }
 
-    _hasGimbalTarget = false;
     const float pitchRate = std::isfinite(pitchRateDegS) ? pitchRateDegS : 0.0f;
     const float yawRate = std::isfinite(yawRateDegS) ? yawRateDegS : 0.0f;
+    if ((_trackPhase != TrackPhase::Idle) && (pitchRate == 0.0f) && (yawRate == 0.0f)) {
+        // Sent whenever the camera view loses focus; there is no manual move to end
+        return;
+    }
+    if (!std::isnan(_heldDirection)) {
+        if ((pitchRate == 0.0f) && (yawRate == 0.0f)) {
+            return;
+        }
+        _setHeldDirection(std::numeric_limits<float>::quiet_NaN());
+    }
+    stopTracking();
+    _hasGimbalTarget = false;
     _setGimbalSpeed(pitchRate / GremsySpeedDegPerUnit, yawRate / GremsySpeedDegPerUnit);
 }
 
@@ -311,11 +867,16 @@ void GremsyVioPayloadAdapter::resetGimbal()
 
 void GremsyVioPayloadAdapter::_sendGimbalAngles(float pitchDeg, float yawDeg)
 {
+    if (!_mayControl()) {
+        return;
+    }
     if (!cameraConnected()) {
         _setError(tr("Camera not connected - gimbal unavailable"));
         return;
     }
     _setError(QString());
+    stopTracking();
+    _setHeldDirection(std::numeric_limits<float>::quiet_NaN());
 
     _gimbalTargetPitch = std::clamp(std::isfinite(pitchDeg) ? pitchDeg : _pitch, _gimbalPitchMin, _gimbalPitchMax);
     // Targets stay within ±180 of the unwound yaw origin so the gimbal always turns back toward its cable centre
@@ -326,6 +887,84 @@ void GremsyVioPayloadAdapter::_sendGimbalAngles(float pitchDeg, float yawDeg)
         _gimbalControlTimer.start();
     }
     _onGimbalControlTimer();
+}
+
+bool GremsyVioPayloadAdapter::holdDirection(float pitchDeg, float directionDeg)
+{
+    const float heading = _droneHeading();
+    if (!std::isfinite(pitchDeg) || !std::isfinite(directionDeg) || !std::isfinite(heading) || !cameraConnected() ||
+        !_mayControl()) {
+        return false;
+    }
+    _sendGimbalAngles(pitchDeg, directionDeg - heading);
+    const float turns = std::floor(directionDeg / 360.0f);
+    _setHeldDirection(directionDeg - (turns * 360.0f));
+    return true;
+}
+
+void GremsyVioPayloadAdapter::endHold()
+{
+    if (std::isnan(_heldDirection)) {
+        return;
+    }
+    _setHeldDirection(std::numeric_limits<float>::quiet_NaN());
+    _hasGimbalTarget = false;
+    if (cameraConnected()) {
+        _setGimbalSpeed(0.0f, 0.0f);
+    }
+}
+
+void GremsyVioPayloadAdapter::_setHeldDirection(float directionDeg)
+{
+    _holdYawTrim = 0.0f;
+    if ((_heldDirection == directionDeg) || (std::isnan(_heldDirection) && std::isnan(directionDeg))) {
+        return;
+    }
+    _heldDirection = directionDeg;
+    emit heldDirectionChanged();
+}
+
+void GremsyVioPayloadAdapter::_failHold(const QString& reason)
+{
+    endHold();
+    emit directionHoldFailed(reason);
+}
+
+void GremsyVioPayloadAdapter::_followHeldDirection()
+{
+    const float heading = _droneHeading();
+    if (!std::isfinite(heading)) {
+        _failHold(tr("Direction no longer held: drone heading unknown"));
+        return;
+    }
+    if ((_clock.elapsed() - _attitudeMs) > HoldAttitudeStaleMs) {
+        _failHold(tr("Direction no longer held: gimbal does not report its angle"));
+        return;
+    }
+
+    // The way round that is nearest to the present target, unless it would wind up the cable
+    const float target = _gimbalTargetYaw + std::remainder(_heldDirection - heading - _gimbalTargetYaw, 360.0f);
+    _gimbalTargetYaw = (std::abs(target) > (180.0f + HoldOverlapDeg)) ? std::remainder(target, 360.0f) : target;
+
+    const float pitchError = _gimbalTargetPitch - _pitch;
+    const float yawError = _gimbalTargetYaw - _yawRaw;
+    if (std::abs(yawError) < HoldTrimMaxErrorDeg) {
+        _holdYawTrim = std::clamp(_holdYawTrim + (HoldTrimGain * yawError), -GremsySpeedMaxUnits, GremsySpeedMaxUnits);
+    } else {
+        _holdYawTrim = 0.0f;
+    }
+    const float pitchUnits = (std::abs(pitchError) < GimbalDeadbandDeg) ? 0.0f : GimbalLoopGain * pitchError;
+    float yawUnits = (GimbalLoopGain * yawError) + _holdYawTrim;
+    if ((std::abs(yawError) < GimbalDeadbandDeg) && (std::abs(yawUnits) < HoldRestUnits)) {
+        yawUnits = 0.0f;
+    }
+
+    if ((pitchUnits != 0.0f) || (yawUnits != 0.0f) || (_gimbalPitchSpeed != 0.0f) || (_gimbalYawSpeed != 0.0f)) {
+        _setGimbalSpeed(pitchUnits, yawUnits);
+    } else if (_gimbalStopRepeats > 0) {
+        --_gimbalStopRepeats;
+        _link->sendGimbalCommand(MAV_CMD_DO_MOUNT_CONTROL, 0.0f, 0.0f, 0.0f, 0, 0, 0, GremsyInputModeSpeed);
+    }
 }
 
 void GremsyVioPayloadAdapter::_setGimbalSpeed(float pitchUnits, float yawUnits)
@@ -345,6 +984,10 @@ void GremsyVioPayloadAdapter::_setGimbalSpeed(float pitchUnits, float yawUnits)
 void GremsyVioPayloadAdapter::_onGimbalControlTimer()
 {
     if (!cameraConnected()) {
+        if (!std::isnan(_heldDirection)) {
+            _setHeldDirection(std::numeric_limits<float>::quiet_NaN());
+            emit directionHoldFailed(tr("Direction no longer held: camera not connected"));
+        }
         _hasGimbalTarget = false;
         _gimbalPitchSpeed = 0.0f;
         _gimbalYawSpeed = 0.0f;
@@ -357,8 +1000,14 @@ void GremsyVioPayloadAdapter::_onGimbalControlTimer()
         if (!_hasAttitude) {
             if (_clock.elapsed() > _gimbalTargetDeadlineMs) {
                 _hasGimbalTarget = false;
+                _setHeldDirection(std::numeric_limits<float>::quiet_NaN());
+                _setTrackPhase(TrackPhase::Idle);
                 _setError(tr("Gimbal attitude unavailable - cannot move to position"));
             }
+            return;
+        }
+        if (!std::isnan(_heldDirection)) {
+            _followHeldDirection();
             return;
         }
         const float pitchError = _gimbalTargetPitch - _pitch;
@@ -367,6 +1016,10 @@ void GremsyVioPayloadAdapter::_onGimbalControlTimer()
                              (std::abs(yawError) < GimbalTargetToleranceDeg);
         if (settled || (_clock.elapsed() > _gimbalTargetDeadlineMs)) {
             _hasGimbalTarget = false;
+            if (!settled && (_trackPhase == TrackPhase::Aiming)) {
+                _endTracking(tr("Gimbal could not reach the target"));
+                return;
+            }
             _setGimbalSpeed(0.0f, 0.0f);
             return;
         }
@@ -388,6 +1041,11 @@ void GremsyVioPayloadAdapter::_onGimbalControlTimer()
         return;
     }
     _gimbalControlTimer.stop();
+    if (_trackPhase == TrackPhase::Aiming) {
+        // Only once the last stop is out, or it would halt the camera's own following
+        _trackAttempts = 0;
+        _startCameraTracker();
+    }
 }
 
 QString GremsyVioPayloadAdapter::activeSensor() const
@@ -399,10 +1057,11 @@ QString GremsyVioPayloadAdapter::activeSensor() const
 float GremsyVioPayloadAdapter::zoom() const
 {
     const float widest = (activeSensor() == QStringLiteral("IR")) ? _widestHfovIr : _widestHfovEo;
-    if ((widest <= 0.1f) || (_hfov <= 0.1f)) {
+    const float current = fov();
+    if ((widest <= 0.1f) || (current <= 0.1f)) {
         return 1.0f;
     }
-    return std::max(1.0f, widest / _hfov);
+    return std::max(1.0f, widest / current);
 }
 
 void GremsyVioPayloadAdapter::setZoom(float zoomFactor)
@@ -418,6 +1077,9 @@ void GremsyVioPayloadAdapter::setZoom(float zoomFactor)
 
 void GremsyVioPayloadAdapter::stepZoom(int direction)
 {
+    if (!_mayControl()) {
+        return;
+    }
     if (direction == 0) {
         return;
     }
@@ -425,11 +1087,84 @@ void GremsyVioPayloadAdapter::stepZoom(int direction)
         _setError(tr("Camera not connected - zoom unavailable"));
         return;
     }
+    _stopZoomToFov();
+    _sendZoomStep(direction);
+}
+
+void GremsyVioPayloadAdapter::_sendZoomStep(int direction)
+{
+    if ((_cameraView == QStringLiteral("PIP")) && !_thermalFollowsZoom) {
+        _thermalFollowsZoom = true;
+        _thermalZoom = 0;
+    }
     // Not retried: a lost ACK for an executed step would otherwise zoom twice
     _link->sendCameraCommand(MAV_CMD_SET_CAMERA_ZOOM, ZOOM_TYPE_STEP, (direction > 0) ? 1.0f : -1.0f, 0, 0, 0, 0, 0,
                              false);
+    _requestFov();
+}
+
+void GremsyVioPayloadAdapter::_zoomThermalAlong()
+{
+    if (!_thermalFollowsZoom || !cameraConnected() || !CrewStation::instance()->cameraAllowed()) {
+        return;
+    }
+    // The thermal camera only has whole steps
+    const int factor = std::clamp(qRound(zoom()), 1, ThermalZoomMax);
+    if (factor == _thermalZoom) {
+        return;
+    }
+    _thermalZoom = factor;
+    _link->setCameraParam(QString::fromLatin1(ParamThermalZoom), static_cast<uint32_t>(factor - 1));
+    _link->sendCameraCommand(MAV_CMD_REQUEST_MESSAGE, MAVLINK_MSG_ID_CAMERA_FOV_STATUS, 1.0f, 0, 0, 0, 0, 0, false);
+}
+
+void GremsyVioPayloadAdapter::_requestFov()
+{
     const float cameraId = (activeSensor() == QStringLiteral("IR")) ? 1.0f : 0.0f;
     _link->sendCameraCommand(MAV_CMD_REQUEST_MESSAGE, MAVLINK_MSG_ID_CAMERA_FOV_STATUS, cameraId, 0, 0, 0, 0, 0, false);
+}
+
+bool GremsyVioPayloadAdapter::zoomToFov(float hfovDeg)
+{
+    if (!_mayControl()) {
+        return false;
+    }
+    _stopZoomToFov();
+    if (!cameraConnected() || !std::isfinite(hfovDeg) || (hfovDeg <= 0.1f) || (fov() <= 0.1f)) {
+        return false;
+    }
+    _zoomTargetHfov = hfovDeg;
+    _zoomDirection = 0;
+    _zoomStepsLeft = ZoomMaxSteps;
+    _zoomStepMs = _clock.elapsed() - ZoomStepIntervalMs;
+    _zoomTimer.start();
+    _continueZoom();
+    return true;
+}
+
+void GremsyVioPayloadAdapter::_stopZoomToFov()
+{
+    _zoomTargetHfov = 0.0f;
+    _zoomTimer.stop();
+}
+
+void GremsyVioPayloadAdapter::_continueZoom()
+{
+    // A report soon after a step may still describe the view before it
+    if ((_zoomTargetHfov <= 0.0f) || ((_clock.elapsed() - _zoomStepMs) < ZoomStepIntervalMs)) {
+        return;
+    }
+    const int direction = (fov() > _zoomTargetHfov) ? 1 : -1;
+    const bool reached = std::abs(fov() - _zoomTargetHfov) <= (ZoomToleranceShare * _zoomTargetHfov);
+    const bool passed = (_zoomDirection != 0) && (direction != _zoomDirection);
+    if (reached || passed || (_zoomStepsLeft == 0)) {
+        _stopZoomToFov();
+        return;
+    }
+    _zoomDirection = direction;
+    --_zoomStepsLeft;
+    _zoomStepMs = _clock.elapsed();
+    _sendZoomStep(direction);
 }
 
 void GremsyVioPayloadAdapter::setFocus(float focusValue)
@@ -439,6 +1174,9 @@ void GremsyVioPayloadAdapter::setFocus(float focusValue)
 
 void GremsyVioPayloadAdapter::triggerSnapshot()
 {
+    if (!_mayControl()) {
+        return;
+    }
     if (!cameraConnected()) {
         _setError(tr("Camera not connected - photo saved on PC only"));
         return;
@@ -476,16 +1214,20 @@ void GremsyVioPayloadAdapter::triggerSnapshot()
         if (vehicle->heading()) vYaw = vehicle->heading()->rawValue().toDouble();
     }
 
-    const QString name = QStringLiteral("VIO_SD_IMG_%1").arg(QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd_hhmmss_zzz")));
+    const QString name = QStringLiteral("VIO_SD_IMG_%1").arg(csv->snapshotFileStamp());
     const double gPitch = _hasAttitude ? _pitch : std::nan("");
     const double gRoll = _hasAttitude ? _roll : std::nan("");
-    const double gYaw = _hasAttitude ? _yaw : std::nan("");
-    const double hfov = (_hfov > 0.1f) ? _hfov : std::nan("");
+    // The adapter reports yaw relative to the nose; snapshots log the compass direction
+    const double gYaw = _hasAttitude ? std::remainder(vYaw + _yaw, 360.0) : std::nan("");
+    const double hfov = (fov() > 0.1f) ? fov() : std::nan("");
     csv->logSnapshotEvent(name, lat, lon, amsl, rel, vPitch, vRoll, vYaw, gPitch, gRoll, gYaw, hfov);
 }
 
 void GremsyVioPayloadAdapter::startRecording()
 {
+    if (!_mayControl()) {
+        return;
+    }
     if (!cameraConnected()) {
         _setError(tr("Camera not connected - recording on PC only"));
         return;
@@ -497,6 +1239,9 @@ void GremsyVioPayloadAdapter::startRecording()
 
 void GremsyVioPayloadAdapter::stopRecording()
 {
+    if (!_mayControl()) {
+        return;
+    }
     if (!cameraConnected()) {
         _setRecording(false);
         return;
@@ -506,6 +1251,9 @@ void GremsyVioPayloadAdapter::stopRecording()
 
 void GremsyVioPayloadAdapter::setThermalPalette(const QString &palette)
 {
+    if (!_mayControl()) {
+        return;
+    }
     const int paletteId = _paletteToId(palette);
     if (paletteId < 0) {
         qCWarning(CompanyPayloadLog) << "Unknown IR palette" << palette;
@@ -523,15 +1271,24 @@ void GremsyVioPayloadAdapter::setThermalPalette(const QString &palette)
 
 void GremsyVioPayloadAdapter::setCameraView(const QString &view)
 {
+    if (!_mayControl()) {
+        return;
+    }
     const int source = _viewToSource(view);
     if (source < 0) {
         qCWarning(CompanyPayloadLog) << "Unknown camera view" << view;
         return;
     }
     if (_cameraView != view) {
+        if (_trackPhase != TrackPhase::Idle) {
+            _endTracking(tr("Tracking stopped - camera view changed"));
+        }
+        _stopZoomToFov();
         CompanyPayloadInterface::setCameraView(view);
+        _thermalFollowsZoom = false;
         _saveSettings();
         emit activeSensorChanged();
+        emit fovChanged();
         emit zoomChanged();
     }
     if (cameraConnected()) {
@@ -561,6 +1318,110 @@ bool GremsyVioPayloadAdapter::lrfValid() const
     return (_lrfUpdatedMs >= 0) && ((_clock.elapsed() - _lrfUpdatedMs) < LrfStaleMs) && (_lrfDistance > 0.01f);
 }
 
+void GremsyVioPayloadAdapter::setLaserRate(int rateHz)
+{
+    if (std::find(std::begin(LaserRatesHz), std::end(LaserRatesHz), rateHz) == std::end(LaserRatesHz)) {
+        qCWarning(CompanyPayloadLog) << "Unknown laser rate" << rateHz;
+        return;
+    }
+    if (!_mayControl()) {
+        return;
+    }
+    if (!cameraConnected()) {
+        _setError(tr("Camera not connected - laser unavailable"));
+        return;
+    }
+    _setError(QString());
+    _laserAnswerStale = _laserPending;
+    _laserPending = true;
+    _laserRequestedHz = rateHz;
+    if (rateHz > 0) {
+        _laserTurnedOn = true;
+        _laserOffAt.setRemainingTime(_laserLimit);
+    }
+    _sendLaserRate(rateHz);
+    emit laserChanged();
+}
+
+void GremsyVioPayloadAdapter::_sendLaserRate(int rateHz)
+{
+    const int* const rate = std::find(std::begin(LaserRatesHz), std::end(LaserRatesHz), rateHz);
+    _link->setCameraParam(QString::fromLatin1(ParamLaserMode),
+                          static_cast<uint32_t>(std::distance(std::begin(LaserRatesHz), rate)));
+}
+
+void GremsyVioPayloadAdapter::_handleLaserResult(bool accepted)
+{
+    if (!_laserPending) {
+        return;
+    }
+    if (accepted && _laserAnswerStale) {
+        _laserAnswerStale = false;
+        _sendLaserRate(_laserRequestedHz);
+        return;
+    }
+    _laserPending = false;
+    _laserAnswerStale = false;
+    _laserRateHz = accepted ? _laserRequestedHz : -1;
+    if (_laserRateHz == 0) {
+        _laserTurnedOn = false;
+    }
+    if (!accepted) {
+        _setError(_laserRequestedHz == 0 ? tr("Camera did not confirm - the laser may still be on")
+                                         : tr("Camera did not accept the laser setting"));
+    }
+    emit laserChanged();
+}
+
+void GremsyVioPayloadAdapter::_handleLaserReport(uint32_t mode)
+{
+    // May have been sent before the change that is waiting for its answer
+    if (_laserPending) {
+        return;
+    }
+    const int rateHz = (mode < std::size(LaserRatesHz)) ? LaserRatesHz[mode] : -1;
+    const bool turnedOn = _laserTurnedOn && (rateHz != 0);
+    if (_laserRateHz == rateHz && _laserTurnedOn == turnedOn) {
+        return;
+    }
+    _laserRateHz = rateHz;
+    _laserTurnedOn = turnedOn;
+    emit laserChanged();
+}
+
+int GremsyVioPayloadAdapter::laserSecondsLeft() const
+{
+    return _laserTurnedOn ? qCeil(_laserOffAt.remainingTime() / 1000.0) : -1;
+}
+
+void GremsyVioPayloadAdapter::_checkLaserLimit()
+{
+    if (!_laserTurnedOn) {
+        return;
+    }
+    // Repeated until the camera confirms it
+    if (_laserOffAt.hasExpired() && !_laserPending && CrewStation::instance()->cameraAllowed()) {
+        setLaserRate(0);
+    } else {
+        emit laserChanged();
+    }
+}
+
+void GremsyVioPayloadAdapter::_releaseLaser()
+{
+    if (!_laserTurnedOn) {
+        return;
+    }
+    // Repeated at once, as nothing can be sent afterwards
+    for (int i = 0; i < LaserOffRepeats; ++i) {
+        _sendLaserRate(0);
+    }
+    _laserPending = false;
+    _laserAnswerStale = false;
+    _laserRateHz = -1;
+    emit laserChanged();
+}
+
 void GremsyVioPayloadAdapter::_onConnectedChanged(bool connected)
 {
     qCDebug(CompanyPayloadLog) << "VIO link" << (connected ? "connected" : "lost");
@@ -568,11 +1429,28 @@ void GremsyVioPayloadAdapter::_onConnectedChanged(bool connected)
         _setError(QString());
         // The gimbal keeps slewing on its last speed command; halt any slew left running while the link was down
         _hasGimbalTarget = false;
-        _setGimbalSpeed(0.0f, 0.0f);
+        const bool controls = CrewStation::instance()->cameraAllowed();
+        if (_trackerLeftRunning && controls) {
+            _trackerLeftRunning = false;
+            _link->sendPayloadCommand(MAV_CMD_USER_4, TrackerCommandGroup, 0, TrackerSetMode, TrackerStop);
+        }
+        if (controls) {
+            _setGimbalSpeed(0.0f, 0.0f);
+        }
         _applyCameraState();
     } else {
+        _laserRateHz = -1;
+        emit laserChanged();
+        _stopZoomToFov();
+        _thermalFollowsZoom = false;
         _hasAttitude = false;
         _hasMountOrientation = false;
+        _clearGimbalHealth();
+        if (_trackPhase != TrackPhase::Idle) {
+            _trackerLeftRunning = _trackPhase != TrackPhase::Aiming;
+            _setTrackPhase(TrackPhase::Idle);
+            emit targetTrackingFailed(tr("Camera link lost - tracking stopped"));
+        }
         _onGimbalControlTimer();
         emit statusChanged();
     }
@@ -584,11 +1462,15 @@ void GremsyVioPayloadAdapter::_onConnectedChanged(bool connected)
 void GremsyVioPayloadAdapter::_applyCameraState()
 {
     // Re-apply the operator's selection: the camera may have rebooted or been changed from another tool
-    _link->setCameraParam(QString::fromLatin1(ParamViewSource), static_cast<uint32_t>(_viewToSource(_cameraView)));
-    _link->setCameraParam(QString::fromLatin1(ParamIrPalette), static_cast<uint32_t>(_paletteToId(_thermalPalette)));
+    if (CrewStation::instance()->cameraAllowed()) {
+        _link->setCameraParam(QString::fromLatin1(ParamViewSource), static_cast<uint32_t>(_viewToSource(_cameraView)));
+        _link->setCameraParam(QString::fromLatin1(ParamIrPalette),
+                              static_cast<uint32_t>(_paletteToId(_thermalPalette)));
+    }
 
     // Ask the payload to stream LRF range at 10 Hz (PayloadSdk setParamRate: interval in microseconds)
     _link->sendPayloadCommand(MAV_CMD_SET_MESSAGE_INTERVAL, PayloadParamLrfRange, 100 * 1000, 0, 0, 0, 0, 1, false);
+    _link->sendPayloadCommand(MAV_CMD_SET_MESSAGE_INTERVAL, PayloadParamTrackStatus, 1000 * 1000, 0, 0, 0, 0, 1, false);
     _link->sendCameraCommand(MAV_CMD_REQUEST_MESSAGE, MAVLINK_MSG_ID_CAMERA_CAPTURE_STATUS, 0, 0, 0, 0, 0, 0, false);
     // Mechanical pitch limits for clamping angle targets
     _link->sendGimbalCommand(MAV_CMD_REQUEST_MESSAGE, MAVLINK_MSG_ID_GIMBAL_DEVICE_INFORMATION);
@@ -600,13 +1482,19 @@ void GremsyVioPayloadAdapter::_onStatusTimer()
         // Lets bindings re-evaluate lrfValid() once readings go stale
         emit lrfDistanceChanged();
     }
+    emit gimbalHealthChanged();
     if (!cameraConnected()) {
         return;
     }
+    _checkTrackingStart();
+    _checkLaserLimit();
+    _link->requestCameraParam(QString::fromLatin1(ParamLaserMode));
 
     const float cameraId = (activeSensor() == QStringLiteral("IR")) ? 1.0f : 0.0f;
     _link->sendCameraCommand(MAV_CMD_REQUEST_MESSAGE, MAVLINK_MSG_ID_CAMERA_FOV_STATUS, cameraId, 0, 0, 0, 0, 0, false);
-    if (_isRecording) {
+    _link->sendGimbalCommand(MAV_CMD_REQUEST_MESSAGE, MAVLINK_MSG_ID_SYS_STATUS);
+    // The other station may have started or stopped the recording
+    if (_isRecording || CrewStation::instance()->role() != CrewStation::Role::Combined) {
         _link->sendCameraCommand(MAV_CMD_REQUEST_MESSAGE, MAVLINK_MSG_ID_CAMERA_CAPTURE_STATUS, 0, 0, 0, 0, 0, 0, false);
     }
 }
@@ -631,7 +1519,12 @@ void GremsyVioPayloadAdapter::_onMessageReceived(const mavlink_message_t &messag
         }
         break;
     }
+    case MAVLINK_MSG_ID_SYS_STATUS:
+    case MAVLINK_MSG_ID_RAW_IMU:
+        _handleGimbalHealth(message);
+        break;
     case MAVLINK_MSG_ID_GIMBAL_DEVICE_ATTITUDE_STATUS: {
+        _handleGimbalHealth(message);
         if (_hasMountOrientation) {
             break;
         }
@@ -653,6 +1546,16 @@ void GremsyVioPayloadAdapter::_onMessageReceived(const mavlink_message_t &messag
         _handleLrfMeters(static_cast<float>(distance.current_distance) / 100.0f);
         break;
     }
+    case MAVLINK_MSG_ID_PARAM_EXT_VALUE: {
+        mavlink_param_ext_value_t value{};
+        mavlink_msg_param_ext_value_decode(&message, &value);
+        if (qstrncmp(value.param_id, ParamLaserMode, sizeof(value.param_id)) == 0) {
+            uint32_t mode = 0;
+            (void) std::memcpy(&mode, value.param_value, sizeof(mode));
+            _handleLaserReport(mode);
+        }
+        break;
+    }
     case MAVLINK_MSG_ID_PARAM_VALUE: {
         if (message.compid != GremsyVioLink::PayloadComponentId) {
             break;
@@ -661,6 +1564,8 @@ void GremsyVioPayloadAdapter::_onMessageReceived(const mavlink_message_t &messag
         mavlink_msg_param_value_decode(&message, &value);
         if (value.param_index == PayloadParamLrfRange) {
             _handleLrfMeters(value.param_value);
+        } else if (value.param_index == PayloadParamTrackStatus) {
+            _handleTrackingStatus(value.param_value);
         }
         break;
     }
@@ -672,6 +1577,8 @@ void GremsyVioPayloadAdapter::_onMessageReceived(const mavlink_message_t &messag
         mavlink_msg_debug_decode(&message, &value);
         if (value.ind == PayloadParamLrfRange) {
             _handleLrfMeters(value.value);
+        } else if (value.ind == PayloadParamTrackStatus) {
+            _handleTrackingStatus(value.value);
         }
         break;
     }
@@ -681,15 +1588,27 @@ void GremsyVioPayloadAdapter::_onMessageReceived(const mavlink_message_t &messag
         if (!std::isfinite(fovStatus.hfov) || (fovStatus.hfov <= 0.1f)) {
             break;
         }
-        float &widest = (activeSensor() == QStringLiteral("IR")) ? _widestHfovIr : _widestHfovEo;
+        // Either sensor may be reported, not only the one on screen
+        bool isIr = activeSensor() == QStringLiteral("IR");
+        if (fovStatus.camera_device_id == FovDeviceEo) {
+            isIr = false;
+        } else if (fovStatus.camera_device_id == FovDeviceIr) {
+            isIr = true;
+        }
+        float& hfov = isIr ? _hfovIr : _hfovEo;
+        float& widest = isIr ? _widestHfovIr : _widestHfovEo;
         const float previousZoom = zoom();
         widest = std::max(widest, fovStatus.hfov);
-        if (std::abs(fovStatus.hfov - _hfov) > 0.01f) {
-            _hfov = fovStatus.hfov;
+        if (std::abs(fovStatus.hfov - hfov) > 0.01f) {
+            hfov = fovStatus.hfov;
             emit fovChanged();
         }
         if (std::abs(zoom() - previousZoom) > 0.01f) {
             emit zoomChanged();
+        }
+        if (isIr == (activeSensor() == QStringLiteral("IR"))) {
+            _zoomThermalAlong();
+            _continueZoom();
         }
         break;
     }
@@ -706,6 +1625,10 @@ void GremsyVioPayloadAdapter::_onMessageReceived(const mavlink_message_t &messag
 
 void GremsyVioPayloadAdapter::_onParamResult(const QString &paramId, bool accepted)
 {
+    if (paramId == QString::fromLatin1(ParamLaserMode)) {
+        _handleLaserResult(accepted);
+        return;
+    }
     if (!accepted) {
         _setError(tr("Camera did not accept %1").arg(paramId));
     }
@@ -731,6 +1654,7 @@ void GremsyVioPayloadAdapter::_onCommandResult(uint16_t command, bool accepted)
     case MAV_CMD_IMAGE_START_CAPTURE:
         _isCapturingPhoto = false;
         emit photoCaptureChanged();
+        emit photoResult(accepted);
         if (!accepted) {
             _setError(tr("Camera did not take the photo - PC copy saved"));
         }
@@ -742,6 +1666,8 @@ void GremsyVioPayloadAdapter::_onCommandResult(uint16_t command, bool accepted)
 
 void GremsyVioPayloadAdapter::_openLink()
 {
+    // Still the old camera's link
+    _releaseLaser();
     _link->open(_host, static_cast<quint16>(_port), static_cast<quint16>(_localPort));
 }
 
@@ -884,6 +1810,7 @@ void GremsyVioPayloadAdapter::_handleGimbalAttitude(float pitchDeg, float rollDe
     _roll = rollDeg;
     _yawRaw = yawDeg;
     _yaw = std::remainder(yawDeg, 360.0f);
+    _attitudeMs = _clock.elapsed();
     if (!_hasAttitude) {
         _hasAttitude = true;
         emit statusChanged();

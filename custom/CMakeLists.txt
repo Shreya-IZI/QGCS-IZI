@@ -30,8 +30,17 @@ endif()
 set(COMPANY_UI_QML_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/CompanyTheme.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/CompanyTelemetry.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/ApiConfig.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/FleetSession.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/FacilityAirspaceData.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/WeatherData.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/OpenSkyData.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/OpenSkyAircraftLayer.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/FacilityAirspaceLayer.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/AirspaceZonesControl.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/HomeScreen.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/MainWindow.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/LoginView.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/TopBar.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/Sidebar.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/DashboardView.qml
@@ -39,13 +48,38 @@ set(COMPANY_UI_QML_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/AttitudeHorizonHUD.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/CameraPipCard.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/MapPipCard.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/FlightModePopup.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/ReadingsPanel.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/ReadingsButton.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/GimbalFovLog.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/TacticalMapView.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/SystemDiagnosticsView.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/CameraView.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/CrewStationBar.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/CrewStationSettings.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/AddressSettings.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/MapCoverageNotice.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/OfflineMapsSettings.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/VideoTimeLabel.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/VideoTimeSettings.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/ReadingsCatalog.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/ReadingSource.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/MappingPanel.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/ReadingsEditor.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/ReadingsStripItem.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/ReadingsWarnings.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/MeasureOverlay.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/MissionPlannerView.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/FlightParametersPanel.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/FlightParametersDrawer.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/MissionHealth.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/Placeholders.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/FleetManagementView.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/FlightLogsView.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/AnalyzeWorkspaceView.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/FlightAnalysisSummaryView.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/FleetAnalyticsView.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/ImageAcquisitionView.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/SettingsView.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/ParametersView.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/OnboardingGuide.qml
@@ -79,7 +113,13 @@ qgc_set_qt_resource_alias(${COMPANY_UI_QML_FILES})
 set_source_files_properties(
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/CompanyTheme.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/CompanyTelemetry.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/ReadingsCatalog.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/settings/SettingsStyle.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/ApiConfig.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/FleetSession.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/FacilityAirspaceData.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/WeatherData.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/OpenSkyData.qml
     PROPERTIES
     QT_QML_SINGLETON_TYPE TRUE
 )
@@ -88,10 +128,15 @@ qt_add_qml_module(CompanyUIModule
     URI Company.UI
     VERSION 1.0
     RESOURCE_PREFIX /qml
+    SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/FleetSyncManager.cc
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/FleetSyncManager.h
     QML_FILES
         ${COMPANY_UI_QML_FILES}
     NO_PLUGIN
 )
+target_link_libraries(CompanyUIModule PRIVATE Qt6::Network)
+target_include_directories(CompanyUIModule PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
 # ----------------------------------------------------------------------------
 # Custom Application Icons & Branding Resources
@@ -218,6 +263,61 @@ set(CUSTOM_COMMON_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CompanyPayloadInterface.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CompanyFlightLogManager.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CompanyFlightLogManager.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/FlightLogAnalyzer.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/FlightLogAnalyzer.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ImageAcquisitionManager.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ImageAcquisitionManager.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/LensCalibration.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/LensCalibration.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/CameraGeometry.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/CameraGeometry.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ChangeDetector.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ChangeDetector.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ChangeFinder.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ChangeFinder.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SeaSplashDetector.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SeaSplashDetector.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SmallSplashFinder.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SmallSplashFinder.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SplashDataset.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SplashDataset.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/PpkGpsLogger.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/PpkGpsLogger.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SurveyFlightParameters.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SurveyFlightParameters.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/VehicleMissionMonitor.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/VehicleMissionMonitor.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/TargetLocator.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/TargetLocator.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/VideoFrameImage.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/AddressBook.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/AddressBook.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/GeoTiff.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/GeoTiff.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/MissionReport.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/MissionReport.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/OfflineMaps.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/OfflineMaps.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/StampedVideo.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/StampedVideo.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/VideoTimestamps.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/VideoTimestamps.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/CrewStation.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/CrewStation.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/CoordinateDisplay.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/CoordinateDisplay.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ReadingsLayout.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ReadingsLayout.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/MappingController.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/MappingController.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/StationMessagePolicy.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/StationMessagePolicy.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/WaypointGoTo.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/WaypointGoTo.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/VisionLinkLocalDb.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/VisionLinkLocalDb.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/VisionLinkSyncWorker.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/VisionLinkSyncWorker.h
 )
 
 if(IZI_BUILD_TETHERED)
@@ -278,5 +378,16 @@ set(CUSTOM_QT_COMPONENTS
     Core
     Quick
     Qml
+    Network
+    Sql
     PARENT_SCOPE
 )
+
+# Bundle pre-seeded offline map cache when staged in the build tree (for air-gapped installs)
+if(EXISTS "${CMAKE_BINARY_DIR}/offline_maps/qgcMapCache.db")
+    install(
+        FILES "${CMAKE_BINARY_DIR}/offline_maps/qgcMapCache.db"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/maps"
+        COMPONENT Runtime
+    )
+endif()

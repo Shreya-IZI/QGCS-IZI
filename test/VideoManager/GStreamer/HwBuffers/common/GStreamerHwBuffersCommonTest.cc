@@ -431,6 +431,35 @@ void GStreamerTest::_testHwBufferCropMatrixIdentityWithoutMeta()
 #endif
 }
 
+// Regression: reading a frame for analysis took the picture that was to be drawn, so the video turned black
+void GStreamerTest::_testReadingFrameLeavesItForDisplay()
+{
+#if !defined(QGC_HAS_ANY_GPU_PATH)
+    QSKIP("GstHwVideoBuffer not compiled in this build (no GPU path enabled)");
+#else
+    GstVideoInfo info;
+    GstSample* sample = makeNv12Sample(320, 240, &info, /*addCrop=*/false, 0, 0, 0, 0);
+    QVERIFY(sample);
+    {
+        TestableHwVideoBuffer hw(sample, info, QVideoFrameFormat(QSize(320, 240), QVideoFrameFormat::Format_NV12));
+        const auto take = [&hw]() {
+            GstSample* const taken = hw.takeSample();
+            if (taken) {
+                gst_sample_unref(taken);
+            }
+            return taken != nullptr;
+        };
+        hw.setKeepSample(true);
+        QVERIFY(take());
+        hw.setKeepSample(false);
+        QVERIFY(take());
+        QVERIFY(!take());
+    }
+    QCOMPARE(GST_MINI_OBJECT_REFCOUNT_VALUE(sample), 1);
+    gst_sample_unref(sample);
+#endif
+}
+
 void GStreamerTest::_testHwBufferCropMatrixFromVideoCropMeta()
 {
     // Regression: GstVideoCropMeta is propagated via QVideoFrameFormat::viewport() in

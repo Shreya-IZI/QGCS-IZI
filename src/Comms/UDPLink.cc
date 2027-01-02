@@ -258,6 +258,10 @@ QString UDPConfiguration::_getIpAddress(const QString &address)
         return address;
     }
 
+    if (QGCNetworkHelper::isBlocked(address)) {
+        return QString();
+    }
+
     const QHostInfo info = QHostInfo::fromName(address);
     if (info.error() != QHostInfo::NoError) {
         return QString();
@@ -398,7 +402,7 @@ void UDPWorker::writeData(const QByteArray &data)
 
     // Send to all manually targeted systems
     for (const std::shared_ptr<UDPClient> &target : _udpConfig->targetHosts()) {
-        if (target->address.isNull()) {
+        if (target->address.isNull() || QGCNetworkHelper::isBlocked(target->address.toString())) {
             continue;
         }
         if (!containsTarget(_sessionTargets, target->address, target->port)) {
@@ -410,6 +414,9 @@ void UDPWorker::writeData(const QByteArray &data)
 
     // Send to all connected systems
     for (const std::shared_ptr<UDPClient> &target: _sessionTargets) {
+        if (QGCNetworkHelper::isBlocked(target->address.toString())) {
+            continue;
+        }
         if (_socket->writeDatagram(data, target->address, target->port) < 0) {
             qCWarning(UDPLinkLog) << "Could Not Send Data - Write Failed!";
         }

@@ -46,7 +46,8 @@ public:
 
     Q_INVOKABLE bool exportSets(const QString &path = QString());
     Q_INVOKABLE bool findName(const QString &name) const;
-    Q_INVOKABLE bool importSets(const QString &path = QString());
+    /// @param mapType  Map that the pictures of an MBTiles file become part of. Not used for tile sets.
+    Q_INVOKABLE bool importSets(const QString &path = QString(), const QString &mapType = QString());
 
     /// Import tile sets from an archive file (.zip, .tar.gz, etc.)
     /// If the path is an archive, it will be extracted first, then imported.
@@ -57,7 +58,7 @@ public:
     Q_INVOKABLE void deleteTileSet(QGCCachedTileSet *tileSet);
     Q_INVOKABLE void loadTileSets();
     Q_INVOKABLE void renameTileSet(QGCCachedTileSet *tileSet, const QString &newName);
-    Q_INVOKABLE void resetAction() { setImportAction(ImportAction::ActionNone); }
+    Q_INVOKABLE void resetAction() { setErrorMessage(QString()); setImportAction(ImportAction::ActionNone); }
     Q_INVOKABLE void selectAll();
     Q_INVOKABLE void selectNone();
     Q_INVOKABLE void startDownload(const QString &name, const QString &mapType);
@@ -91,6 +92,8 @@ signals:
     void fetchElevationChanged();
     void freeDiskSpaceChanged();
     void importActionChanged();
+    /// Maps have to be drawn again
+    void savedMapsChanged();
     void importReplaceChanged();
     void selectedCountChanged();
     void tileCountChanged();

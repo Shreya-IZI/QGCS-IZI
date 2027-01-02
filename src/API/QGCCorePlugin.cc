@@ -36,6 +36,8 @@
 #include CUSTOMHEADER
 #endif
 
+#include <QtCore/QDateTime>
+#include <QtCore/QTimeZone>
 #include <QtCore/QApplicationStatic>
 #include <QtCore/QFile>
 #include <QtQml/QQmlApplicationEngine>
@@ -323,6 +325,12 @@ VideoReceiver *QGCCorePlugin::createVideoReceiver(QObject *parent)
 void *QGCCorePlugin::createVideoSink(QQuickItem *widget, QObject *parent)
 {
     return VideoBackend::createSink(widget, parent);
+}
+
+QString QGCCorePlugin::videoTimeText(qint64 arrivalMs) const
+{
+    return QDateTime::fromMSecsSinceEpoch(arrivalMs, QTimeZone::UTC)
+        .toString(QStringLiteral("yyyy-MM-dd HH:mm:ss:zzz 'UTC'"));
 }
 
 void QGCCorePlugin::releaseVideoSink(void *sink)

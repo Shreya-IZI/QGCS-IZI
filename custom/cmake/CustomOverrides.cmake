@@ -9,21 +9,24 @@ option(IZI_BUILD_TETHERED "Build IZI Tethered Drone GCS instead of Chandipur GCS
 
 # ----------------------------------------------------------------------------
 # Application Branding
-# Note: QGC_APP_NAME stays "QGroundControl" as the CMake target/Unix package
-# identifier; Windows binary, install directory, and installer use IZI_GCS.
 # ----------------------------------------------------------------------------
-set(QGC_APP_NAME "QGroundControl" CACHE STRING "App Name" FORCE)
-set(QGC_APP_DISPLAY_NAME "IZI GCS" CACHE STRING "Application display name" FORCE)
-set(QGC_WINDOWS_APP_NAME "IZI_GCS" CACHE STRING "Windows Application Name" FORCE)
-set(QGC_WINDOWS_EXE_NAME "IZI_GCS" CACHE STRING "Windows Executable Name" FORCE)
+set(QGC_APP_NAME "IZIGCS" CACHE STRING "App Name" FORCE)
+set(QGC_APP_DISPLAY_NAME "IZIGCS" CACHE STRING "Application display name" FORCE)
+set(QGC_WINDOWS_APP_NAME "IZIGCS" CACHE STRING "Windows Application Name" FORCE)
+set(QGC_WINDOWS_EXE_NAME "IZIGCS" CACHE STRING "Windows Executable Name" FORCE)
 if(IZI_BUILD_TETHERED)
-    set(QGC_WINDOWS_INSTALLER_PREFIX "IZI_GCS-Tethered" CACHE STRING "Windows Installer Name Prefix" FORCE)
+    set(QGC_WINDOWS_INSTALLER_PREFIX "IZIGCS-Tethered" CACHE STRING "Windows Installer Name Prefix" FORCE)
 else()
-    set(QGC_WINDOWS_INSTALLER_PREFIX "IZI_GCS-Chandipur" CACHE STRING "Windows Installer Name Prefix" FORCE)
+    set(QGC_WINDOWS_INSTALLER_PREFIX "IZIGCS-Chandipur" CACHE STRING "Windows Installer Name Prefix" FORCE)
 endif()
 set(QGC_APP_DESCRIPTION "IZI Ground Control Station" CACHE STRING "Application description" FORCE)
 set(QGC_ORG_NAME "IZI" CACHE STRING "Organization name" FORCE)
 set(QGC_ORG_DOMAIN "izi.internal" CACHE STRING "Organization domain" FORCE)
+set(QGC_PACKAGE_NAME "com.izi.izigcs" CACHE STRING "Package identifier" FORCE)
+set(QGC_ANDROID_PACKAGE_NAME "com.izi.izigcs" CACHE STRING "Android package identifier" FORCE)
+set(QGC_MACOS_BUNDLE_ID "com.izi.izigcs" CACHE STRING "macOS bundle identifier" FORCE)
+string(TIMESTAMP _izi_copyright_year "%Y")
+set(QGC_APP_COPYRIGHT "Copyright (c) ${_izi_copyright_year} IZI. All rights reserved." CACHE STRING "Copyright notice" FORCE)
 
 # Official IZI Windows Application & Installer Icons
 if(EXISTS "${CMAKE_SOURCE_DIR}/${QGC_CUSTOM_DIR}/deploy/windows/WindowsIZI.ico")

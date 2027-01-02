@@ -537,7 +537,7 @@ Rectangle {
                                         { id: 6, title: qsTr("Vehicle Parameters"), desc: qsTr("Cube Orange MAVLink parameter database & tuning"), icon: "params" },
                                         { id: 7, title: qsTr("Vehicle Setup"), desc: qsTr("Sensors, Radio, Flight Modes & Calibration"), icon: "setup" },
                                         { id: 3, title: qsTr("Fleet & Swarm"), desc: qsTr("Multi-UAS tracking & asset management"), icon: "fleet" },
-                                        { id: 4, title: qsTr("Flight Logs"), desc: qsTr("Dataflash logs, telemetry replay & analysis"), icon: "logs" },
+                                        { id: 4, title: qsTr("Analyze & Logs"), desc: qsTr("Flight summary, track replay, log viewer, vibration & MAVLink"), icon: "logs" },
                                         { id: 5, title: qsTr("System Settings"), desc: qsTr("Comm links, units & application config"), icon: "settings" }
                                     ]
 
@@ -815,6 +815,58 @@ Rectangle {
                         font.letterSpacing: 1.2
                     }
 
+                    // Flight Mode Selector (Backend: Vehicle::flightModes / Vehicle::flightMode)
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+                        visible: root._hasVehicle && CompanyTelemetry.activeVehicle && CompanyTelemetry.activeVehicle.flightModes.length > 0
+
+                        Text {
+                            text: qsTr("FLIGHT MODE")
+                            color: CompanyTheme.textMuted
+                            font.pointSize: 8
+                            font.bold: true
+                        }
+
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 4
+
+                            Repeater {
+                                model: (root._hasVehicle && CompanyTelemetry.activeVehicle) ? CompanyTelemetry.activeVehicle.flightModes : []
+                                delegate: Rectangle {
+                                    required property string modelData
+                                    readonly property bool isCurrent: modelData === CompanyTelemetry.flightMode
+                                    implicitWidth: modeChipText.implicitWidth + 12
+                                    implicitHeight: 24
+                                    radius: CompanyTheme.radiusSm
+                                    color: isCurrent ? CompanyTheme.primary : CompanyTheme.bgCard
+                                    border.color: isCurrent ? CompanyTheme.primary : CompanyTheme.borderCard
+                                    border.width: 1
+
+                                    Text {
+                                        id: modeChipText
+                                        anchors.centerIn: parent
+                                        text: modelData
+                                        color: isCurrent ? CompanyTheme.textLight : CompanyTheme.textPrimary
+                                        font.pointSize: 8
+                                        font.bold: isCurrent
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            if (CompanyTelemetry.activeVehicle) {
+                                                CompanyTelemetry.activeVehicle.flightMode = modelData
+                                            }
+                                            topBarConnPopup.close()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Text {
                         visible: modeList.count === 0
                         Layout.fillWidth: true
@@ -1063,7 +1115,7 @@ Rectangle {
                 }
             }
 
-            // UTC clock
+            // Synchronized UTC clock (uses Drone GPS UTC when available, matching CameraView OSD)
             RowLayout {
                 spacing: 5
                 Layout.leftMargin: 6
@@ -1078,22 +1130,59 @@ Rectangle {
                     font.family: CompanyTheme.fontMono
 
                     Timer {
-                        interval: 1000
+                        interval: 250
                         running: true
                         repeat: true
                         triggeredOnStart: true
-                        onTriggered: clockText.text = Qt.formatDateTime(new Date(), "hh:mm:ss")
+                        onTriggered: {
+                            var d = new Date(CompanyTelemetry.getCurrentDroneTimeMs())
+                            var hh = String(d.getUTCHours()).padStart(2, "0")
+                            var mm = String(d.getUTCMinutes()).padStart(2, "0")
+                            var ss = String(d.getUTCSeconds()).padStart(2, "0")
+                            clockText.text = hh + ":" + mm + ":" + ss
+                        }
                     }
                 }
 
                 Text {
-                    text: "UTC"
-                    color: CompanyTheme.textMuted
+                    text: CompanyTelemetry.timeSource + " UTC"
+                    color: CompanyTelemetry.hasDroneGpsTime ? CompanyTheme.success : CompanyTheme.textMuted
                     font.pointSize: CompanyTheme.fontTiny
                     font.bold: true
                 }
             }
 
+            // Internet lock
+            Rectangle {
+                id: internetPill
+                readonly property bool _locked: CompanyNetworkSettings.offlineOnlyMode
+                readonly property bool _wide: root.width >= 1500
+                Layout.preferredHeight: 28
+                implicitWidth: internetText.implicitWidth + 14
+                visible: !root._isNarrow
+                radius: CompanyTheme.radiusSm
+                color: CompanyTheme.bgCardSecondary
+                border.color: _locked ? CompanyTheme.success : CompanyTheme.warning
+                border.width: 1
+                Text {
+                    id: internetText
+                    anchors.centerIn: parent
+                    text: internetPill._locked ? (internetPill._wide ? qsTr("NO INTERNET") : qsTr("NO NET"))
+                                               : (internetPill._wide ? qsTr("INTERNET ALLOWED") : qsTr("NET ON"))
+                    color: internetPill._locked ? CompanyTheme.success : CompanyTheme.warning
+                    font.pointSize: 8
+                    font.bold: true
+                    font.family: CompanyTheme.fontMono
+                }
+                MouseArea {
+                    id: internetMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                }
+                ToolTip.visible: internetMouse.containsMouse
+                ToolTip.text: internetPill._locked ? qsTr("This app does not connect to the internet. The local network works.")
+                                                   : qsTr("This app may use the internet. Change this in Settings > Offline Maps.")
+            }
             // Quick CSV Telemetry Logging Toggle Pill
             Rectangle {
                 id: topLogPill

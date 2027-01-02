@@ -945,8 +945,9 @@ void LinkManager::_addSerialAutoConnectLink()
         }
     }
 
-    // Check for RTK GPS connection gone
-    if (!_autoConnectRTKPort.isEmpty() && !currentPorts.contains(_autoConnectRTKPort)) {
+    // Check for RTK GPS connection gone or turned off
+    if (!_autoConnectRTKPort.isEmpty()
+            && (!currentPorts.contains(_autoConnectRTKPort) || !_autoConnectSettings->autoConnectRTKGPS()->rawValue().toBool())) {
         qCDebug(LinkManagerLog) << "RTK GPS disconnected" << _autoConnectRTKPort;
         GPSManager::instance()->gpsRtk()->disconnectGPS();
         _autoConnectRTKPort.clear();
